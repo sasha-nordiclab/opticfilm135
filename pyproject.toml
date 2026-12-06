@@ -1,0 +1,6 @@
+[project]
+name = "of135"
+version = "0.0.1"
+description = "Open driver for the Plustek OpticFilm 135 film scanner (07b3:1422)"
+requires-python = ">=3.11"
+dependencies = ["pyusb>=1.3", "libusb-package>=1.0.26"]
