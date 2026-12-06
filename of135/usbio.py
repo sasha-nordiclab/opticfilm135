@@ -1,9 +1,12 @@
 """USB transport for the Plustek OpticFilm 135 (07b3:1422).
 
-Read-only on purpose: this module has no register write, no bulk transfer and
-no motor command. Every request it can send is a vendor control-IN transfer on
-endpoint 0. It never sets a configuration, claims an interface or resets the
-device.
+Control transfers on endpoint 0 only: register reads, GPIO read and vendor
+control-OUT writes. No bulk transfer yet. It never sets a configuration, claims
+an interface or resets the device.
+
+Writes pass through a motion guard: a transfer that would start the motor
+(reg 0x0F non-zero) or a scan (reg 0x01 bit 0) is refused, and so are the SPI
+flash and reset requests (wValue 0x8B).
 
 Wire format, from the vendor macOS driver (ScanApi.framework, CIOUSB::ReadReg)
 and matching the OpticFilm 135i notes in cgillinger/opticfilm135i-linux:
@@ -34,6 +37,12 @@ _INDEX_GPIO = 0x26FE
 _ACK = 0x55
 _TIMEOUT_MS = 1000
 
+_OUT = 0x40
+_BREQUEST_OUT = 0xA0  # what the vendor macOS driver sends; traced on this model
+_VALUE_SET_REGISTER = 0x83
+_VALUE_BUF_ENDACCESS = 0x8C
+REG_SCAN, REG_MOVE = 0x01, 0x0F
+
 
 class ScannerNotFound(Exception):
     pass
@@ -41,6 +50,28 @@ class ScannerNotFound(Exception):
 
 class ProtocolError(Exception):
     pass
+
+
+class MotionRefused(Exception):
+    pass
+
+
+def check_no_motion(value: int, data: bytes) -> None:
+    """Raise unless the control-OUT transfer is one this driver may send."""
+    base = value & 0xFF
+    if base == _VALUE_BUF_ENDACCESS:
+        return
+    if base != _VALUE_SET_REGISTER:
+        raise MotionRefused(f"request wValue={value:#06x} is not allowed")
+    if len(data) % 2:
+        raise ValueError("register data must be (register, value) pairs")
+    if value & 0x100:
+        return  # registers 0x100-0x1FF: no motor or scan control there
+    for reg, val in zip(data[0::2], data[1::2]):
+        if reg == REG_MOVE and val:
+            raise MotionRefused("write to reg 0x0F would start the motor")
+        if reg == REG_SCAN and val & 0x01:
+            raise MotionRefused("write to reg 0x01 would start a scan")
 
 
 class UsbIo:
@@ -92,3 +123,12 @@ class UsbIo:
         if len(reply) != 1:
             raise ProtocolError(f"gpio: unexpected reply {reply.hex()}")
         return reply[0]
+
+    def control_out(self, value: int, index: int, data: bytes) -> None:
+        """Send one vendor control-OUT transfer, after the motion guard."""
+        check_no_motion(value, data)
+        sent = self.dev.ctrl_transfer(
+            _OUT, _BREQUEST_OUT, value, index, data, timeout=_TIMEOUT_MS
+        )
+        if sent != len(data):
+            raise ProtocolError(f"short write: {sent} of {len(data)} bytes")

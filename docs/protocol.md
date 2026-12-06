@@ -147,9 +147,40 @@ f1, f8, f0, dc, cd, c9, ed, e9.
 
 The transfers match the wire format above, with `bRequest = 0xA0` throughout.
 
+## Holder load
+
+The owner loads film by pushing the holder in until it stops; no button is
+pressed. In the trace the scanner then sends one byte, `0x08`, on the interrupt
+endpoint (the first value of the config key `ButtonID = 8,32,64,4,68`), and the
+vendor application answers with the two load moves (6690 and 71490 steps). The
+same byte also arrived once right after the application started. **[hw] [cfg]**
+Whether the scanner moves the holder on its own with no application running has
+not been checked.
+
+## Our init, first writes (2026-12-07)
+
+`python -m of135 init` sends the vendor's first block (soft reset `0x0e = 00`,
+base table, 0x114/0x115, two `0x8c` requests, 0x0b/0x13/0x0b, 0x0a, eight AFE
+writes), then `0x03 = 00` and `0x02 = 58`, the values the vendor keeps while
+idle. `tests/test_init.py` checks the block against the trace byte for byte.
+The vendor's SPI flash requests (`wValue 0x8b`) are not sent. **[hw]**
+
+Result on the scanner, started from a cold state (reg 0x01 = 00, 0x101 = 48):
+
+- all writes accepted with `bRequest = 0xA0`
+- of 118 registers read back, 113 return the written value; the other five are
+  explained: 0x13 and 0x5e are rewritten later in the same block, 0x31, 0x32
+  and 0x37 have hardware-driven bits and read f7, 9f and 35, the same values
+  the vendor session shows
+- reg 0x101 = d8 and steady for 2 s, the value the vendor driver reads after
+  its own init; the holder did not move
+- after: 0x01 = 22, 0x02 = 58, 0x03 = 00
+
 ## Safety
 
 The scanner reports no holder position; the driver counts motor steps from a
 known start. A wrong move can drive the holder against the end of its travel.
-**[135i]** Until the scan sequence is understood, this project sends no register
-writes and no motor commands.
+**[135i]** This project sends register writes only through a guard
+(`of135/usbio.py`, `check_no_motion`) that refuses a motor start (reg 0x0F), a
+scan start (reg 0x01 bit 0) and the SPI flash and reset requests. No motor
+command has been sent by this code.
