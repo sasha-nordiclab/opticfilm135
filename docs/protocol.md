@@ -112,6 +112,41 @@ table plus the `Speed2` overrides wherever the config defines them (0x06, 0x16,
 the driver computes (exposure and line timing around 0x20-0x2e, 0x26-0x27,
 0x86-0x87, 0xa5-0xab). 21 registers change between the three stages.
 
+## USB trace of a vendor scan
+
+`tools/usbtrace` records every USB transfer of QuickScan Plus on macOS. One
+session was recorded on 2026-12-06: start the app, insert the holder, scan at
+3600 dpi 48-bit, quit. 635 s, 9462 transfers, none failed. **[hw]**
+
+- `captures/2026-12-06-usbtrace-3600/usb.log`: all control transfers and the
+  lengths of all bulk transfers
+- `captures/2026-12-06-usbtrace-3600/bulk-out/`: the 17 tables the driver sent
+- `tools/tracelog.py`: prints the log as register writes, reads, polls and moves
+
+The image data itself (1.13 GB) is not in the repository.
+
+What the trace shows, by time:
+
+| Time, s | What happens |
+|---|---|
+| 0.7 | GPIO read, base register table written (the 116 pairs of the config), AFE registers written through 0x51/0x5d/0x5e |
+| 1.05 | First move: two 512-byte tables sent, feed registers 0x3d-0x3f = 6690 steps, start with `0x0f = 01`, reg 0x101 polled until it settles |
+| 3-25 | Idle: reg 0x101 and 0x31 read every 5 s |
+| 25.2 | One byte on the interrupt endpoint, then two moves: 6690 and 71490 steps |
+| 37.9-39 | Scan register set written (base table with `Speed2` values), then six short captures with feed = 1 (calibration) |
+| 39.6-40.7 | Two 62976-byte tables and seven 512-byte tables sent, scan started |
+| 40.7-245 | Image data only, 1.12 GB at about 5.5 MB/s; no control transfer during the scan |
+| 250 | Stop |
+| 634.5 | On quit: one move of 3090 steps |
+
+Every motor move in the trace has the same shape: write reg 0x02 and the feed
+registers 0x3d-0x3f, send two 512-byte tables over bulk OUT (each announced by a
+`0x82` descriptor), write `0x0f = 01`, then poll reg 0x101. What the bits of
+0x101 mean during a move is not worked out yet; values seen: d8, d9, d1, f9,
+f1, f8, f0, dc, cd, c9, ed, e9.
+
+The transfers match the wire format above, with `bRequest = 0xA0` throughout.
+
 ## Safety
 
 The scanner reports no holder position; the driver counts motor steps from a

@@ -21,7 +21,9 @@ Quit Plustek's QuickScan Plus first.
 - `of135/__main__.py`: `status` command
 - `tools/vendor_config.py`: decodes the vendor's per-model config file
 - `tools/regdump.py`: compares register dumps written by the vendor driver
-- `captures/`: register dumps from a vendor scan
+- `tools/usbtrace/`: records the USB traffic of Plustek's own application on macOS
+- `tools/tracelog.py`: prints such a recording as scanner operations
+- `captures/`: register dumps and a full USB trace of a vendor scan
 - `docs/protocol.md`: what is known about the protocol, with the source of each fact
 
 ## Related work
