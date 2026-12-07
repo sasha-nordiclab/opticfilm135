@@ -68,15 +68,20 @@ KNOTS = (2, 10, 25, 50, 75, 90, 98)  # percentiles where the balance matches red
 MARGIN = 40            # pixels left out at the edges of a window when measuring
 
 
-def window(data: np.ndarray, x0: int, x1: int, y0: int, y1: int, dpi: int = frames.DPI) -> np.ndarray:
+def window(data: np.ndarray, x0: int, x1: int, y0: int, y1: int, dpi: int = frames.DPI, mirror: bool = False) -> np.ndarray:
     """The window as a picture (rows = sensor pixels, columns = lines), float32,
     the three colours brought to the same line. A pass at a lower resolution
-    along the holder gets square pixels: 3600 / dpi sensor pixels averaged."""
+    along the holder gets square pixels: 3600 / dpi sensor pixels averaged; a
+    pass at 7200 has two lines averaged. `mirror` turns the rows over, for a
+    film that lay in the holder the other side up."""
+    across, along = max(1, frames.DPI // dpi), max(1, dpi // frames.DPI)
+    x1 = x0 + (x1 - x0) // along * along
     picture = np.stack(
         [data[x0 + shift : x1 + shift, y0:y1, c].T for c, shift in enumerate(frames.shift(dpi))], axis=-1
     ).astype(np.float32)
-    n = frames.DPI // dpi
-    return picture[: len(picture) // n * n].reshape(-1, n, x1 - x0, 3).mean(axis=1)
+    rows = len(picture) // across * across
+    picture = picture[:rows].reshape(rows // across, across, (x1 - x0) // along, along, 3).mean(axis=(1, 3))
+    return picture[::-1] if mirror else picture
 
 
 def binned(picture: np.ndarray, n: int) -> np.ndarray:
@@ -175,6 +180,7 @@ def main(argv=None) -> int:
     parser.add_argument("--power", action="store_true", help="bring red and blue to green in the middle only, with a power each")
     parser.add_argument("--purity", type=float, default=0.2, help="how much of the other two channels to take off each channel's density (0: none)")
     parser.add_argument("--bin", type=int, default=1, choices=(1, 2, 4), help="average n x n pixels")
+    parser.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lay the other side up")
     parser.add_argument("--frame-levels", action="store_true", help="levels, balance and brightness from each frame alone")
     parser.add_argument("--no-tiff", action="store_true", help="the preview only")
     args = parser.parse_args(argv)
@@ -184,12 +190,12 @@ def main(argv=None) -> int:
 
     with open(args.raw, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
         view = memoryview(m)
-        samples = frames.words(view[: session.SCAN_LINES * session.LINE_BYTES])
+        samples = frames.words(view)
         try:
             dpi = frames.dpi_of(samples)
             windows = frames.find_windows(samples, dpi)
             data = np.frombuffer(samples, dtype="<u2").reshape(-1, frames.WIDTH, 3)
-            pictures = [binned(window(data, *w, dpi) - black, args.bin) for w in windows]
+            pictures = [binned(window(data, *w, dpi, args.mirror) - black, args.bin) for w in windows]
             del data
         finally:
             samples.release()
@@ -220,7 +226,7 @@ def main(argv=None) -> int:
         if not args.no_tiff:
             path = out / f"positive-{number}.tif"
             words = np.round(encoded * 65535).astype("<u2")
-            tiff.write(path, width, height, (row.tobytes() for row in words), dpi // args.bin)
+            tiff.write(path, width, height, (row.tobytes() for row in words), min(dpi, frames.DPI) // args.bin)
             print(f"{path}: {width} x {height}")
         step = max(1, round(width / 1200))
         small.append(binned(encoded, step))

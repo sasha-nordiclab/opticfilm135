@@ -282,6 +282,7 @@ def run_calibrate(io: UsbIo, out: Path, sensor_speed: int = 2, channel_exposure=
     return 0
 
 
+STRIP = False   # --strip: the whole pass as one picture instead of the frames (tools/cut.py cuts it)
 MIRROR = False  # --mirror: the pictures of a film that lies the other side up, turned back
 
 
@@ -299,7 +300,10 @@ def run_frames(raw: Path, out: Path, offset: int = 0, dpi: int | None = None) ->
         try:
             dpi = dpi or frames.dpi_of(samples)
             print(f"{raw}: {frames.line_count(samples)} lines of {session.pass_lines(dpi)}, {dpi} dpi")
-            saved = frames.save(samples, out, dpi=dpi, mirror=MIRROR)
+            if STRIP:
+                saved = [frames.save_strip(samples, out, dpi=dpi)]
+            else:
+                saved = frames.save(samples, out, dpi=dpi, mirror=MIRROR)
         finally:
             samples.release()
             view.release()
@@ -731,6 +735,7 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="lines per inch along the holder (default 3600). Below it the holder moves faster, in half steps: 300 dpi is a pass of 17 s at exposure 1. 7200: twice the lines, twice the time, the pictures average two lines. Not a setting seen in a recording of the vendor's program")
     sc.add_argument("--open-light", action="store_true", help="for a pass over an empty holder: open light brought to 3/4 of full scale instead of above it (not a vendor setting)")
     sc.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lies in the holder the other side up (the .raw files stay as scanned)")
+    sc.add_argument("--strip", action="store_true", help="write the whole pass as one picture, strip.tif, instead of cutting the frames; python3 tools/cut.py cuts and turns them afterwards (not with --plan)")
     sc.add_argument("--after-pass", action="store_true", help="start from the state a pass leaves with the holder inside (after prescan or scan --keep) instead of after load. Not seen in a recording and not yet run on the scanner")
     sc.add_argument("--plan", type=Path, help="scan frame by frame, each frame with the exposure a prescan gave it: prescan.json or its directory (of135/framescan.py; not the vendor's sequence, not yet run on the scanner)")
     sc.add_argument("--exposures", help="with --plan: the exposure of each frame instead of the plan's, as 3,3,6,3,3,8")
@@ -781,6 +786,7 @@ def main(argv: list[str] | None = None) -> int:
     fr.add_argument("raw", type=Path, help="pass.raw of a scan")
     fr.add_argument("--out", type=Path, help="directory for the pictures (default: next to the pass)")
     fr.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lies in the holder the other side up (the .raw files stay as scanned)")
+    fr.add_argument("--strip", action="store_true", help="write the whole pass as one picture, strip.tif, instead of cutting the frames (tools/cut.py cuts it)")
     fr.add_argument("--offset", type=int, default=0, help="where the pass begins in the file, in bytes")
     fr.add_argument("--dpi", type=int, choices=session.PASS_DPIS, help="resolution of the pass along the holder (default: told from the number of lines)")
     args = parser.parse_args(argv)
@@ -819,8 +825,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.dpi > 3600 and args.half_steps:
             parser.error("--dpi 7200 is made in quarter steps")
 
-    global MIRROR
+    global MIRROR, STRIP
     MIRROR = getattr(args, "mirror", False)
+    STRIP = getattr(args, "strip", False)
+    if STRIP and getattr(args, "plan", None):
+        parser.error("--strip is for a whole pass, not for a scan frame by frame (--plan)")
     if args.cmd == "frames":
         return run_frames(args.raw, args.out or args.raw.parent, args.offset, args.dpi)
     if args.cmd == "meter":

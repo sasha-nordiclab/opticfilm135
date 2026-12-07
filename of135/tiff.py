@@ -7,8 +7,9 @@ import struct
 _SHORT, _LONG, _RATIONAL = 3, 4, 5
 
 
-def header(width: int, height: int, dpi: int) -> bytes:
-    """Everything before the pixel data: little-endian, one strip."""
+def header(width: int, height: int, dpi: int, dpi_down: int | None = None) -> bytes:
+    """Everything before the pixel data: little-endian, one strip. `dpi_down`
+    is the resolution down the picture where it differs from the one across."""
     tags = [  # (tag, type, count, value or None for "stored after the directory")
         (256, _LONG, 1, width),
         (257, _LONG, 1, height),
@@ -24,7 +25,7 @@ def header(width: int, height: int, dpi: int) -> bytes:
         (284, _SHORT, 1, 1),         # samples of a pixel stored together
         (296, _SHORT, 1, 2),         # resolution in inches
     ]
-    extra = struct.pack("<3H", 16, 16, 16) + b"\x00\x00" + struct.pack("<4L", dpi, 1, dpi, 1)
+    extra = struct.pack("<3H", 16, 16, 16) + b"\x00\x00" + struct.pack("<4L", dpi, 1, dpi_down or dpi, 1)
     extra_at = 8 + 2 + 12 * len(tags) + 4
     stored = {258: extra_at, 282: extra_at + 8, 283: extra_at + 16, 273: extra_at + len(extra)}
     out = struct.pack("<2sHL", b"II", 42, 8) + struct.pack("<H", len(tags))
@@ -35,11 +36,11 @@ def header(width: int, height: int, dpi: int) -> bytes:
     return out + struct.pack("<L", 0) + extra
 
 
-def write(path, width: int, height: int, rows, dpi: int) -> None:
+def write(path, width: int, height: int, rows, dpi: int, dpi_down: int | None = None) -> None:
     """`rows`: `height` byte strings of `width` pixels, each three
     little-endian 16-bit samples (red, green, blue)."""
     with open(path, "wb") as f:
-        f.write(header(width, height, dpi))
+        f.write(header(width, height, dpi, dpi_down))
         n = 0
         for row in rows:
             if len(row) != width * 6:

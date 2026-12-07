@@ -138,6 +138,29 @@ def rows(samples, x0: int, x1: int, y0: int, y1: int, dpi: int = DPI, mirror: bo
         yield row.tobytes()
 
 
+def save_strip(samples, directory, report=print, dpi: int = DPI):
+    """Write strip.tif into `directory`: the whole pass as one picture, nothing
+    cut, averaged or mirrored. A row is a pixel of the sensor, a column a line
+    of the pass, the three colours brought to the same line. The resolution
+    along the picture is `dpi`, down it 3600. tools/cut.py takes the frames
+    out of it. Returns the path."""
+    lag = shift(dpi)
+    n, step = line_count(samples) - max(lag), WIDTH * 3
+    row = array("H", bytes(n * 6))
+
+    def strip_rows():
+        for p in range(WIDTH):
+            for c in range(3):
+                first = (lag[c] * WIDTH + p) * 3 + c
+                row[c::3] = array("H", samples[first : first + n * step : step].tobytes())
+            yield row.tobytes()
+
+    path = directory / "strip.tif"
+    tiff.write(path, n, WIDTH, strip_rows(), dpi, DPI)
+    report(f"{path}: {n} x {WIDTH}, the whole pass, {dpi} dpi along")
+    return path
+
+
 def save(samples, directory, report=print, dpi: int = DPI, mirror: bool = False) -> list:
     """Write frame-1.tif ... into `directory`; returns the paths. `mirror`
     as in `rows`."""
