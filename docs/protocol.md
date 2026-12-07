@@ -614,12 +614,13 @@ laid over each other (correlation 0.98 to 0.995):
   5.8 % to 2.7, 3.6, 5.0 % (red, green, blue) where the film is dense and does
   not change where it is thin: there the grain of the film is what is seen.
 
-### Other resolutions in the vendor driver (read 2026-12-07, not tried)
+### Other resolutions in the vendor driver (read 2026-12-07; 300 dpi run once that day by `prescan`)
 
 From `CScan::SetScanParam`, `StartScan1`, `SetScanBuf`, `StartMove`,
 `CAsic::SetSTEPNO`, `SetBUFSEL`, `LinePixels`. **[mac]**, **[cfg]**. No
-recording has a pass at anything but 3600 dpi, and none of this has been sent
-to the scanner.
+recording has a pass at anything but 3600 dpi. The pass at 300 dpi and
+exposure 1 ran on the scanner once (`prescan`, see "Prescan and the scan frame
+by frame on the scanner"); 600 to 1800 dpi have not been sent.
 
 - The config has two register sets per film type and colour mode, `300` and
   `3600`, and both include the same block (`Speed2`): the driver takes the
@@ -661,12 +662,15 @@ line format are the proven ones; `of135/frames.py` and `tools/positive.py`
 average 3600 / N pixels across to make the pixels square (which also takes the
 noise down). The three sensor rows lie N / 300 lines apart. With the line
 period unchanged a pass takes N / 3600 of the time: 17 s at 300 dpi and
-exposure 1, 34 s at the default exposure. Not run on the scanner yet.
+exposure 1, 34 s at the default exposure. On the scanner: 300 dpi at exposure 1
+once (17.0 s, by `prescan`); the other resolutions and 300 dpi at the default
+exposure not yet.
 
-### Prescan and a second scan (written 2026-12-07, not run)
+### Prescan and a second scan (written 2026-12-07, each run once that day)
 
-`of135/meter.py`, `python -m of135 prescan | meter`. Nothing of this has been
-sent to the scanner.
+`of135/meter.py`, `python -m of135 prescan | meter`. `prescan` and a second
+scan after it (`scan --after-pass --plan`) ran on the scanner once, see "Prescan
+and the scan frame by frame on the scanner".
 
 What a pass can be given, from what is known so far:
 
@@ -713,12 +717,15 @@ resolution, width and depth as the scan before) that would leave the
 calibration out, but in this build the flag is cleared right before it is
 looked at, so the whole calibration always runs. So a second scan of the
 vendor's would send what `--after-pass` sends; no recording shows one.
+`prescan --after-pass` and `scan --after-pass` without `--plan` have not been
+run.
 
-### Frame by frame (written 2026-12-07, run once that day by `frametest`)
+### Frame by frame (written 2026-12-07, run that day by `frametest` and once by `scan --plan`)
 
-`of135/framescan.py`, `scan --plan`; `of135/preview.py`. `scan --plan` itself
-has not been sent to the scanner; `tests/test_framescan.py` runs it against a
-model of the scanner. The sequence under it (one calibration, then per pass a
+`of135/framescan.py`, `scan --plan`; `of135/preview.py`. `scan --plan` ran on
+the scanner once, six frames at exposure 3 (see "Prescan and the scan frame by
+frame on the scanner"); `tests/test_framescan.py` runs it against a model of
+the scanner. The sequence under it (one calibration, then per pass a
 move to the lines, the pass and the holder's return) ran on the scanner once,
 eight passes over the same lines, see "The frame test on the scanner".
 
@@ -766,8 +773,52 @@ the chip's own return.
   is not f8 after the return, the run ends with the motor stopped and says
   whether the holder is at the sensor.
 - Exposures 6 and 8 are there for dense frames (line period 84000 and 112000
-  ticks, a quarter step every 8.4 and 11.2 ms): by the arithmetic of 2 to 4,
-  never run.
+  ticks, a quarter step every 8.4 and 11.2 ms): by the arithmetic of 2 to 4;
+  run only by `frametest` (6, with gain codes 0, 0, 0), 8 never.
+
+### Prescan and the scan frame by frame on the scanner (2026-12-07 20:23)
+
+One load, a strip of colour negative in the holder (not the strip of the
+passes before), then `prescan` and `scan --after-pass --plan` on its plan.
+Both ran to the end at the first try. `local/scans/20261207-202305-prescan`,
+`local/scans/20261207-202453`. **[hw]**
+
+`prescan`:
+
+- 3019 lines of 3019 in 17.0 s, the holder back 15.5 s after the last data;
+  gain codes 27, 12, 21. After it 0x02 = 30, 0x03 = 20, 0x101 = f8 as after
+  any pass (0x35 read fb for the 7b it had after the start; not followed up).
+- The six frames were found. Their first lines are 304, 751, 1199, 1647, 2095,
+  2542; the 3600 dpi pass of 18:29 has the windows at 3533, 8910, 14286,
+  19655, 25022, 30384, a twelfth of which is 9 to 10 lines of 300 dpi less.
+  `ramp_lag` gives 8.3 less 0.15. The film was another one, so the two are
+  not the same edges; the frame passes below place the lag better.
+- Film base 0.476, 0.213, 0.116 of open light; thinnest place of the six
+  windows 46300 to 48700, 20800 to 21800, 11900 to 12500; exposure 3 for every
+  frame, as on the strip before.
+
+`scan --after-pass --plan` with exposures 3, 3, 3, 3, 3, 3:
+
+- The second scan without a new load works: set-up, the whole calibration and
+  the passes ran from the state the prescan left, every reply accepted.
+- Gain codes 7, 0, 0 (aim: half of full scale). Dark lines at exposure 3:
+  +5.1, +4.4, +3.6 counts against exposure 1; that scan took 2.23 s (2.15 if
+  the line period held).
+- Passes of 5537, 5537, 5537, 5525, 5513, 5513 lines, 92.6 to 93.1 s each;
+  the move to the frame 1.6, 3.8, 6.0, 8.3, 10.5, 12.8 s; the holder back 4.1
+  to 15.3 s after the last data. About 12 minutes in all. The chip's return
+  from the middle of the holder ended at the home sensor each time (0x101 =
+  f8 afterwards).
+- Where the picture lies in its pass (lines whose green mean is above 1000):
+  217 to 226 lines of holder bar before it and 203 to 219 after it, for the
+  200 planned at each end plus the colour rows. So the prescan's lines turned
+  into lines of 3600 dpi land within about 25 lines, two lines of 300 dpi,
+  and the margin of 200 is enough.
+- Levels: nothing at full scale in any colour; the clear film reads 48100 to
+  50700, 21700 to 22800, 12300 to 12800 (99.9th percentile), the level of the
+  prescan, as the table's level divided by the exposure should give. The
+  pictures were not looked at.
+- `quit` afterwards: move 0.915 s, the holder came out.
 
 ### Exposure per colour (read 2026-12-07, tried once that day)
 
