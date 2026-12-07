@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from of135 import __main__ as cli
+from of135 import scan
 
 
 def session(codes: dict) -> tuple[int, list]:
@@ -46,7 +47,7 @@ class Session(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(calls, [
             ("run_start", ("io",)), ("run_load", ("io", 7.0)),
-            ("run_scan", ("io", Path("out"), 2)), ("run_quit", ("io",)),
+            ("run_scan", ("io", Path("out"), 2, scan.FLAT)), ("run_quit", ("io",)),
         ])
 
 
@@ -63,10 +64,10 @@ class ScanAndEject(unittest.TestCase):
         return code, calls
 
     def test_quit_follows_a_good_scan(self):
-        self.assertEqual(self.run_with(0), (0, [("scan", ("io", Path("out"), 2)), ("quit", ("io",))]))
+        self.assertEqual(self.run_with(0), (0, [("scan", ("io", Path("out"), 2, scan.FLAT)), ("quit", ("io",))]))
 
     def test_nothing_follows_a_scan_that_failed(self):
-        self.assertEqual(self.run_with(5), (5, [("scan", ("io", Path("out"), 2))]))
+        self.assertEqual(self.run_with(5), (5, [("scan", ("io", Path("out"), 2, scan.FLAT))]))
 
 
 if __name__ == "__main__":

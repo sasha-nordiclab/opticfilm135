@@ -72,6 +72,7 @@ class FrontEnd(Sequence):
         self.lit = STATUS_IDLE | LAMP
         self.reg02: int | None = None  # what this run last wrote to reg 0x02
         self.lines: dict[str, bytes] = {}
+        self.line_gain = LINEGAIN  # white level the gain codes aim at
 
     # transfers
 
@@ -205,7 +206,7 @@ class FrontEnd(Sequence):
         white = afe.white_level(self.scan_line("white line", session.LINE_BYTES))
         if min(white) < 0x1000:
             raise Aborted(f"white line: level {white}, too dark for an open lamp")
-        gains = afe.gain_codes(white, LINEGAIN)
+        gains = afe.gain_codes(white, self.line_gain)
         self.codes(2, gains)
 
         self.text(session.CAL_SHORT_WINDOW)

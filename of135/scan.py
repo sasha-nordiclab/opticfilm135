@@ -44,6 +44,18 @@ RETURN_LIMIT_SECONDS = 25.0  # the holder was back 15.4 s after the last data in
 RETURN_LIMIT_QUARTER_SECONDS = 17.0
 HALF, QUARTER = 1, 2         # step select of the pass (reg 0xa0 bits 0-2)
 REG_A0 = {HALF: 0x09, QUARTER: 0x0A}  # bits 3-5, the step select of fast moves, stay 1
+# Not the vendor's: (level the gain codes bring open light to, level the
+# shading table brings it to), per channel. The vendor's are both above full
+# scale (0x14000; 0x15000 for blue in the table), which cuts the white lines
+# off at 65535 and leaves the table without its gains (docs/protocol.md, "What
+# the vendor's levels leave uncorrected").
+_UNCUT = (0xC000, 0xC000, 0xC000)  # three quarters of full scale
+OPEN_LIGHT = (_UNCUT, _UNCUT)      # for a pass over an empty holder: open light is measured
+# For film: white lines not cut off. With the vendor's levels the gain codes
+# bring open light to 0x14000 / 0x10000 = 1.25 of full scale and the table,
+# whose white lines are all 65535, multiplies by PIXELGAIN / 0x10000 once more;
+# these levels are that product, so the pictures come out as bright.
+FLAT = (_UNCUT, tuple(g * 0x14000 // 0x10000 for g in shading.PIXELGAIN))
 TICK_NS = 400                # motor counter tick once a scan is set up
 
 
@@ -65,12 +77,16 @@ def samples(data: bytes) -> list:
 
 class Scan(FrontEnd):
     def __init__(self, io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
-                 step_select: int = HALF):
-        """`sink(data)` takes the image data of the pass as it arrives."""
+                 step_select: int = HALF, levels=None):
+        """`sink(data)` takes the image data of the pass as it arrives.
+        `levels`: OPEN_LIGHT, FLAT or None for the vendor's."""
         if step_select not in REG_A0:
             raise ValueError("step select must be 1 (half) or 2 (quarter)")
         super().__init__(io, sleep, clock, lamp_on)
         self.step_select = step_select
+        self.pixel_gain = shading.PIXELGAIN
+        if levels is not None:
+            self.line_gain, self.pixel_gain = levels
         self.sink = sink
         self.blocks: dict[str, bytes] = {}
 
@@ -126,7 +142,7 @@ class Scan(FrontEnd):
         self.expect(0x100, 0xF0)
         self.expect(REG_STATUS, self.lit)
         white = shading.level(samples(data))
-        self._upload_shading(shading.final_entries(dark, white))
+        self._upload_shading(shading.final_entries(dark, white, self.pixel_gain))
         return {"dark_offsets": dark_offsets, "scan_offsets": scan_offsets, "dark": dark, "white_lines": white}
 
     def _pass(self) -> dict:
@@ -193,5 +209,5 @@ class Scan(FrontEnd):
 
 
 def scan(io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
-         step_select: int = HALF) -> dict:
-    return Scan(io, sink, sleep, clock, lamp_on, step_select).run()
+         step_select: int = HALF, levels=None) -> dict:
+    return Scan(io, sink, sleep, clock, lamp_on, step_select, levels).run()

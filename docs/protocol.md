@@ -488,6 +488,75 @@ Shading table (`of135/shading.py`, `tests/test_shading.py`): uploaded to
 - The target is above full scale (1.25 and 1.31 times), so open light clips at
   65535 and film, which is darker, uses the range.
 
+### What the vendor's levels leave uncorrected (2026-12-07)
+
+Measured on our scans of 2026-12-07 (`local/scans/`, not in git). **[hw]**
+
+- With `LINEGAIN` above full scale the 128 white lines are cut off at 65535
+  (mean 65140 with the dark table applied, no noise), so every gain entry of
+  the table is the same: the table corrects the dark level only. On film the
+  light falls by 4 to 7 % from the middle of a window to its edges, the same
+  profile as in the one white line taken at gain code 0, which is not cut off.
+- The balance of the channels rests on the gain codes alone, in steps of about
+  2 %: two scans of the same strip an hour apart differ by 3.5 % in red and by
+  0.1 % in green and blue.
+- A colour negative uses little of the range: film base 47000, 22000, 12800
+  (red, green, blue), densest places 7500, 3000, 1650.
+
+What `scan` does by default (not a vendor setting; `--vendor-levels` gives the
+vendor's; the runs below were made with it as the flag `--flat`): `LINEGAIN`
+0xc000, for film. The white
+lines stay below full scale, so the table gets its gains; what the gain codes
+no longer give, the table gives.
+
+Run once with the vendor's `PIXELGAIN` as the level of the table, on the strip
+of the two earlier scans put in the other way round: gain codes 27, 12, 22, white lines 47100 to 48000,
+pass and return as always. The film base, which fell by 6 to 8 % towards the
+edges of a window, now falls by 2 %. But the pictures came out darker, film
+base 38700, 17800, 10650 against 47900, 21600, 12550: with the vendor's levels
+open light is raised twice, by the gain codes to 1.25 of full scale and by the
+table (white lines all 65535, level 0x14000) by 1.257 more. The level of the
+same pictures, turned round and laid over each other (correlation 0.98 to
+0.99), are 3 to 5 % brighter at both edges of the window than in the earlier
+scans, relative to the middle, and 0.84, 0.87, 0.91 times as bright in red,
+green and blue: the vendor's levels do not bring the three channels to the
+same white (gain codes in steps, taken from the brightest four pixels). The
+level of the table is therefore now `PIXELGAIN` x 1.25 (0x19000, 0x19000, 0x1a400; entries
+about 2.2 x 0x4000, up to 2.9 at the ends of the line; the limit is 4).
+
+Run once with that level, the strip the first way round again: gain codes 27,
+12, 22 as before, film base 47100 to 49900, 21800 to 22900, 13100 to 13600 in
+the six windows, nothing cut off. The same pictures against
+
+- the first `--flat` scan (turned round): 1.249, 1.259, 1.24 times as bright
+  in red, green and blue, for the 1.25 asked, and within 0.8 % of each other
+  from one end of the line to the other, though every place of the film was
+  seen by other pixels. The light is even and the channels keep their balance
+  from scan to scan (the vendor's levels gave 3.5 % in red);
+- the scan with the vendor's levels: 1.05, 1.10, 1.15 times as bright, the
+  edges of the window 3 to 5 % brighter relative to the middle.
+
+`scan --open-light` (not a vendor setting): `LINEGAIN` and `PIXELGAIN` both
+0xc000, three quarters of full scale, for a pass over an empty holder. Run
+once: gain codes 27, 11, 21 (the vendor's levels gave 47, 37, 43), offsets 28,
+36, 32 for the dark lines and 44, 57, 50 for the pass; pass 202.8 s, holder back
+15.4 s, six windows found at their places. In that pass:
+
+- white lines 47100 to 47300 before the table, nothing cut off; open light
+  49000 to 49450 in all six windows;
+- across a window the level stays within 0.4 % (the table now does its work);
+  what is left from pixel to pixel is 0.08 % rms, the same pattern in every
+  window, worst pixel 0.4 %. No dead or hot pixel: in the dark lines no pixel
+  is more than 84 counts from its neighbours;
+- from the first window to the last (3 minutes) red rises by 0.07 %, green
+  falls by 0.2 %, blue rises by 0.3 %: the lamp is steady;
+- noise of a pixel at 49000: 470, 400, 440 counts (1 %), in the dark 44, 35,
+  41 at these gains (73, 58, 70 at the vendor's). The noise grows as the
+  square root of the light: about 12 000 electrons per pixel at open light, so
+  about 240 in the densest blue of a negative. Analog gain does not change the
+  ratio; more light per pixel (a longer line period, several passes, or
+  averaging neighbouring pixels) does.
+
 ## Cold start, step by step
 
 `of135/start.py` is the vendor's start as code; `tests/test_start.py` runs it

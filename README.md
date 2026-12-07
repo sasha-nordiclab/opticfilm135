@@ -7,7 +7,8 @@ Work towards an open driver for the Plustek OpticFilm 135 film scanner
 has been run on one scanner, once, on 2026-12-07, and gave six pictures of a
 strip of negatives. Every step repeats what Plustek's own driver sends, transfer
 for transfer, and is tested against recordings of the vendor application; the
-one exception is the step size of the motor during the pass (see "A session").
+exceptions are the step size of the motor during the pass and the white level
+of the calibration (see "A session").
 
 This is not a finished scanning program. It runs the scanner's motor without
 the maker's software; a fault could leave the holder stuck or strain the
@@ -56,6 +57,19 @@ from.
 motor is quieter. Plustek's driver does not do this; it has been run on the
 scanner once and gave the same frames at the same places. `scan --half-steps`
 makes the pass as the vendor does.
+
+`scan` also keeps the white lines of its calibration below full scale, so that
+the scanner evens out the light across the film (Plustek's levels leave a fall
+of 4 to 7 % towards the edges, and the balance of the channels differs by a few
+per cent from scan to scan). Plustek's driver does not do this. Run twice on
+one strip, once each way round: the two scans agree within 1 % from edge to
+edge and in all three channels. `scan --vendor-levels` calibrates as the vendor
+does.
+
+`scan --open-light` is for a pass over an empty holder: open light is brought
+to three quarters of full scale instead of above it (Plustek's levels cut it
+off), which shows the light and every pixel of the sensor as they are. Run
+once.
 
 `scan` ends with the `quit` step when the scan went well. `scan --keep` leaves
 the holder inside; `quit` then brings it out.

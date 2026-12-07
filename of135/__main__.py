@@ -253,7 +253,7 @@ def run_frames(raw: Path, out: Path, offset: int = 0) -> int:
     return 0
 
 
-def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER) -> int:
+def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT) -> int:
     rq = start.BREQUEST
     state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
     reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
@@ -275,7 +275,7 @@ def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER) -> int:
             if got * 20 // total != before * 20 // total:
                 print(f"pass: {got * 100 // total} %", flush=True)
 
-        run = scan.Scan(io, sink, lamp_on=reg03 == 0x30, step_select=step_select)
+        run = scan.Scan(io, sink, lamp_on=reg03 == 0x30, step_select=step_select, levels=levels)
         try:
             r = run.run()
         except Aborted as e:
@@ -349,20 +349,21 @@ def run_steptest(io: UsbIo, step_select: int) -> int:
     return 0
 
 
-def run_scan_and_eject(io: UsbIo, out: Path, step_select: int = scan.QUARTER) -> int:
+def run_scan_and_eject(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT) -> int:
     """The scan, then the quit move that brings the holder out. After a scan
     that did not end well nothing more is sent."""
-    return run_scan(io, out, step_select) or run_quit(io)
+    return run_scan(io, out, step_select, levels) or run_quit(io)
 
 
-def run_session(io: UsbIo, out: Path, wait_seconds: float, steps=None, step_select: int = scan.QUARTER) -> int:
+def run_session(io: UsbIo, out: Path, wait_seconds: float, steps=None, step_select: int = scan.QUARTER,
+                levels=scan.FLAT) -> int:
     """start, load, scan and quit one after the other; the first step that
     does not end well ends the session. Each step checks the scanner's state
     itself before it sends anything."""
     steps = steps or (
         ("start", lambda: run_start(io)),
         ("load", lambda: run_load(io, wait_seconds)),
-        ("scan", lambda: run_scan(io, out, step_select)),
+        ("scan", lambda: run_scan(io, out, step_select, levels)),
         ("quit", lambda: run_quit(io)),
     )
     for name, step in steps:
@@ -394,10 +395,13 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
     sc.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: quarter steps, a quieter motor)")
     sc.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move after the scan")
+    sc.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them (default: white lines kept below full scale, so that the scanner evens out the light across the film)")
+    sc.add_argument("--open-light", action="store_true", help="for a pass over an empty holder: open light brought to 3/4 of full scale instead of above it (not a vendor setting)")
     se = sub.add_parser("session", help="start, load, scan and quit in one go (scanner just switched on)")
     se.add_argument("--wait", type=float, default=120.0, help="seconds to wait for the holder")
     se.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
     se.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: quarter steps, a quieter motor)")
+    se.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them")
     sub.add_parser("quit", help="the vendor's quit after a scan (one holder move, standby)")
     stp = sub.add_parser("steptest", help="trial, not a vendor move: 6 mm at the speed of the pass and back, after load")
     stp.add_argument("steps", choices=("half", "quarter"))
@@ -429,10 +433,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "scan":
             out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
             select = scan.HALF if args.half_steps else scan.QUARTER
-            return run_scan(io, out, select) if args.keep else run_scan_and_eject(io, out, select)
+            levels = scan.OPEN_LIGHT if args.open_light else None if args.vendor_levels else scan.FLAT
+            return (run_scan if args.keep else run_scan_and_eject)(io, out, select, levels)
         if args.cmd == "session":
             out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
-            return run_session(io, out, args.wait, step_select=scan.HALF if args.half_steps else scan.QUARTER)
+            return run_session(io, out, args.wait, step_select=scan.HALF if args.half_steps else scan.QUARTER,
+                               levels=None if args.vendor_levels else scan.FLAT)
         if args.cmd == "quit":
             return run_quit(io)
         if args.cmd == "steptest":

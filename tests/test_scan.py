@@ -5,7 +5,7 @@ import struct
 import unittest
 from pathlib import Path
 
-from of135 import load, motor_tables, scan, sequence, session, shading, start
+from of135 import afe, load, motor_tables, scan, sequence, session, shading, start
 from test_afe import TRACES
 from test_calibrate import RECORDINGS, image_data
 from test_session import flatten
@@ -29,10 +29,23 @@ class QuarterIo(TraceIo):
             super().control_out(value, index, data, allow_motor_start, allow_scan_start)
 
 
-def run(name: str, step_select: int = scan.HALF):
+class OtherDataIo(TraceIo):
+    """The recording, with control writes let through whose data differs from
+    the vendor's (same request, same length)."""
+
+    def control_out(self, value, index, data, allow_motor_start=False, allow_scan_start=False):
+        item = self.items[self.pos]
+        if item[1:4] == ("OUT", value, index) and len(item[4]) == len(data) and item[4] != bytes(data):
+            self._next("OUT", value, index)
+            self.sent.append(("OUT", value, index, bytes(data)))
+        else:
+            super().control_out(value, index, data, allow_motor_start, allow_scan_start)
+
+
+def run(name: str, step_select: int = scan.HALF, levels=None):
     log, lamp_on = RECORDINGS[name]
     path = CAPTURES / log
-    io = (TraceIo if step_select == scan.HALF else QuarterIo)(path)
+    io = (OtherDataIo if levels else TraceIo if step_select == scan.HALF else QuarterIo)(path)
     start.cold_start(io, sleep=io.sleep, clock=io.clock)
     io.seek(interrupts(path)[1])
     io.sleep(load.PAUSE_AFTER_SIGNAL)
@@ -46,8 +59,48 @@ def run(name: str, step_select: int = scan.HALF):
     def sink(data):
         got[0] += len(data)
 
-    result = scan.scan(io, sink, sleep=io.sleep, clock=io.clock, lamp_on=lamp_on, step_select=step_select)
+    result = scan.scan(io, sink, sleep=io.sleep, clock=io.clock, lamp_on=lamp_on, step_select=step_select,
+                       levels=levels)
     return io, result, io.sent[before:], got[0]
+
+
+class OpenLight(unittest.TestCase):
+    """The pass for an empty holder is the vendor's scan but for the gain
+    codes and the gains of the shading table."""
+
+    def test_differs_only_in_gain_codes_and_shading_gains(self):
+        name = next(iter(TRACES))
+        _, vendor_result, vendor, _ = run(name)
+        _, result, ours, got = run(name, levels=scan.OPEN_LIGHT)
+        self.assertEqual(got, 36219 * 31104)
+        self.assertEqual(len(ours), len(vendor))
+        differ = [(v, o) for v, o in zip(vendor, ours) if v != o]
+        codes = lambda gains: session._afe(2, gains)
+        gain_writes = list(zip(flatten(codes(vendor_result["gains"])), flatten(codes(result["gains"]))))
+        tables = [(v, o) for v, o in differ if v[0] == "BULKOUT"]
+        self.assertEqual([d for d in differ if d not in tables], [d for d in gain_writes if d[0] != d[1]])
+        self.assertEqual(len(tables), 2)  # the two bulk writes of the last shading table
+        # white 30990, 41294, 34843 at unit gain: at most 3/4 of full scale after the gain
+        white = TRACES[name]["white"]
+        self.assertEqual(result["gains"], [afe.gain_code(0xC000 / w) for w in white])
+        for w, code, vendor_code in zip(white, result["gains"], vendor_result["gains"]):
+            self.assertLessEqual(w * afe.code_gain(code), 0xC000)
+            self.assertLess(code, vendor_code)
+        # the white lines of the test read 60000, 61000, 62000: the table brings them to 0xc000
+        entries = shading.unpack(tables[0][1][1])
+        self.assertEqual([g for _, g in entries[300:303]], [0xC000 * 0x4000 // w for w in WHITE])
+
+    def test_flat_has_the_gain_codes_of_open_light_and_the_vendors_table(self):
+        name = next(iter(TRACES))
+        _, _, vendor, _ = run(name)
+        _, open_result, open_light, _ = run(name, levels=scan.OPEN_LIGHT)
+        _, result, flat, _ = run(name, levels=scan.FLAT)
+        self.assertEqual(result["gains"], open_result["gains"])
+        tables = [o for v, o in zip(vendor, flat) if v != o and v[0] == "BULKOUT"]
+        self.assertEqual(scan.FLAT[1], (0x19000, 0x19000, 0x1A400))
+        entries = shading.unpack(tables[0][1])
+        self.assertEqual([g for _, g in entries[300:303]], [t * 0x4000 // w for t, w in zip(scan.FLAT[1], WHITE)])
+        self.assertEqual([item for item in flat if item[0] == "OUT"], [item for item in open_light if item[0] == "OUT"])
 
 
 class QuarterSteps(unittest.TestCase):
