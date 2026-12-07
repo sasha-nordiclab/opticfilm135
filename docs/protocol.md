@@ -2373,7 +2373,8 @@ default, so exposure 2 and not the 1 of the arithmetic above: a line every
   lines at exposure 2 +3.7, +2.6, +2.5 counts, their scan 1.49 s.
 - Six frames cut, 5074 to 5122 by 3486 to 3495 pixels after two lines are
   averaged to one; frame 1 is lines 7070 to 17315 of the pass.
-- No detail beyond 3600 lines per inch. Spectrum of frame 1 (lines 8000 to
+- No detail beyond 3600 lines per inch (the film lay emulsion down, out of
+  focus; emulsion up there is some, see the next section). Spectrum of frame 1 (lines 8000 to
   16191, pixels 1500 to 3999, Hann windows of 1024), amplitude in counts by
   band, along the holder: above 0.25 cycles a line, the limit of a pass at
   3600, it is level at 394, 235, 198 (red, green, blue), which is the floor
@@ -2386,6 +2387,44 @@ default, so exposure 2 and not the 1 of the arithmetic above: a line every
   the motor's step. What the pass gives is two lines to a pixel: the light of
   twice the exposure in the same time as a pass at 3600 with twice the
   exposure.
+
+#### The pass at 7200 with the film the other side up (2026-12-08 00:09)
+
+The pass above was of film that lay emulsion down, which this scanner does
+not have in focus ("The film the other side up"). The same pass with the
+emulsion up: `scan --dpi 7200 --exposure 2 --mirror` after `load`,
+`local/scans/20261208-flip-7200`. **[hw]**
+
+- 72437 lines of 72437, the pass 811.2 s, the holder back 15.5 s after the
+  last data, the quit move 0.915 s. Gain codes 28, 12, 22, offsets 25, 35,
+  31; dark lines at exposure 2 +3.2, +2.6, +2.6 counts. Six frames, frame 1
+  lines 7082 to 17294.
+- Spectrum along the holder as above (frame 1, lines 8000 to 16191, Hann
+  windows of 1024, every fifth pixel of 1375 to 3874, the mirror of 1500 to
+  3999), amplitude in counts, red, green, blue; the floor is 394, 235, 198:
+
+  | cycles a line | lines per inch | emulsion down (`194603`) | emulsion up |
+  |---|---|---|---|
+  | 0.15 to 0.20 | 2160 to 2880 | 419, 273, 204 | 1174, 433, 404 |
+  | 0.20 to 0.25 | 2880 to 3600 | 409, 249, 200 | 634, 303, 281 |
+  | 0.25 to 0.30 | 3600 to 4320 | 402, 240, 199 | 421, 250, 222 |
+  | 0.30 to 0.35 | 4320 to 5040 | 394, 236, 198 | 395, 236, 203 |
+  | above 0.35 | above 5040 | 394, 235, 198 | 395, 235, 199 |
+
+- So with the film in focus there is detail beyond 3600 lines per inch along
+  the holder, but little: 6 to 12 % above the floor in amplitude between
+  3600 and 4320, nothing above. The pass does not double the resolution.
+- Just below the limit of 3600 the pass keeps more than a pass at 3600 of
+  the same side at the same exposure (`20261207-231837`: 514 and 445, 268
+  and 253, 236 and 222 in its two top bands, 0.40 to 0.50 cycles a line,
+  floor 399, 236, 198): in red about 3.4 times the power above the floor. A
+  line of a pass at 3600 is smeared by the holder's travel over a whole
+  line, a line at 7200 over half of one.
+- The pictures do not keep this: they average two lines to one pixel.
+  Keeping it would take pictures with 7200 lines along.
+- Not checked: that frame 1 is the same frame of the film in both passes at
+  7200 (the comparison is of grain, not of a place); the frames themselves
+  were not looked at.
 
 ### The 135i in the vendor driver of 2025 (read 2026-12-07)
 
