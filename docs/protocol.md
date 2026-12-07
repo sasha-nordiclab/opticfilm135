@@ -1795,6 +1795,71 @@ Changed in the join by the second run: a pass no longer exposed than the
 reference is used everywhere (the cautious limit had left the thin places of
 red, above 0.65 of full scale, to the reference alone).
 
+#### Against the vendor's pass of the same film (read 2026-12-07)
+
+The recording `captures/2026-12-07-full-strip-3600` has the vendor
+application's whole pass of the same strip (its exposure, gain codes 27, 12,
+22, half steps, the vendor's white and black levels), as the scanner sent it,
+before anything the application does to the picture. Its first frame was
+compared with ours of `local/scans/20261207-repeat2` (two forward passes at
+3) and `local/scans/20261207-ultra` (3 + 12). The film was taken out and put
+back between the vendor's pass and ours. Done with scripts that are not in
+the repository.
+
+How: the vendor's frame lies on ours unturned, 300 lines later (after the
+colour shift), within 0 to 1 pixels across; along the frame the shift wanders
+by about 10 lines. Patches of 64 x 64 pixels on a grid of 96, the vendor's
+patch found within 3 lines and pixels of that; the black of each scan is the
+holder outside the window (vendor 719, 658, 650, ours 97, 41, 27) and is
+taken off. Noise of a patch: the spread of the differences between
+neighbouring pixels along and across, / 2, in per cent of the level. Per
+channel the patches are split by our level into dense (3rd to 20th
+percentile), middle (40th to 60th) and thin (80th to 97th), and the flattest
+third of each band is kept; medians. The scanner's own noise of our pass is
+the same measure of the difference of the two passes at 3, / sqrt 2; the
+grain is what is left of our pass without it, and the vendor's scanner noise
+is the vendor's pass without that grain.
+
+| channel, band | vendor | ours at 3 | 3 + 3 | 3 + 12 | scanner alone: ours at 3 | scanner alone: vendor | ratio |
+|---|---|---|---|---|---|---|---|
+| red, dense | 2.33 | 1.56 | 1.27 | 1.55 | 1.27 | 2.15 | 1.70 |
+| red, middle | 2.06 | 1.72 | 1.58 | 1.66 | 0.99 | 1.50 | 1.52 |
+| red, thin | 1.63 | 1.05 | 0.86 | 1.04 | 0.84 | 1.51 | 1.79 |
+| green, dense | 3.11 | 2.85 | 2.68 | 2.68 | 1.53 | 1.96 | 1.28 |
+| green, middle | 2.55 | 2.25 | 2.08 | 2.19 | 1.26 | 1.76 | 1.40 |
+| green, thin | 2.01 | 1.38 | 1.14 | 1.37 | 1.11 | 1.84 | 1.66 |
+| blue, dense | 4.34 | 2.77 | 2.26 | 1.84 | 2.22 | 4.03 | 1.81 |
+| blue, middle | 3.27 | 2.24 | 1.87 | 1.59 | 1.72 | 2.95 | 1.71 |
+| blue, thin | 2.87 | 1.69 | 1.22 | 0.83 | 1.60 | 2.82 | 1.77 |
+
+What it says:
+
+- One pass of ours at exposure 3 has 30 to 40 % less noise from pixel to
+  pixel than the vendor's in red and blue and 10 to 30 % less in green. The
+  grain is the same in both, so this is less than the scanner's part alone.
+- The scanner's own noise is 1.5 to 1.8 times higher in the vendor's pass
+  (1.3 for green in the dense places). Three times the light gives sqrt 3 =
+  1.73: the gain is the exposure and nothing else.
+- The pair 3 + 12 has blue 2.4 to 3.5 times below the vendor's pass; red and
+  green as one pass of ours.
+- In the positive (three crops of 384 pixels, the vendor's crop brought to
+  our scale with a line per channel, all three inverted with the numbers of
+  our pass; `local/scans/20261207-ultra/compare-vendor/crops.png`), noise in
+  1/255, red, green, blue: shadows 6.8, 10.4, 20.1 for the vendor, 4.3, 6.7,
+  11.6 for ours at 3, 4.1, 6.6, 5.8 for 3 + 12; middle 5.5, 8.7, 13.3, then
+  3.3, 5.3, 7.4, then 3.2, 5.2, 3.4; lights 5.1, 5.5, 6.7, then 3.1, 3.7,
+  3.9, then 3.1, 3.6, 2.2. What goes is the colour speckle; the detail looks
+  the same.
+- Streaks along the holder are the same in both: the means over 200 lines of
+  each sensor pixel in a bright flat patch spread by 0.61, 0.73, 0.82 % of
+  the level in the vendor's pass and 0.51, 0.77, 0.77 % in ours (part of it
+  is the picture). They show more in ours only because the noise around them
+  is lower.
+
+Not compared: sharpness (half steps against quarter steps), the pictures the
+application saves (its own tone curves lie on top), other frames. One frame,
+one load of the film each.
+
 ### Scanner noise against film grain from two repeated passes (2026-12-07)
 
 Data: passes 2 and 4 of `local/scans/20261207-211026-backtest` (both
