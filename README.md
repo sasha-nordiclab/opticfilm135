@@ -7,8 +7,8 @@ Work towards an open driver for the Plustek OpticFilm 135 film scanner
 has been run on one scanner, once, on 2026-12-07, and gave six pictures of a
 strip of negatives. Every step repeats what Plustek's own driver sends, transfer
 for transfer, and is tested against recordings of the vendor application; the
-exceptions are the step size of the motor during the pass and the white level
-of the calibration (see "A session").
+exceptions are the step size of the motor during the pass, the white level of
+the calibration and the exposure of the pass (see "A session").
 
 This is not a finished scanning program. It runs the scanner's motor without
 the maker's software; a fault could leave the holder stuck or strain the
@@ -17,14 +17,16 @@ transport. Use it at your own risk. The project is not affiliated with Plustek.
 ## What it does
 
 - one scan mode: a pass over the whole holder at 3600 dpi, 48-bit colour,
-  about 3.5 minutes plus 15 s for the holder to come back
+  about 7 minutes (3.5 with `--exposure 1`) plus 15 s for the holder to come
+  back
 - `pass.raw` (1.1 GB, the data as the scanner sends it) and six 16-bit TIFF
   files, one per window of the holder, about 5100 x 3490 pixels each
 - the pictures hold the raw linear values: no tone curve, no colour
-  management, and a negative stays a negative
+  management, and a negative stays a negative; `tools/positive.py` makes
+  positives of a stored pass (a first version, tried on one strip)
 
 Not done: other resolutions, single frames, the slide holder (untested),
-inverting negatives, a second scan without loading the holder again, a SANE
+a second scan without loading the holder again, a SANE
 or ICA backend.
 
 ## Requirements
@@ -63,8 +65,18 @@ the scanner evens out the light across the film (Plustek's levels leave a fall
 of 4 to 7 % towards the edges, and the balance of the channels differs by a few
 per cent from scan to scan). Plustek's driver does not do this. Run twice on
 one strip, once each way round: the two scans agree within 1 % from edge to
-edge and in all three channels. `scan --vendor-levels` calibrates as the vendor
-does.
+edge and in all three channels. It also leaves out the black level Plustek's driver
+adds after its dark lines (about 1100 counts in the pictures, uneven across
+the film); that part has not been run yet. `scan --vendor-levels` calibrates
+as the vendor does.
+
+`scan` gives every line of the pass twice the exposure of Plustek's pass, with
+the arithmetic of Plustek's driver for its multi-exposure mode: 13 to 18 % less
+noise in the dense parts of a negative (no change in the thin parts, where the
+grain of the film is what shows), and a pass of 7 minutes. This is for
+negatives: film that lets through more than about half of the open light is
+cut off. `scan --exposure 1` makes the pass in 3.5 minutes with the vendor's
+exposure; 3 and 4 have not been run.
 
 `scan --open-light` is for a pass over an empty holder: open light is brought
 to three quarters of full scale instead of above it (Plustek's levels cut it
@@ -127,6 +139,9 @@ scanner off and on before trying again.
 - `tools/tracelog.py`: prints such a recording as scanner operations
 - `tools/scandata.py`: turns the image data of a recording into a picture
   (needs numpy and Pillow)
+- `tools/positive.py`: turns the stored pass of a colour negative into
+  positive pictures: orange mask out, colours balanced, brightness set, 16-bit
+  sRGB TIFF and a small preview (needs numpy and Pillow)
 - `captures/`: register dumps and USB traces of the vendor application (start with
   and without a holder, two scans, a restart after the holder was pulled out)
 - `docs/protocol.md`: what is known about the protocol, with the source of each fact

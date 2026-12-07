@@ -47,7 +47,7 @@ class Session(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(calls, [
             ("run_start", ("io",)), ("run_load", ("io", 7.0)),
-            ("run_scan", ("io", Path("out"), 2, scan.FLAT)), ("run_quit", ("io",)),
+            ("run_scan", ("io", Path("out"), 2, scan.FLAT, 2)), ("run_quit", ("io",)),
         ])
 
 
@@ -64,10 +64,49 @@ class ScanAndEject(unittest.TestCase):
         return code, calls
 
     def test_quit_follows_a_good_scan(self):
-        self.assertEqual(self.run_with(0), (0, [("scan", ("io", Path("out"), 2, scan.FLAT)), ("quit", ("io",))]))
+        self.assertEqual(self.run_with(0), (0, [("scan", ("io", Path("out"), 2, scan.FLAT, 2)), ("quit", ("io",))]))
 
     def test_nothing_follows_a_scan_that_failed(self):
-        self.assertEqual(self.run_with(5), (5, [("scan", ("io", Path("out"), 2, scan.FLAT))]))
+        self.assertEqual(self.run_with(5), (5, [("scan", ("io", Path("out"), 2, scan.FLAT, 2))]))
+
+
+class Flags(unittest.TestCase):
+    """What the scan command asks for, without a scanner."""
+
+    def asked(self, *argv):
+        class Io:
+            open = classmethod(lambda cls: cls())
+            close = lambda self: None
+
+        calls = []
+        names = ("_vendor_app_running", "UsbIo", "run_scan", "run_scan_and_eject", "run_session")
+        saved = {name: getattr(cli, name) for name in names}
+        cli._vendor_app_running, cli.UsbIo = (lambda: False), Io
+        cli.run_scan = lambda io, out, *a: calls.append(("scan", *a)) or 0
+        cli.run_scan_and_eject = lambda io, out, *a: calls.append(("scan and eject", *a)) or 0
+        cli.run_session = lambda io, out, wait, **k: calls.append(("session", k["step_select"], k["levels"], k["exposure"])) or 0
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                cli.main(list(argv))
+        finally:
+            for name, f in saved.items():
+                setattr(cli, name, f)
+        return calls
+
+    def test_defaults(self):
+        self.assertEqual(self.asked("scan"), [("scan and eject", scan.QUARTER, scan.FLAT, 2)])
+        self.assertEqual(self.asked("session"), [("session", scan.QUARTER, scan.FLAT, 2)])
+
+    def test_the_vendors_pass(self):
+        self.assertEqual(self.asked("scan", "--half-steps", "--vendor-levels", "--keep"), [("scan", scan.HALF, None, 1)])
+        self.assertEqual(self.asked("scan", "--exposure", "1"), [("scan and eject", scan.QUARTER, scan.FLAT, 1)])
+
+    def test_open_light_keeps_the_vendors_exposure(self):
+        self.assertEqual(self.asked("scan", "--open-light"), [("scan and eject", scan.QUARTER, scan.OPEN_LIGHT, 1)])
+
+    def test_longer_exposure_needs_the_default_levels(self):
+        with self.assertRaises(SystemExit):
+            self.asked("scan", "--vendor-levels", "--exposure", "2")
 
 
 if __name__ == "__main__":

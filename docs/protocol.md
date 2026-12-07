@@ -557,6 +557,59 @@ once: gain codes 27, 11, 21 (the vendor's levels gave 47, 37, 43), offsets 28,
   ratio; more light per pixel (a longer line period, several passes, or
   averaging neighbouring pixels) does.
 
+### Longer exposure in the vendor driver (read 2026-12-07, not tried)
+
+From `CScan::StartScan1`, `CAsic::AdjustTG` and `CAsic::SetSTEPNO`. **[mac]**
+
+- The exposure of a line is the line period, `LPERIOD` (14000 in the pass).
+  The chip class of this scanner has no `TGTIME` (its accessor always answers
+  0), and the exposure registers 0x8a to 0x92 are for CIS sensors.
+- After the calibration, before the pass, `StartScan1` can lengthen it in two
+  ways. Config `POSTTG` (per cent, here 100, 100, 100): `LPERIOD` x the
+  smallest of the three / 100. Or, if config `MultiExposure` is not 0 (here it
+  is 1) and the application asked for n extra exposures (a byte of the scan
+  request): `LPERIOD` x (n + 2), logged as `Org_Exposure_LPERIOD` and
+  `MultiExposure_LPERIOD`. Nothing else is measured again: gain codes, offsets
+  and shading table stay as the calibration at 14000 left them.
+- `StartMove` then calls `SetSTEPNO`, which takes the step period of the pass
+  from the new `LPERIOD` (x ydpi / (MotorDPI << step select)), so the holder
+  moves slower by the same factor; `LINESEL` is worked out from `LPERIOD` too.
+- Whether QuickScan Plus ever asks for this is not known; no recording has it.
+- `SetBUFSEL` (reg 0x2b) follows too: ((the periods of the table up to STEPNO
+  + `LPERIOD`) / `LPERIOD`) lines x 31104 bytes, in units of 0x2000 rounded
+  up. For the vendor's pass that is 0x10 and STEPNO 3, as recorded.
+
+`scan --exposure N` (N = 2, 3, 4) does this with our levels:
+`LPERIOD` 14000 x N for the pass only, the scan table with the step period x N
+(quarter steps: 7000, 10500, 14000 ticks), STEPNO and FASTNO 2, reg 0x2b = 04,
+and the level of the shading table divided by N, so that the pictures stay as
+bright while each pixel gets N times the light. For N = 3 and 4 the gain codes
+aim at half of full scale. It is for negatives: with the levels of
+2026-12-07 the film base lets through 47, 22 and 13 % of the open light (red,
+green, blue), and what lets through more than about 1 / N is cut off.
+
+Run once with N = 2, 2026-12-07, on the strip of the scans before it **[hw]**:
+pass 405.6 s (twice 202.8), holder back 15.5 s, six windows at their places,
+nothing cut off. Against the scan with N = 1 made just before, same pictures
+laid over each other (correlation 0.98 to 0.995):
+
+- value = 1.00 to 1.01 x the value at N = 1, minus 450 to 530 counts. The
+  sensor is linear at twice the exposure. The constant is the black level the
+  vendor adds after the dark lines (`PIXELDARK`, 0x200 before the table): the
+  table multiplies it by its gain like everything else, 2.1 to 2.3 here, so a
+  pass carries about 1100 counts of black at N = 1 and half of that at N = 2,
+  and more at the edges of the line than in the middle. By the offset codes
+  the black level is raised by 485 to 511 counts before the table; the covered
+  pixels of the pass read 500 to 530. With our levels the scan now leaves that
+  step out (offsets of the dark lines kept for the white lines and the pass),
+  so that black is what the dark table takes away; not yet run;
+- the covered pixels read 24 counts (before the table) higher: little dark
+  current;
+- noise: the floor of the spectrum above 60 line pairs per mm is 1.19 to 1.26
+  times lower. In even patches of the picture the noise falls from 3.3, 4.2,
+  5.8 % to 2.7, 3.6, 5.0 % (red, green, blue) where the film is dense and does
+  not change where it is thin: there the grain of the film is what is seen.
+
 ## Cold start, step by step
 
 `of135/start.py` is the vendor's start as code; `tests/test_start.py` runs it

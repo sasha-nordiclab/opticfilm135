@@ -253,7 +253,7 @@ def run_frames(raw: Path, out: Path, offset: int = 0) -> int:
     return 0
 
 
-def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT) -> int:
+def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT, exposure: int = scan.EXPOSURE) -> int:
     rq = start.BREQUEST
     state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
     reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
@@ -275,7 +275,7 @@ def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.
             if got * 20 // total != before * 20 // total:
                 print(f"pass: {got * 100 // total} %", flush=True)
 
-        run = scan.Scan(io, sink, lamp_on=reg03 == 0x30, step_select=step_select, levels=levels)
+        run = scan.Scan(io, sink, lamp_on=reg03 == 0x30, step_select=step_select, levels=levels, exposure=exposure)
         try:
             r = run.run()
         except Aborted as e:
@@ -349,21 +349,22 @@ def run_steptest(io: UsbIo, step_select: int) -> int:
     return 0
 
 
-def run_scan_and_eject(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT) -> int:
+def run_scan_and_eject(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT,
+                       exposure: int = scan.EXPOSURE) -> int:
     """The scan, then the quit move that brings the holder out. After a scan
     that did not end well nothing more is sent."""
-    return run_scan(io, out, step_select, levels) or run_quit(io)
+    return run_scan(io, out, step_select, levels, exposure) or run_quit(io)
 
 
 def run_session(io: UsbIo, out: Path, wait_seconds: float, steps=None, step_select: int = scan.QUARTER,
-                levels=scan.FLAT) -> int:
+                levels=scan.FLAT, exposure: int = scan.EXPOSURE) -> int:
     """start, load, scan and quit one after the other; the first step that
     does not end well ends the session. Each step checks the scanner's state
     itself before it sends anything."""
     steps = steps or (
         ("start", lambda: run_start(io)),
         ("load", lambda: run_load(io, wait_seconds)),
-        ("scan", lambda: run_scan(io, out, step_select, levels)),
+        ("scan", lambda: run_scan(io, out, step_select, levels, exposure)),
         ("quit", lambda: run_quit(io)),
     )
     for name, step in steps:
@@ -396,12 +397,14 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: quarter steps, a quieter motor)")
     sc.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move after the scan")
     sc.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them (default: white lines kept below full scale, so that the scanner evens out the light across the film)")
+    sc.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
     sc.add_argument("--open-light", action="store_true", help="for a pass over an empty holder: open light brought to 3/4 of full scale instead of above it (not a vendor setting)")
     se = sub.add_parser("session", help="start, load, scan and quit in one go (scanner just switched on)")
     se.add_argument("--wait", type=float, default=120.0, help="seconds to wait for the holder")
     se.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
     se.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: quarter steps, a quieter motor)")
     se.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them")
+    se.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
     sub.add_parser("quit", help="the vendor's quit after a scan (one holder move, standby)")
     stp = sub.add_parser("steptest", help="trial, not a vendor move: 6 mm at the speed of the pass and back, after load")
     stp.add_argument("steps", choices=("half", "quarter"))
@@ -410,6 +413,12 @@ def main(argv: list[str] | None = None) -> int:
     fr.add_argument("--out", type=Path, help="directory for the pictures (default: next to the pass)")
     fr.add_argument("--offset", type=int, default=0, help="where the pass begins in the file, in bytes")
     args = parser.parse_args(argv)
+    if args.cmd in ("scan", "session"):
+        other_levels = args.vendor_levels or getattr(args, "open_light", False)
+        if other_levels and (args.exposure or 1) > 1:
+            parser.error("--exposure above 1 goes with the default levels only")
+        if args.exposure is None:
+            args.exposure = 1 if other_levels else scan.EXPOSURE
 
     if args.cmd == "frames":
         return run_frames(args.raw, args.out or args.raw.parent, args.offset)
@@ -434,11 +443,11 @@ def main(argv: list[str] | None = None) -> int:
             out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
             select = scan.HALF if args.half_steps else scan.QUARTER
             levels = scan.OPEN_LIGHT if args.open_light else None if args.vendor_levels else scan.FLAT
-            return (run_scan if args.keep else run_scan_and_eject)(io, out, select, levels)
+            return (run_scan if args.keep else run_scan_and_eject)(io, out, select, levels, args.exposure)
         if args.cmd == "session":
             out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
             return run_session(io, out, args.wait, step_select=scan.HALF if args.half_steps else scan.QUARTER,
-                               levels=None if args.vendor_levels else scan.FLAT)
+                               levels=None if args.vendor_levels else scan.FLAT, exposure=args.exposure)
         if args.cmd == "quit":
             return run_quit(io)
         if args.cmd == "steptest":

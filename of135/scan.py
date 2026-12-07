@@ -59,10 +59,55 @@ FLAT = (_UNCUT, tuple(g * 0x14000 // 0x10000 for g in shading.PIXELGAIN))
 TICK_NS = 400                # motor counter tick once a scan is set up
 
 
-def scan_table(step_select: int) -> tuple:
+# Not the vendor's settings but its arithmetic (CScan::StartScan1 with
+# MultiExposure, CAsic::SetSTEPNO, SetBUFSEL; docs/protocol.md, "Longer
+# exposure in the vendor driver"): the line period of the pass, and with it the
+# exposure, is `exposure` times the 14000 ticks of the calibration.
+LPERIOD = 14000
+EXPOSURES = (1, 2, 3, 4)
+EXPOSURE = 2  # what the commands use unless told otherwise; the class below keeps the vendor's 1
+_HALF_SCALE = (0x8000, 0x8000, 0x8000)  # level of the gain codes for exposure 3 and 4
+
+
+def step_count(table) -> int:
+    """STEPNO and FASTNO for a scan table: steps up to the first of its
+    constant period (CAsic::SetSTEPNO)."""
+    return table.index(table[-1]) + 1
+
+
+def buffer_select(table, lperiod: int) -> int:
+    """Reg 0x2b for the pass (CAsic::SetBUFSEL with FWDSTEP 0): the lines taken
+    while the motor comes up to speed, in units of 0x2000 bytes."""
+    lines = (sum(table[: step_count(table)]) + lperiod) // lperiod
+    return max(1, (lines * session.LINE_BYTES + 0x1FFF) // 0x2000)
+
+
+def pass_registers(table, exposure: int) -> tuple:
+    """session.PASS with the line period, step count and buffer select of a
+    longer exposure."""
+    lperiod, steps = LPERIOD * exposure, step_count(table)
+    swap = {
+        "07d=00 07e=36 07f=b0": "07d=%02x 07e=%02x 07f=%02x" % tuple(lperiod.to_bytes(3, "big")),
+        "0a4=00 0a5=03": "0a4=00 0a5=%02x" % steps,
+        "0aa=00 0ab=03": "0aa=00 0ab=%02x" % steps,
+        "02b=10": "02b=%02x" % buffer_select(table, lperiod),
+    }
+    out = []
+    for line in session.PASS:
+        for old, new in swap.items():
+            if old in line:
+                line = line.replace(old, new)
+                swap[old] = None
+        out.append(line)
+    if any(swap.values()):
+        raise RuntimeError("session.PASS has changed: " + ", ".join(k for k, v in swap.items() if v))
+    return tuple(out)
+
+
+def scan_table(step_select: int, exposure: int = 1) -> tuple:
     return motor_tables.curve_table(
         TICK_NS, fast=False, step_select=step_select,
-        slowest_period=motor_tables.SCAN_PERIOD >> (step_select - HALF),
+        slowest_period=(motor_tables.SCAN_PERIOD >> (step_select - HALF)) * exposure,
     )
 PAUSE_AFTER_RETURN = 0.52
 STATUS_BACK = STATUS_IDLE | FEEDFSH  # 0xf8
@@ -77,16 +122,36 @@ def samples(data: bytes) -> list:
 
 class Scan(FrontEnd):
     def __init__(self, io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
-                 step_select: int = HALF, levels=None):
+                 step_select: int = HALF, levels=None, exposure: int = 1):
         """`sink(data)` takes the image data of the pass as it arrives.
-        `levels`: OPEN_LIGHT, FLAT or None for the vendor's."""
+        `levels`: OPEN_LIGHT, FLAT or None for the vendor's.
+        `exposure`: line period of the pass in units of the vendor's; above 1
+        only with `levels`, whose table level is divided by it, so that the
+        pictures stay as bright. For film only: what lets through more than
+        about 1 / exposure of the open light is cut off."""
         if step_select not in REG_A0:
             raise ValueError("step select must be 1 (half) or 2 (quarter)")
         super().__init__(io, sleep, clock, lamp_on)
         self.step_select = step_select
         self.pixel_gain = shading.PIXELGAIN
+        if exposure not in EXPOSURES:
+            raise ValueError(f"exposure must be one of {EXPOSURES}")
+        if exposure > 1 and levels is None:
+            raise ValueError("a longer exposure needs levels that keep the white lines below full scale")
+        self.exposure = exposure
+        # The vendor raises the black level by PIXELDARK after the dark lines.
+        # The shading table does not take that out again but multiplies it by
+        # its gain: about 1100 counts of black in the pictures with our levels,
+        # more at the ends of the line. With our levels it is left out: black
+        # is what the dark lines measured, and the table brings it to zero.
+        self.pixel_dark = PIXELDARK
         if levels is not None:
+            self.pixel_dark = 0
             self.line_gain, self.pixel_gain = levels
+        if exposure > 1:
+            self.pixel_gain = tuple(g // exposure for g in self.pixel_gain)
+            if exposure > 2:
+                self.line_gain = _HALF_SCALE
         self.sink = sink
         self.blocks: dict[str, bytes] = {}
 
@@ -110,7 +175,7 @@ class Scan(FrontEnd):
 
     def _shading(self, offsets, dac_diff) -> dict:
         dark_offsets = [afe.adjust_offset(o, LINEDARK, d) for o, d in zip(offsets, dac_diff)]
-        scan_offsets = [afe.adjust_offset(o, PIXELDARK, d) for o, d in zip(dark_offsets, dac_diff)]
+        scan_offsets = [afe.adjust_offset(o, self.pixel_dark, d) for o, d in zip(dark_offsets, dac_diff)]
 
         self.where = "dark lines"
         self.text("003=20")
@@ -153,16 +218,20 @@ class Scan(FrontEnd):
         self.text("00a=48", *session.CLOCK_BLOCK)
         self.expect(REG_STATUS, self.lit)
         fast, slow = motor_tables.pack(motor_tables.FAST_AT_SCAN), motor_tables.pack(motor_tables.SCAN)
+        registers = session.PASS
         if self.step_select != HALF:
             self.write((0xA0, REG_A0[self.step_select]))
             slow = motor_tables.pack(scan_table(self.step_select))
+        if self.exposure > 1:
+            table = scan_table(self.step_select, self.exposure)
+            slow, registers = motor_tables.pack(table), pass_registers(table, self.exposure)
         for address in session.TABLE_FAST:
             self.upload(address, fast)
         self.expect(REG_STATUS, self.lit)
         for address in session.TABLE_SCAN:
             self.upload(address, slow)
         self.sleep(0.014)
-        self.text("003=30", *session.PASS)
+        self.text("003=30", *registers)
         t0 = self.start_scan("pass", 0x23, motor_power=True)
         try:
             self.wait_data("pass", t0, 3)
@@ -209,5 +278,5 @@ class Scan(FrontEnd):
 
 
 def scan(io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
-         step_select: int = HALF, levels=None) -> dict:
-    return Scan(io, sink, sleep, clock, lamp_on, step_select, levels).run()
+         step_select: int = HALF, levels=None, exposure: int = 1) -> dict:
+    return Scan(io, sink, sleep, clock, lamp_on, step_select, levels, exposure).run()

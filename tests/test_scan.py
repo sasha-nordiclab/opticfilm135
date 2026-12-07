@@ -29,7 +29,7 @@ class QuarterIo(TraceIo):
             super().control_out(value, index, data, allow_motor_start, allow_scan_start)
 
 
-class OtherDataIo(TraceIo):
+class OtherDataIo(QuarterIo):
     """The recording, with control writes let through whose data differs from
     the vendor's (same request, same length)."""
 
@@ -42,7 +42,7 @@ class OtherDataIo(TraceIo):
             super().control_out(value, index, data, allow_motor_start, allow_scan_start)
 
 
-def run(name: str, step_select: int = scan.HALF, levels=None):
+def run(name: str, step_select: int = scan.HALF, levels=None, exposure: int = 1):
     log, lamp_on = RECORDINGS[name]
     path = CAPTURES / log
     io = (OtherDataIo if levels else TraceIo if step_select == scan.HALF else QuarterIo)(path)
@@ -60,13 +60,61 @@ def run(name: str, step_select: int = scan.HALF, levels=None):
         got[0] += len(data)
 
     result = scan.scan(io, sink, sleep=io.sleep, clock=io.clock, lamp_on=lamp_on, step_select=step_select,
-                       levels=levels)
+                       levels=levels, exposure=exposure)
     return io, result, io.sent[before:], got[0]
+
+
+class LongExposure(unittest.TestCase):
+    """A pass with twice the line period is the pass with the same levels but
+    for the registers the vendor driver derives from the line period, the scan
+    table and the level of the shading table."""
+
+    def test_vendor_arithmetic_gives_the_vendors_pass(self):
+        self.assertEqual(scan.step_count(motor_tables.SCAN), 3)             # reg 0xa5 and 0xab in the recordings
+        self.assertEqual(scan.buffer_select(motor_tables.SCAN, 14000), 0x10)  # reg 0x2b
+        self.assertEqual(scan.scan_table(scan.HALF, 1), motor_tables.SCAN)
+
+    def test_tables_and_registers(self):
+        table = scan.scan_table(scan.QUARTER, 2)
+        self.assertEqual(table[:3], (15151, 7000, 7000))  # 2.8 ms a quarter step: four in a line of 28000 ticks
+        self.assertEqual(set(table[1:]), {7000})
+        first, second = scan.pass_registers(table, 2)
+        self.assertIn("07d=00 07e=6d 07f=60", first)      # 28000
+        self.assertIn("0a4=00 0a5=02", first)
+        self.assertIn("0aa=00 0ab=02", first)
+        self.assertIn("02b=04", second)
+        self.assertEqual([len(a) for a in (first, second)], [len(a) for a in session.PASS])
+        self.assertEqual(scan.scan_table(scan.HALF, 3)[:3], (30487, 21000, 21000))
+
+    def test_differs_only_in_what_follows_from_the_line_period(self):
+        name = next(iter(TRACES))
+        _, _, flat, _ = run(name, scan.QUARTER, scan.FLAT)
+        _, result, long, got = run(name, scan.QUARTER, scan.FLAT, exposure=2)
+        self.assertEqual(got, 36219 * 31104)
+        self.assertEqual(len(long), len(flat))
+        differ = [(a, b) for a, b in zip(flat, long) if a != b]
+        table = scan.scan_table(scan.QUARTER, 2)
+        registers = [(a, b) for a, b in zip(flatten(session._w(t) for t in session.PASS),
+                                           flatten(session._w(t) for t in scan.pass_registers(table, 2)))]
+        tables = [("BULKOUT", motor_tables.pack(scan.scan_table(scan.QUARTER))), ("BULKOUT", motor_tables.pack(table))]
+        shading_tables = [d for d in differ if d[0][0] == "BULKOUT" and d != tuple(tables)]
+        self.assertEqual([d for d in differ if d not in shading_tables],
+                         [tuple(tables)] * len(session.TABLE_SCAN) + registers)
+        self.assertEqual(len(shading_tables), 2)
+        entries = shading.unpack(shading_tables[0][1][1])
+        self.assertEqual([g for _, g in entries[300:303]], [t // 2 * 0x4000 // w for t, w in zip(scan.FLAT[1], WHITE)])
+
+    def test_needs_levels_below_full_scale(self):
+        with self.assertRaises(ValueError):
+            scan.Scan(None, None, exposure=2)
+        with self.assertRaises(ValueError):
+            scan.Scan(None, None, levels=scan.FLAT, exposure=5)
+        self.assertEqual(scan.Scan(None, None, levels=scan.FLAT, exposure=3).line_gain, (0x8000,) * 3)
 
 
 class OpenLight(unittest.TestCase):
     """The pass for an empty holder is the vendor's scan but for the gain
-    codes and the gains of the shading table."""
+    codes, the black level of the pass and the gains of the shading table."""
 
     def test_differs_only_in_gain_codes_and_shading_gains(self):
         name = next(iter(TRACES))
@@ -78,7 +126,10 @@ class OpenLight(unittest.TestCase):
         codes = lambda gains: session._afe(2, gains)
         gain_writes = list(zip(flatten(codes(vendor_result["gains"])), flatten(codes(result["gains"]))))
         tables = [(v, o) for v, o in differ if v[0] == "BULKOUT"]
-        self.assertEqual([d for d in differ if d not in tables], [d for d in gain_writes if d[0] != d[1]])
+        offset_writes = list(zip(flatten(session._afe(5, map(afe.offset_register, vendor_result["scan_offsets"]))),
+                                 flatten(session._afe(5, map(afe.offset_register, result["scan_offsets"])))))
+        self.assertEqual([d for d in differ if d not in tables],
+                         [d for d in gain_writes + offset_writes if d[0] != d[1]])
         self.assertEqual(len(tables), 2)  # the two bulk writes of the last shading table
         # white 30990, 41294, 34843 at unit gain: at most 3/4 of full scale after the gain
         white = TRACES[name]["white"]
@@ -89,6 +140,13 @@ class OpenLight(unittest.TestCase):
         # the white lines of the test read 60000, 61000, 62000: the table brings them to 0xc000
         entries = shading.unpack(tables[0][1][1])
         self.assertEqual([g for _, g in entries[300:303]], [0xC000 * 0x4000 // w for w in WHITE])
+
+    def test_our_levels_leave_the_black_level_of_the_dark_lines(self):
+        name = next(iter(TRACES))
+        _, vendor, _, _ = run(name)
+        _, ours, _, _ = run(name, levels=scan.FLAT)
+        self.assertNotEqual(vendor["scan_offsets"], vendor["dark_offsets"])
+        self.assertEqual(ours["scan_offsets"], ours["dark_offsets"])
 
     def test_flat_has_the_gain_codes_of_open_light_and_the_vendors_table(self):
         name = next(iter(TRACES))
