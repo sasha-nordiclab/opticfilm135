@@ -37,7 +37,7 @@ import usb.core
 from . import init as init_seq
 from pathlib import Path
 
-from . import calibrate, frames, load, scan, session, start
+from . import calibrate, frames, load, quit, scan, session, start
 from .sequence import Aborted
 from .tables import BASE_REGS, EXT_REGS
 from .usbio import ProtocolError, ScannerNotFound, UsbIo, why_not_writable
@@ -289,6 +289,30 @@ def run_scan(io: UsbIo, out: Path) -> int:
     return run_frames(raw, out)
 
 
+def run_quit(io: UsbIo) -> int:
+    rq = start.BREQUEST
+    read_state = lambda: tuple(io.read_reg(reg, rq) for reg in quit.AFTER_SCAN_REGS)
+    reason = quit.after_scan_problem(read_state())
+    if reason:
+        print(f"nothing sent: {reason}", file=sys.stderr)
+        return 7
+    io.join()
+    run = quit.Quit(io)
+    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
+    try:
+        r = run.run()
+    except Aborted as e:
+        print(f"stopped: {e}", file=sys.stderr)
+        print(_status_trail(run.status), file=sys.stderr)
+        print("after:  " + hx(dict(zip(quit.AFTER_SCAN_REGS, read_state()))), file=sys.stderr)
+        return 5
+    print("move %.3f s (vendor %.2f)" % (r["move_seconds"], quit.MOVE_SECONDS))
+    print(_status_trail(r["status"]))
+    print("after:  " + hx(dict(zip(quit.AFTER_SCAN_REGS, read_state()))))
+    print("switch the scanner off and on before the next start")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="of135")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -307,6 +331,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("calibrate", help="the vendor's front-end calibration, after load (no motion)")
     sc = sub.add_parser("scan", help="the vendor's whole scan, after load (moves the holder through and back)")
     sc.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
+    sub.add_parser("quit", help="the vendor's quit after a scan (one holder move, standby)")
     fr = sub.add_parser("frames", help="cut the pictures out of a stored pass (no scanner needed)")
     fr.add_argument("raw", type=Path, help="pass.raw of a scan")
     fr.add_argument("--out", type=Path, help="directory for the pictures (default: next to the pass)")
@@ -334,6 +359,8 @@ def main(argv: list[str] | None = None) -> int:
             return run_calibrate(io, Path("local/captures") / f"calibrate-{stamp}")
         if args.cmd == "scan":
             return run_scan(io, args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S"))
+        if args.cmd == "quit":
+            return run_quit(io)
         if args.cmd == "init":
             reason = why_not_writable(io.read_gpio(), io.read_reg(0x01), io.read_reg(0x101))
             if reason:

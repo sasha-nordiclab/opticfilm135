@@ -14,7 +14,8 @@ transport motor for about 200 s; the chip then brings the holder back by itself
 is not back in time, the motor stop of of135/sequence.py is sent and the run
 ends; the holder then stays where it is.
 
-Not run on the scanner yet.
+Run on the scanner once, 2026-12-07: 36219 lines in 202.8 s, the holder back
+15.4 s after the last data (docs/protocol.md, "Whole session").
 """
 
 from __future__ import annotations

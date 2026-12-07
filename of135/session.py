@@ -9,8 +9,9 @@ front-end codes and shading tables the driver computed from what it measured.
 tests/test_session.py rebuilds both traces from the start, the load and this
 module, transfer for transfer.
 
-Nothing here talks to the scanner, and none of it has been run on it. The
-vendor's SPI flash requests (wValue 0x8b: an identification read at start, a
+Nothing here talks to the scanner; of135/calibrate.py, scan.py and quit.py
+send these transfers. The vendor's SPI flash requests (wValue 0x8b: an
+identification read at start, a
 counter write after each scan) and the three clear-halt requests on quit are
 not reproduced.
 

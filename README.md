@@ -3,35 +3,70 @@
 Work towards an open driver for the Plustek OpticFilm 135 film scanner
 (USB `07b3:1422`), written on macOS with Python, pyusb and libusb.
 
-**State: start-up and holder load work on the scanner; the scan is written
-but has not been run on it.** The code starts the scanner the way Plustek's
-driver does when its application opens and loads the film holder (both checked
-on one unit and against recordings of the vendor application). The calibration
-and the scan itself repeat the vendor's session transfer for transfer and
-compute the same gain and offset codes and shading tables from the recorded
-data, but so far only against two recordings, not on the scanner.
+**State: experimental.** One whole session (start, holder load, scan, eject)
+has been run on one scanner, once, on 2026-12-07, and gave six pictures of a
+strip of negatives. Every step repeats what Plustek's own driver sends, transfer
+for transfer, and is tested against recordings of the vendor application.
 
-A scan is one pass over the whole holder at 3600 dpi, 48 bit. It gives
-`pass.raw` (1.1 GB, the data as the scanner sends it) and six TIFF files, one
-per window of the holder, with the raw linear values: no tone curve, and a
-negative stays a negative.
+This is not a finished scanning program. It runs the scanner's motor without
+the maker's software; a fault could leave the holder stuck or strain the
+transport. Use it at your own risk. The project is not affiliated with Plustek.
 
-## Use
+## What it does
+
+- one scan mode: a pass over the whole holder at 3600 dpi, 48-bit colour,
+  about 3.5 minutes plus 15 s for the holder to come back
+- `pass.raw` (1.1 GB, the data as the scanner sends it) and six 16-bit TIFF
+  files, one per window of the holder, about 5100 x 3490 pixels each
+- the pictures hold the raw linear values: no tone curve, no colour
+  management, and a negative stays a negative
+
+Not done: other resolutions, single frames, the slide holder (untested),
+inverting negatives, a second scan without loading the holder again, a SANE
+or ICA backend.
+
+## Requirements
+
+- macOS (written and tested there; nothing else was tried)
+- Python 3.11 or newer; the driver itself needs only pyusb and libusb
+- Plustek's QuickScan Plus must not be running; it does not have to be
+  installed
+
+## Install
 
 ```bash
 uv venv .venv && uv pip install --python .venv/bin/python pyusb libusb-package
-.venv/bin/python -m of135 status   # read-only
-.venv/bin/python -m of135 init     # start-up registers, no motion
-.venv/bin/python -m of135 start    # the vendor's cold start; moves the holder if one is in
-.venv/bin/python -m of135 load     # after start: waits for the holder to be pushed in, loads it
-.venv/bin/python -m of135 calibrate  # after load: front-end calibration only, nothing moves
-.venv/bin/python -m of135 scan     # after load: calibration, pass, holder back, pictures (untested)
+```
+
+## A session
+
+The commands must follow each other in this order. Each one first reads the
+scanner's state and sends nothing if it is not the state the step was tested
+from.
+
+```bash
+.venv/bin/python -m of135 status   # read-only, any time
+.venv/bin/python -m of135 start    # scanner just switched on; brings the holder to the slot if one is in
+.venv/bin/python -m of135 load     # waits for the holder to be pushed in, then draws it in
+.venv/bin/python -m of135 scan     # calibration, pass, holder back; writes local/scans/<time>/
+.venv/bin/python -m of135 quit     # the holder comes out; the scanner goes to standby
+```
+
+Switch the scanner off and on before the next `start`: the start-up registers
+sent to a scanner that is already initialised can run the motor on their own
+(Plustek's application has the same fault).
+
+Other commands:
+
+```bash
+.venv/bin/python -m of135 init       # start-up registers only, no motion
+.venv/bin/python -m of135 calibrate  # after load: front-end calibration only, nothing moves; no scan can follow it
 .venv/bin/python -m of135 frames local/scans/<time>/pass.raw   # cut a stored pass again, no scanner
 .venv/bin/python -m unittest discover -s tests
 ```
 
-Quit Plustek's QuickScan Plus first. `init` and `start` only write to a scanner
-that was just switched on.
+If a command stops with a message, read it, look at the scanner, and switch the
+scanner off and on before trying again.
 
 ## Contents
 
@@ -48,8 +83,9 @@ that was just switched on.
 - `of135/session.py`: every transfer of a vendor scan session after the holder
   load, checked against two traces
 - `of135/calibrate.py`, `of135/scan.py`: that session as sequences that read the
-  scanner's answers: calibration, shading, pass, return of the holder; not yet
-  run on the scanner
+  scanner's answers: calibration, shading, pass, return of the holder
+- `of135/quit.py`: what the vendor does on quit after a scan (one holder move,
+  standby)
 - `of135/frames.py`, `of135/tiff.py`: the windows of the holder cut out of a
   pass and written as 16-bit TIFF
 - `of135/__main__.py`: the commands
@@ -73,3 +109,8 @@ that was just switched on.
   driver for the OpticFilm 135i, same chip family and wire protocol
 - [jboneng/pyopticfilm](https://github.com/jboneng/pyopticfilm): PyUSB driver for
   other OpticFilm models
+
+## Licence
+
+MIT, see `LICENSE`. The recordings in `captures/` are logs of what Plustek's
+application sent to the author's scanner.

@@ -1,0 +1,138 @@
+"""The quit sequence must do, transfer for transfer and pause for pause, what
+the vendor driver did at the end of the two recordings of a scan."""
+
+import unittest
+from pathlib import Path
+
+from of135 import motor_tables, quit, sequence, session
+from test_session import flatten
+from trace_io import TraceIo
+
+CAPTURES = Path(__file__).parent.parent / "captures"
+LOGS = ("2026-12-06-usbtrace-3600/usb.log", "2026-12-07-full-strip-3600/usb.log")
+REG02_30 = ("OUT", 0x83, 0, bytes([0x02, 0x30]))
+LAMP_OFF = ("OUT", 0x83, 0, bytes([0x03, 0x00]))
+
+
+def run(log: str):
+    io = TraceIo(CAPTURES / log)
+    after_pass = max(i for i, item in enumerate(io.items) if item[1:] == REG02_30)
+    first = next(i for i in range(after_pass, len(io.items)) if io.items[i][1:] == LAMP_OFF)
+    io.seek(io.items[first][0])
+    result = quit.quit(io, sleep=io.sleep, clock=io.clock)
+    return io, result
+
+
+class QuitMatchesRecordings(unittest.TestCase):
+    def test_transfers(self):
+        for log in LOGS:
+            with self.subTest(log):
+                io, result = run(log)
+                self.assertEqual(io.sent, flatten(session.quit_move()))
+                self.assertEqual([v for _, v in result["status"]], [0xF8, 0xD9, 0xF9, 0xF8])
+                self.assertAlmostEqual(result["move_seconds"], quit.MOVE_SECONDS, delta=0.02)
+                # all that is left in the recording: clear halt on the three endpoints
+                left = io.items[io.pos:]
+                self.assertEqual([item[1:] for item in left], [("OUT", 0, ep, b"") for ep in (0x81, 0x02, 0x83)])
+
+    def test_pause_is_the_vendors(self):
+        for log in LOGS:
+            with self.subTest(log):
+                io, _ = run(log)
+                ((gap, pause),) = [(gap, pause) for gap, pause in io.pauses if pause]
+                self.assertEqual(round(pause, 3), 0.011)
+                self.assertAlmostEqual(pause, gap, delta=0.004)
+
+    def test_one_motor_start_with_the_scan_table(self):
+        io, _ = run(LOGS[0])
+        self.assertEqual(io.sent.count(("OUT", *sequence.START)), 1)
+        table = motor_tables.pack(motor_tables.FAST_AT_SCAN)
+        self.assertEqual([item[1] for item in io.sent if item[0] == "BULKOUT"], [table] * 2)
+        self.assertEqual(quit.STEPS, 0x000C12)
+
+
+class StateCheck(unittest.TestCase):
+    def test_after_scan(self):
+        self.assertIsNone(quit.after_scan_problem(quit.AFTER_SCAN))
+
+    def test_after_load_is_refused(self):
+        state = (0x22, 0x1C, 0x00, 0x00, 0xF7, 0x9D, 0x0E, 0xF0, 0xD8)
+        self.assertIn("0x002 = 1c", quit.after_scan_problem(state))
+
+    def test_running_motor_is_refused(self):
+        state = (*quit.AFTER_SCAN[:-1], 0xF9)
+        self.assertIn("motor", quit.after_scan_problem(state))
+
+
+class Model:
+    """A scanner after a scan whose status register follows a script once the
+    motor is started, the last value repeating."""
+
+    def __init__(self, script):
+        self.script, self.started = list(script), False
+        self.regs = {0x31: 0xF7, 0x32: 0x9D}
+        self.sent: list[sequence.Write] = []
+        self.now = 0.0
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def control_out(self, value, index, data, allow_motor_start=False, allow_scan_start=False):
+        self.sent.append(sequence.Write(value, index, bytes(data)))
+        if value == 0x83:
+            for reg, v in zip(data[0::2], data[1::2]):
+                self.regs[reg] = v
+            self.started = self.started or bytes(data) == sequence.START.data
+
+    def control_in(self, value, index, length, brequest=0xA0):
+        if (value, index) == (0x8E, 0x0018):
+            return b"\x02"
+        reg = (value & 0x100) | (index >> 8)
+        self.now += 0.002
+        if reg == 0x101:
+            if not self.started:
+                return bytes([0xF8, 0x55])
+            v = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+            return bytes([v, 0x55])
+        return bytes([self.regs[reg], 0x55])
+
+    def bulk_out(self, data):
+        pass
+
+
+class Faults(unittest.TestCase):
+    def stops(self, model) -> list:
+        stop = sequence.emergency_stop(0x18)
+        return [i for i in range(len(model.sent)) if model.sent[i : i + len(stop)] == stop]
+
+    def test_good_run_sends_no_stop(self):
+        model = Model((0xD9, 0xF9, 0xF8))
+        quit.quit(model, sleep=model.sleep, clock=model.clock)
+        self.assertEqual(self.stops(model), [])
+        self.assertEqual(model.regs[0x31], 0x77)
+
+    def test_motor_that_never_starts(self):
+        model = Model((0xF8,))
+        with self.assertRaises(sequence.Aborted):
+            quit.quit(model, sleep=model.sleep, clock=model.clock)
+        self.assertEqual(len(self.stops(model)), 1)
+
+    def test_move_that_does_not_end(self):
+        model = Model((0xD9,))
+        with self.assertRaises(sequence.Aborted):
+            quit.quit(model, sleep=model.sleep, clock=model.clock)
+        self.assertEqual(len(self.stops(model)), 1)
+        self.assertLess(model.now, quit.TIME_LIMIT_SECONDS + 0.1)
+
+    def test_sensor_bit_dropping(self):
+        model = Model((0xD9, 0xD1))
+        with self.assertRaises(sequence.Aborted):
+            quit.quit(model, sleep=model.sleep, clock=model.clock)
+        self.assertEqual(len(self.stops(model)), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

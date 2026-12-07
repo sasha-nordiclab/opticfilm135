@@ -561,7 +561,7 @@ builds the session from the start (`of135/start.py`), the holder load
 (`of135/load.py`) and the measured values of
 each trace (front-end codes, shading tables) and compares it with the trace: all control-OUT transfers, all
 bulk OUT payloads and the size of every image read are equal in both traces,
-4847 and 4851 items. None of it has been sent to the scanner by this code.
+4847 and 4851 items.
 **[trace]**
 
 What the two traces of a scan differ in:
@@ -594,8 +594,21 @@ recordings (reg 0x101 dc, cd, ed, fd/bd, dc around each). Black at unit gain
 white 30990-31325, 41294-41796, 34843-35064 and gain codes 46/47, 37, 43.
 The author heard no motor; the lamp cannot be seen from outside, the button
 blinked as it does during a scan. Afterwards 0x01 = 02, 0x02 = 00, 0x03 = 20,
-0x101 = d8. The dark and white lines, the tables and the pass have not been
-run on the scanner.
+0x101 = d8.
+
+The whole scan on the scanner (2026-12-07, `python -m of135 scan` from the
+state the holder load leaves, a strip of six colour negatives in the holder):
+it ran to the end at the first attempt. Gain codes 46, 37, 43, offsets 15,
+20, 18 for the dark lines and 24, 32, 28 for the pass; 36219 lines of 36219
+in 202.8 s; the holder was back 15.4 s after the last data. Afterwards
+0x01 = 22, 0x02 = 30, 0x03 = 20, 0x09 = 00, 0x31 = f7, 0x32 = 9d, 0x33 = 0e,
+0x100 = f0, 0x101 = f8. That is not the state `scan` starts from (0x02 = 1c,
+0x101 = d8 or dc), so a second scan is refused; whether one can follow
+without a new load has not been tried. All six windows were found in the
+data, 5083-5124 x 3486-3496, their edges within 18 lines and 5 pixels of the
+recording; the pictures show the frames of the film with nothing cut and no
+colour fringes. The author: everything sounded normal, the holder is inside
+afterwards.
 A scan with motor power off (the seven calibration scans) is refused unless
 the run itself wrote reg 0x02 = 00 last. If the image data stops during the
 pass or the holder is not back 25 s after the last data, the motor stop of
@@ -606,6 +619,25 @@ End of the pass: `0x8d` (index 0, data 00), `03 = 20`, `01 = 22`; the chip then
 brings the holder back by itself (reg 0x02 = 30 has AGOHOME) while the driver
 polls 0x100 and 0x101 for about 12 s; then `02 = 30` and the four writes that
 follow every move (`36 = fc`, `3a = 00`, `36 = fc`, `33 = 0e`).
+
+### Quit after a scan
+
+`of135/quit.py` (`python -m of135 quit`) is the end of both recordings as a
+sequence: `03 = 00` twice, 0x31 f7 written back as 77, the sensor block
+(`32 = 9d`, `36 = fc`, `33 = 8e`, `32 = 9f`) with reg 0x101 reading f8
+throughout, `09 = 08`, `02 = 18` with 3090 steps, the fast table of the scan
+to both addresses, the start; reg 0x101 d9 for 0.77 s, f9 for 0.14 s, f8;
+11 ms later `09 = 00`, 0x31 reads 77 and is written as 77. The vendor then
+sends clear halt to the three endpoints; this code does not.
+`tests/test_quit.py` replays both recordings. It starts only from the state a
+whole scan leaves and stops the motor if the move takes more than 2 s or the
+loader sensor bit drops.
+
+On the scanner (2026-12-07, after the whole scan above): the move took
+0.915 s, reg 0x101 f8, d9, f9, f8 as in the recordings. Afterwards 0x01 = 22,
+0x02 = 18, 0x03 = 00, 0x09 = 00, 0x31 = 77, 0x32 = 9f, 0x33 = 8e, 0x100 = f0,
+0x101 = f8. The author: the holder came out to the slot. So after a scan
+this move is the eject. **[hw]**
 
 ## Holder load
 
