@@ -2172,11 +2172,35 @@ What it says:
   it was measured again. The blade is not touched by this: it measured the
   scanner at the blade's own plane.
 
+Turned back (2026-12-07 23:45): the author put the strip in emulsion down
+again, and it was scanned as before (`local/scans/20261207-back-e3`,
+`prescan`, then `scan --after-pass --plan`, exposure 3). Frame 1 of it by
+the same measure, its power over that of the two scans at exposure 3 above:
+
+| periods a pixel, from | 0.05 | 0.10 | 0.15 | 0.20 | 0.25 | 0.30 | 0.35 | 0.40 | 0.45 |
+|---|---|---|---|---|---|---|---|---|---|
+| over `20261207-202453` (emulsion down), red, across | 0.99 | 0.98 | 0.97 | 0.98 | 1.01 | 1.03 | 1.02 | 1.03 | 1.00 |
+| green, across | 0.98 | 0.98 | 0.97 | 0.98 | 0.98 | 0.99 | 0.99 | 1.00 | 1.00 |
+| blue, across | 0.98 | 0.98 | 0.97 | 0.99 | 1.03 | 1.02 | 1.00 | 1.00 | 0.99 |
+| red, along | 1.05 | 1.02 | 1.00 | 0.98 | 1.02 | 0.99 | 1.01 | 1.01 | 1.02 |
+| green, along | 1.04 | 1.00 | 1.01 | 1.00 | 1.01 | 1.00 | 1.00 | 1.03 | 1.04 |
+| blue, along | 1.02 | 1.02 | 1.00 | 0.98 | 1.00 | 1.01 | 1.01 | 1.00 | 1.01 |
+| over `20261207-flip-e3` (emulsion up), red, across | 0.54 | 0.23 | 0.09 | 0.07 | 0.06 | 0.07 | 0.09 | 0.13 | 0.16 |
+| green, across | 0.83 | 0.65 | 0.46 | 0.39 | 0.32 | 0.35 | 0.39 | 0.44 | 0.44 |
+| blue, across | 0.65 | 0.38 | 0.21 | 0.17 | 0.14 | 0.17 | 0.20 | 0.24 | 0.23 |
+| red, along | 0.58 | 0.30 | 0.16 | 0.10 | 0.10 | 0.12 | 0.19 | 0.35 | 0.58 |
+| green, along | 0.81 | 0.60 | 0.47 | 0.38 | 0.34 | 0.35 | 0.42 | 0.55 | 0.68 |
+| blue, along | 0.66 | 0.41 | 0.25 | 0.19 | 0.18 | 0.21 | 0.30 | 0.43 | 0.54 |
+
+Two loadings emulsion down, with the strip taken out and turned twice in
+between, agree within 5 % at every frequency, and the loss against emulsion
+up is the gain measured before, the other way round. So it is the side of
+the film and not how a loading happens to lie: on this scanner a strip is
+sharper emulsion up. Emulsion up was loaded once only.
+
 Not known: why. The lens has no focusing; the turn moves the emulsion by the
 thickness of the base (about 0.13 mm), and the film bows the other way, and
-either may be the cause. Whether another loading the same side up comes out
-as sharp was not tried, and the two scans before the turn were not compared
-with each other (the script did not bring them onto each other).
+either may be the cause.
 
 The pictures of a film that lies this way come out mirrored across the film.
 `scan --mirror`, `session --mirror` and `frames <pass.raw> --mirror` write
