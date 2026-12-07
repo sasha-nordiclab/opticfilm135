@@ -819,6 +819,25 @@ Colour and noise by what the scanner itself can do:
    wherever it stays inside the converter's range. Waits for the trial of the
    exposure per colour and for a check on the scanner that two passes of a
    frame fall on the same pixels.
+4. One driver for the OpticFilm 135 and the 135i (`07b3:1436`), if it can be
+   done (backlog, 2026-12-07). The vendor's driver is one binary for both and
+   their settings files share the register tables; what the 135i adds is
+   listed in "The 135i in the vendor driver of 2025" below. Nothing of the
+   135i can be tried here: there is no 135i to try it on. Written
+   2026-12-07, the groundwork only (`of135/models.py`): the driver finds
+   either model on USB and names it in `status`; on a 135i every other
+   command stops before its first transfer and the transport refuses writes,
+   with no switch to lift that, since each sequence here is the one recorded
+   from a 135. `models.resolve` works out the registers and named settings
+   of a mode from the vendor's settings file; for the 135 it gives the
+   start-up tables and the scan-mode table of the recordings (but for what
+   the driver itself changes: bit 5 of reg 0x0b and the cleared exposure
+   registers), and the same reading of the 135i's file is what the
+   differences in `models.py` are checked against (`tests/test_models.py`;
+   those tests need the vendor's files, which are not in the repository).
+   Left for when there is a 135i and a recording of it: its motor tables
+   (`Motor/Curve` 30, 2500, 180), its levels, the start and load of its
+   holder, the infrared pass.
 
 ### Trials on the scanner, in order (planned 2026-12-07, none run)
 
@@ -1038,6 +1057,66 @@ wide and as long exposed as at 3600 and the holder moves half as far during
 it; `of135/frames.py` averages two lines to a pixel, which gives the light of
 the pass with twice the exposure without any place running out sooner. Quarter
 steps only. Not the vendor's (`PhysicalDpi` 3600), not run.
+
+### The 135i in the vendor driver of 2025 (read 2026-12-07)
+
+From the installer `OpticFilm135i_V2.8.8.2_12L` (QuickScan Plus 2.8.8.2,
+`ScanApi` built 2025-11-18, x86_64 and arm64; the driver read everywhere else
+in this file is the one of QuickScan Plus 2.5.3.2, built 2020-06-05) and the
+help guide of the 135i, version 1.3. Unpacked and read, not installed, not
+run. **[cfg]** **[mac]**
+
+- The settings of the 135 (`ScanInfoVID_07B3_PID_1422.plist`) are the same in
+  both drivers but for `StandbyOffTime` (10, now 15). The new driver brings
+  nothing for the 135.
+- The driver's own change list (`Resources/Modify`) names no change to
+  calibration, exposure or the pass of the film scanners: stand-by, the
+  holder loader of the 135i, new models.
+- The settings of the 135i (`PID_1436`) did change between the two drivers,
+  and they are for the same chip, the same line of 10400 pixels and the same
+  `Speed1` and `Speed2` tables as the 135:
+  - `LINEGAIN` 0xd600 in every mode (it was 0x10000; the 135 has 0x14000):
+    the white line of the front-end calibration is aimed at 0.84 of full
+    scale, not above it. Our own levels aim at 0.75 for the reason given in
+    "What the vendor's levels leave uncorrected". `PIXELGAIN` 0x14000,
+    0x14800, 0x15600 without infrared, 0xf000 with it; `LINEDARK` 0x300 and
+    `PIXELDARK` 0x200 as on the 135.
+  - The last number of `AREASHADING` is 0 (the 135 has 1).
+  - Reg 0x90 = 00 2a f8 in every mode: `EXPB` = 11000, with reg 0x17 left at
+    0c (`TGMODE` 0) and nothing written to `EXPR` and `EXPG`. What `EXPB`
+    does with `TGMODE` 0 is not known; by the arithmetic of "Exposure per
+    colour" it would leave blue 3000 of the 14000 ticks, which fits no
+    reading of the film's colours, so the register most likely serves the infrared lamp
+    there: its on-time within the line, if the lamp hangs on the chip's
+    output for the blue exposure. The driver's code does not say so: it
+    switches infrared by bit 5 of reg 0x32 (`IRMASK` 0x32, 0x20; the modes
+    with infrared set it, the others clear it) and never touches `EXPB`
+    for it; the value comes from the settings file alone, in the modes
+    without infrared too. The 135 has no such lamp.
+  - A new key `ShutterReg` = 0x15, 0x10 (the driver of 2020 has no such
+    key), and every mode sets bit 4 of reg 0x15. `CScan::StopScan` clears
+    that bit after the stop register. What the bit switches is not known.
+  - `Speed2` starts the front end with gain codes 1c, 1c, 1c and offsets 80
+    (the 135: all 0) and sets bit 3 of reg 0x33.
+  - Reg 0x3b, 0x3c per resolution: 00 01 at 1200, 3600 and 7200, 02 00 at
+    600 (the 135: ff, and bits 6-7 of 0x3c cleared).
+  - `Motor/Curve` 30, 2500, 180 (the 135: 30, 3000, 180), `MotorBackRatio`
+    50 (80), `SDramRefreshTime` 0x0d.
+- The 135i scans 7200 per inch across with the `Speed1` table: its modes
+  include `Speed1` at 7200, and that table differs from the one in the 135's
+  file by `SYSTEMCLOCK` alone (60, the 135's file says 40) and one absent
+  write (reg 0x19). So the register set of `calibrate --sensor-speed 1` is
+  one the vendor does use, on the 135i. The guide gives the 135 a hardware
+  resolution of 3600 and the 135i 7200: whether the sensor of the 135 has
+  the second row of pixels is still not known.
+- The guide: the 135i takes about 360 s for a strip at 3600 with infrared
+  and 25 minutes at 7200, the 135 about 205 s at 3600; 7200 is offered on
+  64-bit Windows only. Nothing in it about exposure or calibration.
+
+Nothing here is a setting to copy to the 135 untried. Bit 4 of reg 0x15 could
+be tried on it by reading alone, a single white line with motor power off, as
+`calibrate --channel-exposure` is; it is not written. Reg 0x90 with `TGMODE`
+0 is not worth a trial if it is the infrared lamp's.
 
 ## Cold start, step by step
 

@@ -1,4 +1,5 @@
-"""USB transport for the Plustek OpticFilm 135 (07b3:1422).
+"""USB transport for the Plustek OpticFilm 135 (07b3:1422); the OpticFilm 135i
+(07b3:1436) is found too, for reading only (of135/models.py).
 
 Control transfers on endpoint 0 (register reads, GPIO read, vendor control-OUT
 writes), bulk OUT on endpoint 0x02 for table uploads and reads of the interrupt
@@ -32,8 +33,10 @@ import usb.backend.libusb1
 import usb.core
 import usb.util
 
-VENDOR_ID = 0x07B3
-PRODUCT_ID = 0x1422
+from . import models
+
+VENDOR_ID = models.VENDOR_ID
+PRODUCT_ID = models.OF135.product_id
 
 _IN = 0xC0
 _VALUE_GET_REGISTER = 0x8E
@@ -118,20 +121,29 @@ def why_not_writable(gpio: int, reg01: int, reg101: int) -> str | None:
 class UsbIo:
     def __init__(self, dev: usb.core.Device):
         self.dev = dev
+        self.model = models.by_product(dev.idProduct)
+
+    def _writable(self) -> None:
+        if not self.model.writable:
+            raise MotionRefused(models.NOT_WRITABLE % self.model.name)
 
     @classmethod
     def open(cls) -> "UsbIo":
         backend = usb.backend.libusb1.get_backend(
             find_library=libusb_package.find_library
         )
-        dev = usb.core.find(
-            idVendor=VENDOR_ID, idProduct=PRODUCT_ID, backend=backend
-        )
-        if dev is None:
+        found = [
+            d for d in usb.core.find(find_all=True, idVendor=VENDOR_ID, backend=backend)
+            if d.idProduct in models.MODELS
+        ]
+        if not found:
             raise ScannerNotFound(
-                f"no scanner {VENDOR_ID:04x}:{PRODUCT_ID:04x} on USB "
-                "(powered off, asleep or unplugged)"
+                "no scanner on USB (%s; powered off, asleep or unplugged)"
+                % ", ".join(f"{VENDOR_ID:04x}:{p:04x}" for p in models.MODELS)
             )
+        if len(found) > 1:
+            raise ScannerNotFound("more than one scanner on USB: leave one plugged in")
+        dev = found[0]
         return cls(dev)
 
     def close(self) -> None:
@@ -176,6 +188,7 @@ class UsbIo:
     def open_like_vendor(self) -> None:
         """What the vendor driver does before its first transfer: configuration
         1, interface 0 (its calls are in captures/2026-12-07-relaunch)."""
+        self._writable()
         self.dev.set_configuration(1)
         usb.util.claim_interface(self.dev, 0)
 
@@ -194,6 +207,7 @@ class UsbIo:
         return data[0] if len(data) else None
 
     def bulk_out(self, data: bytes) -> None:
+        self._writable()
         sent = self.dev.write(EP_BULK_OUT, data, timeout=_TIMEOUT_MS)
         if sent != len(data):
             raise ProtocolError(f"short bulk write: {sent} of {len(data)} bytes")
@@ -217,6 +231,7 @@ class UsbIo:
         allow_scan_start: bool = False,
     ) -> None:
         """Send one vendor control-OUT transfer, after the motion guard."""
+        self._writable()
         check_no_motion(value, data, allow_motor_start, allow_scan_start)
         sent = self.dev.ctrl_transfer(
             _OUT, _BREQUEST_OUT, value, index, data, timeout=_TIMEOUT_MS

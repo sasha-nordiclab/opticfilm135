@@ -47,7 +47,7 @@ import usb.core
 from . import init as init_seq
 from pathlib import Path
 
-from . import calibrate, frames, framescan, frametest, load, meter, preview, quit, scan, session, start, steptest, sweep, tiff
+from . import calibrate, frames, framescan, frametest, load, meter, models, preview, quit, scan, session, start, steptest, sweep, tiff
 from .sequence import Aborted
 from .tables import BASE_REGS, EXT_REGS
 from .usbio import ProtocolError, ScannerNotFound, UsbIo, why_not_writable
@@ -85,6 +85,7 @@ def collect(io: UsbIo, brequest: int) -> dict:
         "usb": {
             "id": f"{dev.idVendor:04x}:{dev.idProduct:04x}",
             "bcdDevice": f"0x{dev.bcdDevice:04x}",
+            "model": io.model.name,
         },
         "gpio": io.read_gpio(),
         "regs": regs,
@@ -702,6 +703,10 @@ def main(argv: list[str] | None = None) -> int:
         print(e, file=sys.stderr)
         return 2
     try:
+        model = getattr(io, "model", models.OF135)
+        if args.cmd != "status" and not model.writable:
+            print(models.NOT_WRITABLE % model.name, file=sys.stderr)
+            return 5
         if args.cmd == "start":
             return run_start(io)
         if args.cmd == "load":
@@ -767,7 +772,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(report, indent=2))
         return 0
-    print(f"scanner {report['usb']['id']}  firmware {report['usb']['bcdDevice']}")
+    print(f"{report['usb']['model']}  {report['usb']['id']}  firmware {report['usb']['bcdDevice']}")
+    if not io.model.writable:
+        print("read only: " + models.NOT_WRITABLE % io.model.name)
     print(f"gpio  0x{report['gpio']:02x}")
     for name, value in report["regs"].items():
         print(f"reg {name} = 0x{value:02x}")
