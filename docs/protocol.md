@@ -1892,7 +1892,74 @@ What it says:
 - The level rises with the exposure by more than the exposure: +2 % at 4,
   +4 % at 6 (green, blue), +7 % for blue at 12. The lamp warming over the 7
   minutes and a sensor not linear on film would both do it; the trial does
-  not tell them apart.
+  not tell them apart. (The next section: it is not the pixels running full.)
+
+#### Where the sensor stops being linear, from the frame test (read 2026-12-07)
+
+`python3 tools/response.py local/scans/20261207-191509-frametest`: the passes
+at 4, 6 and 12 against the two at 2, by the counts above the dark level the
+sensor had collected in the longer pass (value x exposure x white line /
+table level; gain codes 0, 0, 0). Medians over means of 8 x 8 pixels. Columns
+in thousands of counts, from:
+
+| | 8 | 12 | 16 | 20 | 24 | 28 | 32 | 36 | 40 | 44 | 48 | 52 | 56 | 60 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| red at 4 | | 1.022 | 1.025 | 1.027 | 1.027 | 1.027 | 1.027 | 1.026 | 1.021 | 1.018 | 1.011 | 1.005 | | |
+| red at 6 | | | | | 1.042 | 1.043 | 1.040 | 1.038 | 1.036 | 1.032 | 1.025 | 1.018 | 1.002 | 0.967 |
+| green at 4 | 1.018 | 1.021 | 1.025 | 1.028 | 1.030 | 1.030 | | | | | | | | |
+| green at 6 | | 1.030 | 1.037 | 1.039 | 1.041 | 1.042 | 1.042 | 1.041 | 1.037 | 1.032 | | | | |
+| green at 12 | | | | | | | 1.064 | 1.064 | 1.061 | 1.053 | 1.045 | 1.035 | 1.019 | 0.979 |
+| blue at 4 | 1.021 | 1.027 | | | | | | | | | | | | |
+| blue at 6 | 1.032 | 1.038 | 1.045 | 1.048 | | | | | | | | | | |
+| blue at 12 | | 1.060 | 1.063 | 1.065 | 1.070 | 1.074 | 1.075 | 1.075 | 1.072 | | | | | |
+
+(Red at 12 is cut off over a fifth of the lines and left out.)
+
+What it says:
+
+- The ratio is level, within 0.3 %, from about 20000 up to 36000 to 40000
+  counts, in every channel and at every exposure. Above that it falls: 0.5 %
+  down at 40000 to 44000, 1 to 1.5 % at 44000 to 48000, 2 to 3 % at 52000,
+  4 % and more from 56000, where single pixels are cut off. So a pixel is
+  linear up to about 40000 counts above the dark level at unit gain, 0.8 of
+  the 50000 the sweep found it full at and 0.6 of the converter's range, and
+  bends over smoothly from there. The mean of open light in the sweep stayed
+  linear to the converter's end; why the two differ is not known (means of
+  8 x 8 pixels of film against means of whole lines of open light).
+- The noise of the pairs says the same: in counts it rises with the level up
+  to 40000 to 48000 and falls above (red at 4: 501 at 40000 to 44000, 405 at
+  48000 to 52000).
+- This is why the join had to stay below half of the clip level ("`scan
+  --plan --ultra`" above), and what "a channel reads low well before it
+  clips" is.
+- The rise of the level with the exposure (+2.7, +4.2, +7.5 % at 4, 6, 12)
+  is there at every level, so it is not the pixels running full. It is a
+  little smaller at the low end (green at 4: 1.018 at 8000 counts, 1.030 at
+  24000), as a black level off by some tens of counts in one of the passes
+  would make it. The cause is not found.
+
+The longest exposure that keeps the film base of a channel within 40000
+counts, with the base at 0.476, 0.212, 0.115 of open light (13800, 8200, 3750
+counts per unit of exposure): 2.9 for red, 4.9 for green, 10.7 for blue. Of
+the exposures there are: 3 for red (the base at about 41000, at the very edge:
+the clearest film reads no more than 0.5 % low), 4 for green, 8 for blue (at
+12 the base is at about 45000, 1 % low). Worked out from the one trial; a pass
+of the whole frame has not been read this way.
+
+What follows for several passes of a frame:
+
+- The ordinary pass at 3 is where red allows; 4 would put the red base at
+  55000.
+- A second pass has a physical reason only for a channel short of light. The
+  mask of the film leaves blue 3.7 times and green 1.7 times less light than
+  red, the exposure of a pass is one for all channels, and red sets it. A
+  second forward pass at blue's exposure fills blue; red gets nothing from
+  it. Two equal passes can give at most x0.71 of the scanner's noise and gave
+  x0.82 to x0.94 in luminance ("Ultra on the scanner" above), the rest being
+  grain, which both passes share. No pass adds sharpness or range.
+- By this curve the long pass of the pair would better be at 8 than at 12:
+  blue still linear, green usable over more of the frame, a third less time.
+  Not run on the scanner.
 
 ### Sharpness from a blade (written 2026-12-07, run once that day)
 
