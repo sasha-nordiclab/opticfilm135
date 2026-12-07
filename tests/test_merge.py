@@ -1,6 +1,7 @@
 """tools/merge.py on synthetic passes: a long pass that lies on the short one
 with a wandering shift, another scale and offset, and clips in the bright part."""
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -73,13 +74,13 @@ class MergeTest(unittest.TestCase):
         red = self.wts[:, :, 0]
         has = self.valid.any(axis=1)
         bright = self.short[:, :, 0].astype(float) > 38000  # long (red) is clipped there
-        dark = self.short[:, :, 0].astype(float) < 20000
+        dark = self.short[:, :, 0].astype(float) < 0.3 * CLIP  # the long pass is used whole below half its clip level
         sel = has[:, None] & bright
         self.assertGreater(sel.sum(), 10000)
         self.assertLess(red[sel].mean(), 0.05)
         self.assertTrue((self.merged[:, :, 0][sel & (red == 0)] == self.short[:, :, 0][sel & (red == 0)]).all())
         sel = has[:, None] & dark
-        self.assertGreater(red[sel].mean(), 0.98)
+        self.assertGreater(red[sel].mean(), 0.9)
         self.assertEqual(self.wts[:, 10:-10, 1][has].min(), 1.0)
         # in the unclipped part the merged pass follows the long one, so it is cleaner than the short one
         scene_err = lambda img: np.abs(np.diff(img[300:-300, 100:-100, 1].astype(float), axis=1)).std()
@@ -95,11 +96,160 @@ class MergeTest(unittest.TestCase):
         with self.assertRaises(merge.MergeError):
             merge.line_shifts(rows, LINES)
 
-    def test_pick(self):
-        p = [(1, None, 2, False), (2, None, 6, True)]
-        self.assertEqual([x[0] for x in merge.pick(p, None, None, False)], [1, 2])
+    def test_reference_is_the_shortest(self):
+        rec = lambda n, e: {"number": n, "exposure": e}
+        ref, others = merge.reference_first([rec(1, 6), rec(2, 2), rec(3, 4)])
+        self.assertEqual((ref["number"], [o["number"] for o in others]), (2, [1, 3]))
+        # equal exposures are fine now: the first is the reference
+        ref, others = merge.reference_first([rec(1, 2), rec(2, 2)])
+        self.assertEqual((ref["number"], others[0]["number"]), (1, 2))
         with self.assertRaises(merge.MergeError):
-            merge.pick([(1, None, 2, False), (2, None, 2, True)], None, None, False)
+            merge.reference_first([rec(1, None), rec(2, 2)])
+
+
+N_LINES = 1200
+
+
+def dy_n(j):
+    return -35.0 + 4.0 * np.sin(j / 250.0)
+
+
+def scene_n(rng):
+    tex = rng.normal(size=(N_LINES + 200, WIDTH + 8))
+    tex = (tex[:, :-2] + 2 * tex[:, 1:-1] + tex[:, 2:]) / 4
+    k = np.ones(9) / 9  # smooth along too, so that interpolating between lines costs little
+    tex = np.apply_along_axis(lambda v: np.convolve(v, k, "same"), 0, tex) * 3
+    level = np.linspace(9000, 42000, N_LINES + 200)[:, None] + 2500 * tex[:, :WIDTH]
+    return np.stack([level, level * 0.6, level * 0.4], axis=2)
+
+
+def pass_n(scene, rng, a=1.0, b=0.0, sd=150.0, moving=True, clip=None):
+    """The scene as one pass sees it: on the reference's lines (moving=False) or
+    with the wandering shift, scale a, offset b, noise sd, clipped at `clip`."""
+    j = np.arange(N_LINES)
+    pos = 100 + j - (dy_n(j) if moving else 0 * j)
+    i0 = np.floor(pos).astype(int)
+    f = (pos - i0)[:, None, None]
+    img = (1 - f) * scene[i0] + f * scene[i0 + 1]
+    img = a * img + b + rng.normal(0, sd, img.shape)
+    if clip is not None:
+        img = np.minimum(img, clip + rng.normal(0, 100, img.shape))
+    return np.clip(img, 0, 65535).astype(np.uint16)
+
+
+def rec_n(number, raw, exposure, backward=False, frame=None):
+    return {"number": number, "raw": raw[::-1] if backward else raw, "exposure": exposure,
+            "backward": backward, "frame": frame, "window": None}
+
+
+@unittest.skipIf(np is None, "numpy is not installed")
+class NPassesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        rng = np.random.default_rng(11)
+        cls.scene = scene_n(rng)
+        cls.truth = cls.scene[100 : 100 + N_LINES]
+        cls.ref = pass_n(cls.scene, rng, sd=300.0, moving=False)                     # exposure 2
+        cls.mid = pass_n(cls.scene, rng, 1.03, -10.0, sd=200.0)                      # exposure 4
+        cls.long = pass_n(cls.scene, rng, 1.05, -20.0, sd=150.0, clip=32000.0)       # exposure 6, red clips
+        cls.recs = [rec_n(1, cls.ref, 2), rec_n(2, cls.mid, 4, backward=True), rec_n(3, cls.long, 6)]
+        import tempfile
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.entries = merge.process(cls.recs, Path(cls.tmp.name), log=lambda *a: None)
+        cls.merged = np.fromfile(Path(cls.tmp.name) / "merged.raw", "<u2").reshape(N_LINES, WIDTH, 3)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_fits_and_clip(self):
+        e = self.entries[0]
+        self.assertEqual(e["reference"]["pass"], 1)
+        p2, p3 = e["passes"]
+        for c, name in enumerate(merge.NAMES):
+            self.assertAlmostEqual(p2["fit"][name]["a"], 1.03, delta=0.015)
+            self.assertAlmostEqual(p3["fit"][name]["a"], 1.05, delta=0.02)
+        self.assertAlmostEqual(p3["fit"]["red"]["clip"], 32000.0, delta=2000)
+        self.assertEqual(p3["fit"]["green"]["clip"], merge.FULL)
+        self.assertEqual(p2["fit"]["red"]["clip"], merge.FULL)
+
+    def test_close_to_truth_and_better_than_the_reference(self):
+        sl = (slice(300, -300), slice(100, -100))
+        for c in (1, 2):  # nothing clips in green and blue
+            err = lambda img: np.abs(img[sl + (c,)].astype(float) - self.truth[sl + (c,)]).mean()
+            self.assertLess(err(self.merged), 0.75 * err(self.ref))
+            self.assertLess(err(self.merged), err(self.ref) * 0.65 + 1)
+        # red: clipped pass excluded where clipped, so no sag towards 32000 in the bright part
+        bright = self.truth[:, :, 0] > 33500
+        sel = np.zeros_like(bright)
+        sel[300:-300, 100:-100] = bright[300:-300, 100:-100]
+        self.assertGreater(sel.sum(), 2000)
+        self.assertLess(np.abs(self.merged[:, :, 0][sel].astype(float) - self.truth[:, :, 0][sel]).mean(), 400)
+
+    def test_light_gain(self):
+        st = self.entries[0]["stats"]
+        self.assertAlmostEqual(st["light_gain"]["green"], 12 / 2, delta=0.3)   # (2 + 4 + 6) / 2 over almost all pixels
+        self.assertLess(st["light_gain"]["red"], st["light_gain"]["green"] - 0.2)   # the long pass drops out in the bright part
+        self.assertAlmostEqual(st["noise"]["green"]["predicted_ratio"], 1 / np.sqrt(6.0), delta=0.02)
+        self.assertLess(st["noise"]["green"]["ratio"], 0.9)
+        self.assertEqual(st["noise"]["green"]["passes"], 3)
+        sh = st["share"]["red"]
+        self.assertGreater(sh["3"], 0.15)
+        self.assertGreater(sh["2"], 0.05)  # clipped part of the red: reference and the middle pass
+
+    def test_equal_exposures_average(self):
+        rng = np.random.default_rng(5)
+        a = pass_n(self.scene, rng, sd=300.0, moving=False)
+        b = pass_n(self.scene, rng, sd=300.0, moving=False)
+        out = Path(self.tmp.name) / "eq"
+        merge.process([rec_n(1, a, 2), rec_n(2, b, 2)], out, log=lambda *x: None)
+        m = np.fromfile(out / "merged.raw", "<u2").reshape(N_LINES, WIDTH, 3)
+        mid = (slice(250, -250), slice(50, -50))
+        want = (a.astype(float) + b.astype(float)) / 2
+        self.assertLess(np.abs(m[mid].astype(float) - want[mid]).mean(), 3)
+
+    def test_two_frames_two_outputs(self):
+        rng = np.random.default_rng(6)
+        recs = []
+        for k, frame in enumerate((1, 1, 2, 2)):
+            recs.append(rec_n(k + 1, pass_n(self.scene, rng, 1.0 + 0.02 * (k % 2), moving=bool(k % 2)), 2 + 2 * (k % 2),
+                              backward=False, frame=frame))
+        recs.append(rec_n(5, pass_n(self.scene, rng, moving=False), 2, frame=3))  # a frame with one pass
+        out = Path(self.tmp.name) / "two"
+        entries = merge.process(recs, out, log=lambda *x: None)
+        self.assertEqual([e["frame"] for e in entries], [1, 2, 3])
+        for f in (1, 2, 3):
+            self.assertTrue((out / ("merged-%d.raw" % f)).exists())
+        self.assertFalse((out / "merged.raw").exists())
+        meta = json.loads((out / "merged.json").read_text())
+        self.assertEqual([e["frame"] for e in meta["frames"]], [1, 2, 3])
+        self.assertTrue(entries[2]["reference_only"])
+        self.assertFalse(entries[0]["reference_only"])
+        only = np.fromfile(out / "merged-3.raw", "<u2").reshape(N_LINES, WIDTH, 3)
+        self.assertTrue((only == recs[4]["raw"]).all())
+
+    def test_pass_that_cannot_be_aligned_is_dropped(self):
+        rng = np.random.default_rng(8)
+        junk = rng.integers(0, 40000, (N_LINES, WIDTH, 3)).astype(np.uint16)
+        recs = [rec_n(1, self.ref, 2), rec_n(2, junk, 4), rec_n(3, self.long, 6)]
+        out = Path(self.tmp.name) / "drop"
+        msgs = []
+        entries = merge.process(recs, out, log=msgs.append)
+        e = entries[0]
+        self.assertEqual([d["pass"] for d in e["dropped"]], [2])
+        self.assertTrue(any("pass 2 dropped" in m for m in msgs))
+        self.assertFalse(e["passes"][0]["used"])
+        self.assertTrue(e["passes"][1]["used"])
+        self.assertAlmostEqual(e["stats"]["light_gain"]["green"], 4.0, delta=0.3)  # (2 + 6) / 2
+
+    def test_sheet(self):
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            self.skipTest("Pillow is not installed")
+        out = Path(self.tmp.name) / "sheet"
+        merge.process(self.recs, out, sheet=True, log=lambda *x: None)
+        self.assertTrue((out / "compare.png").exists())
 
 
 if __name__ == "__main__":

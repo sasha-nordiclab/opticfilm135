@@ -33,6 +33,14 @@ gets a longer exposure, and the clear film next to it may run out of the
 converter's range, which harms nothing in the picture as far as is known.
 The gain codes of such a run aim at half of full scale for every frame, since
 the calibration is made once.
+
+A third answer is per colour (`scan --plan <dir> --per-channel`): the longest
+exposure each colour can take on its own, from CHANNEL_EXPOSURES. The ceiling
+is the well of a pixel (WELL counts at unit gain) against the open-light level
+of that colour (OPEN_UNIT) times the share of light the thinnest place of the
+picture lets through; the frame is then passed there and back at each distinct
+exposure. This is worked out from the sweep and the frame test, not measured
+on film beyond the frame test.
 """
 
 from __future__ import annotations
@@ -55,6 +63,10 @@ ACROSS_STEP = 6    # every sixth pixel is measured
 LINES = 400        # about this many lines of a window are measured
 FULL_SCALE = 0x10000
 CHANNELS = ("red", "green", "blue")
+CHANNEL_EXPOSURES = (1, 2, 3, 4, 6, 8, 12)  # 12 was run on the scanner (frametest); 16 was not
+OPEN_UNIT = (28900, 38700, 32600)  # raw level of open light per colour at gain code 0 and the vendor's line period
+WELL = 50000       # counts at unit gain at which a pixel runs full
+SECONDS_PER_LINE = 0.0056  # quarter-step pass at 3600 dpi (of135/frametest.seconds)
 
 
 def line_gain(exposure: int) -> int:
@@ -73,6 +85,26 @@ def longest_exposure(peak) -> int:
     below HEADROOM; 1 if none does."""
     fit = [n for n in scan.EXPOSURES if all(converter_share(v, c, n) <= HEADROOM for c, v in enumerate(peak))]
     return max(fit, default=1)
+
+
+def channel_exposures(peak) -> tuple[int, int, int]:
+    """Longest of CHANNEL_EXPOSURES each colour can take on its own: the
+    thinnest place of the picture (`peak`, red, green, blue samples of a pass
+    made with the default levels) lets through `peak / scan.FLAT[1]` of the
+    open light, which is OPEN_UNIT at unit exposure; it has to stay below
+    HEADROOM of WELL. 1 for a colour where none fits."""
+    out = []
+    for c, v in enumerate(peak):
+        share = v / scan.FLAT[1][c]
+        out.append(max((n for n in CHANNEL_EXPOSURES if share * n * OPEN_UNIT[c] <= HEADROOM * WELL), default=1))
+    return tuple(out)
+
+
+def sweep_exposures(per_channel) -> list[int]:
+    """Exposures of the passes a frame gets: the distinct values, shortest
+    first. The shortest keeps all three colours unclipped and is the
+    baseline; every longer pass serves the colours that can take it."""
+    return sorted(set(per_channel))
 
 
 def _levels(values: list) -> tuple[int, int, int]:
@@ -191,6 +223,9 @@ def measure(samples, dpi: int | None = None) -> dict:
             "pixels": (max(0, y0 - 20), min(frames.WIDTH, y1 + 20)),
             "exposure": f["frame_exposure"],
         }
+        f["channel_exposures"] = channel_exposures(f["picture_peak"])
+        f["pass"]["channel_exposures"] = list(f["channel_exposures"])
+        f["pass"]["sweep"] = sweep_exposures(f["channel_exposures"])
         found.append(f)
     return {
         "dpi": dpi, "base": base, "frames": found,
@@ -210,6 +245,16 @@ def report(result: dict, say=print) -> None:
             "%d, %d, %d" % f["picture_peak"], f["clear_lines"] * 100, f["frame_exposure"],
         ))
     say("frame by frame (scan --plan): exposures %s" % ", ".join(str(f["frame_exposure"]) for f in result["frames"]))
+    say("per colour, there and back (scan --plan <dir> --per-channel): exposure r, g, b -> passes, time of the frame")
+    total = 0.0
+    for number, f in enumerate(result["frames"], 1):
+        p = f["pass"]
+        seconds = sum(p["sweep"]) * p["lines"] * SECONDS_PER_LINE
+        total += seconds
+        say("%5d  %2d, %2d, %2d  ->  %-14s  %5.0f s" % (
+            number, *f["channel_exposures"], ", ".join(map(str, p["sweep"])), seconds))
+    say("  total %.0f s (%.1f min); worked out from the open-light levels, not measured on film beyond the frame test"
+        % (total, total / 60))
     say("share of each picture past the converter's range at a longer exposure, per cent:")
     say("frame  " + "  ".join("%5d" % n for n in scan.EXPOSURES))
     for number, f in enumerate(result["frames"], 1):

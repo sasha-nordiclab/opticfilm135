@@ -1,35 +1,70 @@
-"""Join two stored passes of the same stretch of film, one with a short and one
-with a long line exposure, into one: the long pass's low noise where the film
-is dense, the short pass's values where the long one clipped.
+"""Join N >= 2 stored passes of the same stretch of film, taken with different
+(or equal) line exposures, into one pass in which every colour channel uses the
+light of every pass where that pass does not clip; report how the result
+compares with the baseline (the shortest pass alone, which is what a single
+exposure for all three colours gives).
 
-    python3 tools/merge.py local/scans/<time>-backtest [--out DIR]
-                           [--short N --long N] [--force]
+    python3 tools/merge.py local/scans/<time>-backtest [--out DIR] [--sheet]
+                           [--passes 1,2,3 | --short N --long N]
 
-Needs numpy (the system python3 has it). Nothing here talks to the scanner.
+Needs numpy (the system python3 has it; --sheet also Pillow). Nothing here
+talks to the scanner.
 
-The input is a directory of `of135 backtest` (frame-1.raw, frame-2.raw, ...,
-passes.json with the exposure of each pass and which ran backwards). Steps:
+The input is a directory with frame-1.raw, frame-2.raw, ... and passes.json
+whose "passes" list has, per pass, "exposure" and "reverse" (ran backwards).
+Two layouts:
 
-1. Short = the pass with the smaller exposure, long = the larger (equal
-   exposures are an error without --force). A backward pass is turned round
-   along the holder, so both run like a forward pass. The merged pass is on
-   the short pass's lines.
-2. Shift map: green, across-pixel difference of the centre strip (as
-   tools/backtest.py), blocks of 200 lines searched around the global shift;
-   the line shift refined to a fraction by a parabola through the correlation
-   at the neighbouring lines. Blocks whose correlation is below 0.25 take the
-   shift from their good neighbours; median of three over the blocks; linear
-   in between. Fewer than three good blocks: fail.
-3. The long pass is resampled onto the short one's lines (linear between two
-   lines along, the rounded shift across). Lines or pixels without long data
-   take the short value.
-4. Per channel long = a * short + b fitted on block means (8 x 8 pixels) where
-   both passes are inside the range, dropping outliers; the scale between the
-   passes is measured, not assumed.
-5. Weight of the long pass: 1 below 0.75 of full scale, falling to 0 at 0.90,
-   from the largest long value within 2 lines and 2 pixels. Merged =
-   w * (long - b) / a + (1 - w) * short, in the short pass's scale, written
-   as merged.raw (same format as frame-1.raw) with merged.json.
+* `of135 backtest`: all passes are of ONE stretch (one group);
+* `of135 scan --plan --per-channel`: each entry also has "frame" (1-based),
+  "pass_of_frame" (0-based) and maybe "window_pixels"; passes with the same
+  "frame" are one group over the same lines (pass 0 forward, then alternately
+  backward and forward). Without "frame" all passes are one group.
+
+Per group, one at a time (a frame pass is about 180 MB):
+
+1. Reference = the pass with the smallest exposure (the first if equal): the
+   baseline, and the lines and scale of the result. Every other pass is turned
+   round along the holder if it ran backwards.
+2. Shift map against the reference: green, across-pixel difference of the
+   centre strip (as tools/backtest.py), blocks of 200 lines searched around the
+   global shift; the line shift refined to a fraction by a parabola through the
+   correlation at the neighbouring lines. Blocks whose correlation is below
+   0.25 take the shift from their good neighbours; median of three over the
+   blocks; linear in between. Fewer than three good blocks (MIN_BLOCKS): the
+   pass is dropped with a message, the rest goes on.
+3. The pass is resampled onto the reference's lines (linear between two lines
+   along, the rounded shift across). Lines or pixels without data get weight 0.
+4. Per channel pass = a * reference + b fitted on block means (8 x 8 pixels)
+   where both are inside the range, dropping outliers; the scale between the
+   passes is measured, not assumed. The level at which the pass clips is found
+   per channel from the same blocks (65535 if it does not).
+5. Weight w_i of a pass: 1 below 0.85, falling to 0 at 0.95 of its clip level,
+   from the largest value within 2 lines and 2 pixels; 0 without data. The
+   reference has w = 1 everywhere.
+6. merged = sum_i(w_i * E_i * y_i) / sum_i(w_i * E_i) per channel and pixel,
+   y_i = (x_i - b_i) / a_i the pass brought to the reference's scale, E_i its
+   exposure. Where two passes are valid the short one keeps its share
+   E_short / (E_short + E_long): all the light is used.
+
+Output (--out, default the input directory): one group -> merged.raw (format of
+frame-1.raw, on the reference's lines) and merged.json (one frame's entry);
+several groups -> merged-<frame>.raw each and one merged.json {"frames": [entry
+per frame]}. An entry has: frame, reference {pass, exposure}, passes (per pass:
+exposure, backward, used, fit per channel {a, b, spread, clip}, blocks, lines
+without data, or the reason it was dropped), dropped, reference_only (a frame
+left with only the reference is copied as is), lines, and stats: share (by the
+number of passes that contributed per pixel), light_gain (mean of sum w_i E_i /
+E_ref), noise (32 x 32 blocks of film, not of the holder's bar, in three bands
+of level, "dense", "middle" and "thin": baseline, merged, ratio, and the ratio
+the light alone would give, 1 / sqrt of the light gain in those blocks; the
+dense band is also the entry itself, the three are in "bands"). Part of the measured noise is film
+grain common to all passes, so the measured ratio is expected to be closer to 1
+than the predicted one.
+
+--sheet also writes compare-<frame>.png (compare.png for one group): per
+channel the densest (lowest level) 256 x 256 region inside the picture,
+baseline left, merged right, grey, both stretched linearly over the 2nd..98th
+percentile of the baseline crop. Nothing else is done to the pictures.
 """
 
 from __future__ import annotations
@@ -45,7 +80,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import backtest as bt  # noqa: E402
 
 FULL = 65535.0
-W_ONE, W_ZERO = 0.85, 0.95  # of the clip level of the long pass (65535 where it does not clip)
+# Share of a pass's clip level (65535 where none is found) up to which it is
+# used whole, and from which not at all. 0.85 / 0.95 gave a green cast and
+# streaks along the holder in the thin places of the frame of 2026-12-07 22:06:
+# a channel reads low well before it clips (green at exposure 12: 6 % low at
+# 0.97 of the clip level found, 14 % at 1.1), and the level in the picture's
+# scale at which a pixel is full differs from pixel to pixel with the shading
+# table. With 0.50 / 0.65 block means of the join stay within 0.5 of 255 of
+# the reference in the positive (4.1 before, green).
+W_ONE, W_ZERO = 0.50, 0.65
 GOOD = 0.25          # block correlation that counts as a match
 MIN_BLOCKS = 3
 NAMES = bt.CHANNELS
@@ -55,41 +98,55 @@ class MergeError(Exception):
     pass
 
 
+# ---- passes and groups -----------------------------------------------------
+
 def read_passes(src: Path) -> list:
-    """[(number, raw lines (n, 5184, 3), exposure, backward)] from the directory."""
+    """[record] per frame-N.raw: dict(number, path, exposure, backward, frame,
+    pass_of_frame, window). The raw data is loaded later, one group at a time."""
     files = sorted(src.glob("frame-*.raw"), key=lambda f: int(f.stem.split("-")[1]))
     plan = src / "passes.json"
     meta = json.loads(plan.read_text())["passes"] if plan.exists() else []
     out = []
     for k, f in enumerate(files):
         m = meta[k] if len(meta) == len(files) else {}
-        out.append((int(f.stem.split("-")[1]), bt.load(f), m.get("exposure"), bool(m.get("reverse", k % 2 == 1 and not meta))))
+        out.append({"number": int(f.stem.split("-")[1]), "path": f, "exposure": m.get("exposure"),
+                    "backward": bool(m.get("reverse", k % 2 == 1 and not meta)),
+                    "frame": m.get("frame"), "pass_of_frame": m.get("pass_of_frame"),
+                    "window": m.get("window_pixels")})
     return out
 
 
-def pick(passes: list, short: int | None, long: int | None, force: bool) -> tuple:
-    by = {p[0]: p for p in passes}
-    if len(passes) < 2:
-        raise MergeError("need two passes")
-    if short is None and long is None:
-        if len(passes) != 2:
-            raise MergeError("more than two passes: say which with --short N --long N")
-        a, b = passes
-        short, long = (a[0], b[0]) if (a[2] or 0) <= (b[2] or 0) else (b[0], a[0])
-    elif short is None or long is None or short not in by or long not in by or short == long:
-        raise MergeError("--short and --long must name two different passes of the directory")
-    s, l = by[short], by[long]
-    if s[2] is None or l[2] is None:
+def select(recs: list, passes: list | None) -> list:
+    if passes is None:
+        return recs
+    by = {r["number"]: r for r in recs}
+    bad = [n for n in passes if n not in by]
+    if bad or len(set(passes)) != len(passes):
+        raise MergeError("--passes must name different passes of the directory (have %s)" % sorted(by))
+    return [by[n] for n in passes]
+
+
+def groups(recs: list) -> list:
+    """[(frame or None, [records])] in order of first appearance."""
+    out: dict = {}
+    for r in recs:
+        out.setdefault(r["frame"], []).append(r)
+    return list(out.items())
+
+
+def reference_first(recs: list) -> tuple:
+    """(reference record, the others in order): the reference has the smallest
+    exposure, the first of them if equal."""
+    if any(r["exposure"] is None for r in recs):
         raise MergeError("no exposure in passes.json")
-    if s[2] == l[2] and not force:
-        raise MergeError("equal exposures (%d); --force to go on" % s[2])
-    if s[2] > l[2] and not force:
-        raise MergeError("pass %d has the longer exposure; swap --short and --long (or --force)" % short)
-    return s, l
+    ref = min(recs, key=lambda r: (r["exposure"], recs.index(r)))
+    return ref, [r for r in recs if r is not ref]
 
 
-def turned(p: tuple) -> np.ndarray:
-    return p[1][::-1] if p[3] else p[1]
+def raw_of(rec: dict) -> np.ndarray:
+    """The pass along the holder, lines running like a forward pass."""
+    a = rec["raw"] if "raw" in rec else bt.load(rec["path"])
+    return a[::-1] if rec["backward"] else a
 
 
 # ---- shift map -------------------------------------------------------------
@@ -143,29 +200,32 @@ def line_shifts(rows: list, n: int) -> tuple:
 
 # ---- resampling ------------------------------------------------------------
 
+TAPS = 3  # Lanczos 3 along the holder: six lines
+
+
 def resample(long: np.ndarray, dy: np.ndarray, dx: np.ndarray, n: int) -> tuple:
     """(long on the short pass's grid as float32 (n, pixels, 3), valid mask
-    (n, pixels))."""
+    (n, pixels)). Along the holder Lanczos 3 over six lines: between two lines
+    (the earlier way) lost 5 to 10 % of the film's fine structure above 0.25
+    periods per pixel even for passes in one direction (docs/protocol.md, "What
+    the join keeps of the grain"). Across, the rounded shift."""
     h, w = long.shape[0], long.shape[1]
     out = np.zeros((n, w, 3), np.float32)
     valid = np.zeros((n, w), bool)
     cols = np.arange(w)
-    for lo in range(0, n, 250):
-        hi = min(n, lo + 250)
-        p = np.arange(lo, hi) + dy[lo:hi]
-        i0 = np.floor(p).astype(int)
-        f = (p - i0).astype(np.float32)[:, None, None]
-        ok = (i0 >= 0) & (i0 + 1 < h)
-        i0c = np.clip(i0, 0, h - 2)
-        for k in range(hi - lo):
-            if not ok[k]:
-                continue
-            src = cols + dx[lo + k]
-            inside = (src >= 0) & (src < w)
-            s = np.clip(src, 0, w - 1)
-            row = (1 - f[k]) * long[i0c[k]][s] + f[k] * long[i0c[k] + 1][s]
-            out[lo + k] = row
-            valid[lo + k] = inside
+    for k in range(n):
+        p = k + dy[k]
+        i0 = int(np.floor(p))
+        taps = np.arange(i0 - TAPS + 1, i0 + TAPS + 1)
+        if taps[0] < 0 or taps[-1] >= h:
+            continue
+        x = p - taps
+        wt = np.sinc(x) * np.sinc(x / TAPS)
+        wt = (wt / wt.sum()).astype(np.float32)
+        src = cols + dx[k]
+        s = np.clip(src, 0, w - 1)
+        out[k] = np.tensordot(wt, long[taps][:, s].astype(np.float32), axes=1)
+        valid[k] = (src >= 0) & (src < w)
     return out, valid
 
 
@@ -239,19 +299,42 @@ def weight(longr: np.ndarray, valid: np.ndarray, clip: float) -> np.ndarray:
     return np.where(valid, w, 0).astype(np.float32)
 
 
-def merge(short: np.ndarray, longr: np.ndarray, valid: np.ndarray, fits: list) -> tuple:
-    """(merged uint16 (n, w, 3), weights (n, w, 3))."""
-    n, w = valid.shape
-    merged = np.zeros(short.shape, np.uint16)
-    wts = np.zeros(short.shape, np.float32)
-    for c in range(3):
-        a, b, _, clip = fits[c]
-        wt = weight(longr[:, :, c], valid, clip)
-        s = short[:, :, c].astype(np.float32)
-        m = wt * (longr[:, :, c] - b) / a + (1 - wt) * s
-        merged[:, :, c] = np.clip(np.rint(m), 0, 65535)
-        wts[:, :, c] = wt
-    return merged, wts
+class Joiner:
+    """Running sum_i(w_i E_i y_i) / sum_i(w_i E_i) on the reference's grid."""
+
+    def __init__(self, ref: np.ndarray, e_ref: float):
+        self.ref, self.e_ref = ref, float(e_ref)
+        self.num = [np.float32(e_ref) * ref[:, :, c].astype(np.float32) for c in range(3)]
+        self.den = [np.full(ref.shape[:2], e_ref, np.float32) for c in range(3)]
+        self.any = [np.ones(ref.shape[:2], np.uint8) for c in range(3)]    # passes with w > 0
+        self.full = [np.ones(ref.shape[:2], np.uint8) for c in range(3)]   # passes with w = 1
+
+    def add(self, other: np.ndarray, valid: np.ndarray, fits: list, e: float) -> np.ndarray:
+        """Add a pass already on the reference's grid; returns its weights (n, w, 3)."""
+        wts = np.zeros(other.shape, np.float32)
+        for c in range(3):
+            a, b, _, clip = fits[c]
+            wt = weight(other[:, :, c], valid, clip)
+            self.num[c] += wt * np.float32(e) * ((other[:, :, c] - np.float32(b)) / np.float32(a))
+            self.den[c] += wt * np.float32(e)
+            self.any[c] += (wt > 0).astype(np.uint8)
+            self.full[c] += (wt >= 1).astype(np.uint8)
+            wts[:, :, c] = wt
+        return wts
+
+    def result(self) -> np.ndarray:
+        out = np.zeros(self.ref.shape, np.uint16)
+        for c in range(3):
+            out[:, :, c] = np.clip(np.rint(self.num[c] / self.den[c]), 0, 65535)
+        return out
+
+
+def merge(short: np.ndarray, longr: np.ndarray, valid: np.ndarray, fits: list,
+          e_short: float = 1.0, e_long: float = 1.0) -> tuple:
+    """Two passes: (merged uint16 (n, w, 3), weights of the second (n, w, 3))."""
+    j = Joiner(short, e_short)
+    wts = j.add(longr, valid, fits, e_long)
+    return j.result(), wts
 
 
 # ---- check -----------------------------------------------------------------
@@ -267,93 +350,205 @@ def noise(img: np.ndarray, sel: np.ndarray, size: int = 32) -> float:
     return float(np.median(sds)) if sds else float("nan")
 
 
-def check(short, longr, valid, fits, merged, wts, has_line, size: int = 32) -> dict:
-    """Numbers for the printed check; also the content of merged.json's stats."""
-    stats = {"share": {}, "residual": {}, "noise": {}}
-    n, w = valid.shape
+def dense_blocks(lvl: np.ndarray, full: np.ndarray, dark: float) -> np.ndarray:
+    """Blocks (mask) among `full` that are well exposed (above dark + 0.15 of the
+    way to the 90th percentile) and in the darkest tenth of those."""
+    if not full.any():
+        return full
+    cand = full & (lvl > dark + 0.15 * (np.percentile(lvl[full], 90) - dark))
+    return cand & (lvl <= np.percentile(lvl[cand], 10)) if cand.any() else cand
+
+
+def check(j: Joiner, merged: np.ndarray, n_passes: int, size: int = 32) -> dict:
+    """Numbers for the printed comparison; also merged.json's stats."""
+    stats = {"share": {}, "light_gain": {}, "noise": {}}
+    n, w = merged.shape[:2]
     nb, wb = n // size, w // size
+    blocks = lambda z: z[: nb * size, : wb * size].reshape(nb, size, wb, size)
     for c in range(3):
-        a, b = fits[c][:2]
-        wt = wts[:, :, c][has_line]
-        stats["share"][NAMES[c]] = {"long": float((wt >= 1).mean()), "mixed": float(((wt > 0) & (wt < 1)).mean()),
-                                    "short": float((wt <= 0).mean())}
-        both = valid & (wts[:, :, c] >= 1)
-        s = short[:, :, c].astype(np.float32)
-        res = (longr[:, :, c] - b) / a - s
-        sv, rv = s[both], res[both]
-        bands, edges = [], np.percentile(sv, [0, 25, 50, 75, 100]) if sv.size else []
-        for lo, hi in zip(edges[:-1], edges[1:]):
-            m = (sv >= lo) & (sv <= hi)
-            bands.append({"level": [float(lo), float(hi)], "median": float(np.median(rv[m])),
-                          "spread": float(1.4826 * np.median(np.abs(rv[m] - np.median(rv[m]))))})
-        stats["residual"][NAMES[c]] = bands
-        # noise in the darkest tenth of well exposed blocks, where the long pass is used
-        sb = s[: nb * size, : wb * size].reshape(nb, size, wb, size)
-        lvl = sb.mean(axis=(1, 3))
-        full = both[: nb * size, : wb * size].reshape(nb, size, wb, size).all(axis=(1, 3))
-        dark = np.percentile(short[:, :, c][has_line], 1)
-        cand = full & (lvl > dark + 0.15 * (np.percentile(lvl[full], 90) - dark)) if full.any() else full
-        if cand.any():
-            sel = cand & (lvl <= np.percentile(lvl[cand], 10))
-            stats["noise"][NAMES[c]] = {"blocks": int(sel.sum()), "level": float(lvl[sel].mean()),
-                                        "short": noise(s[: nb * size, : wb * size], sel, size),
-                                        "merged": noise(merged[: nb * size, : wb * size, c], sel, size)}
+        cnt = j.any[c]
+        stats["share"][NAMES[c]] = {str(k): float((cnt == k).mean()) for k in range(1, n_passes + 1)}
+        gain = j.den[c] / np.float32(j.e_ref)
+        stats["light_gain"][NAMES[c]] = float(gain.mean())
+        s = j.ref[:, :, c].astype(np.float32)
+        lvl = blocks(s).mean(axis=(1, 3))
+        # every block counts, whatever passes are in range there: where only
+        # the opaque bar of the holder leaves all passes unclipped, "the most
+        # passes" picked the bar, not film (seen 2026-12-07)
+        every = np.ones(lvl.shape, bool)
+        dark = np.percentile(s, 1)
+        cand = every & (lvl > dark + 0.15 * (np.percentile(lvl, 90) - dark))
+        if not cand.any():
+            continue
+        g_blocks = blocks(gain).mean(axis=(1, 3))
+        sb, mb = s[: nb * size, : wb * size], merged[: nb * size, : wb * size, c]
+        bands = []
+        for name, lo, hi in (("dense", 0, 10), ("middle", 45, 55), ("thin", 90, 100)):
+            a, b = np.percentile(lvl[cand], [lo, hi])
+            sel = cand & (lvl >= a) & (lvl <= b)
+            g = float(g_blocks[sel].mean())
+            base, mer = noise(sb, sel, size), noise(mb, sel, size)
+            bands.append({"band": name, "blocks": int(sel.sum()), "level": float(lvl[sel].mean()), "baseline": base,
+                          "merged": mer, "ratio": mer / base, "light_gain": g, "predicted_ratio": float(1 / np.sqrt(g))})
+        stats["noise"][NAMES[c]] = {**bands[0], "passes": int(round(float(blocks(j.any[c]).mean(axis=(1, 3))[cand & (lvl <= np.percentile(lvl[cand], 10))].mean()))),
+                                    "bands": bands}
     return stats
 
 
-def report(fits, stats, rows, good, missing) -> None:
+def densest(j: Joiner, c: int, size: int = 256) -> tuple | None:
+    """(y, x) of the densest (lowest level) size x size block of the reference
+    inside the picture (even blocks: not across an edge), preferring blocks where the most passes are in range."""
+    s = j.ref[:, :, c].astype(np.float32)
+    nb, wb = s.shape[0] // size, s.shape[1] // size
+    if nb < 1 or wb < 1:
+        return None
+    blocks = lambda z: z[: nb * size, : wb * size].reshape(nb, size, wb, size)
+    lvl = blocks(s).mean(axis=(1, 3))
+    sd = blocks(s).std(axis=(1, 3))  # a block across an edge of the picture has a large one
+    cf = blocks(j.full[c]).min(axis=(1, 3))
+    dark = np.percentile(s, 1)
+    for full in (np.ones_like(cf, bool),):  # not "the most passes in range": that is the holder's bar
+        cand = full & (lvl > dark + 0.15 * (np.percentile(lvl[full], 90) - dark))
+        if cand.any():
+            flat = cand & (sd < 0.1 * lvl)
+            cand = flat if flat.any() else cand & (sd <= np.median(sd[cand]))
+            k = np.argmin(np.where(cand, lvl, np.inf))
+            return (k // wb) * size, (k % wb) * size
+    return None
+
+
+def write_sheet(path: Path, j: Joiner, merged: np.ndarray, size: int = 256) -> bool:
+    from PIL import Image
+    rows = []
     for c in range(3):
-        a, b, sd, clip = fits[c]
-        sh = stats["share"][NAMES[c]]
-        print("%-5s a %.4f b %+.1f (fit spread %.1f) clip %s | long %.1f%% mixed %.1f%% short %.1f%%"
-              % (NAMES[c], a, b, sd, "%.0f" % clip if clip < FULL else "none", 100 * sh["long"], 100 * sh["mixed"], 100 * sh["short"]))
-        print("      residual long-in-short-scale minus short, by quartile of level: " + "; ".join(
-            "%.0f-%.0f: %+.1f +-%.1f" % (r["level"][0], r["level"][1], r["median"], r["spread"]) for r in stats["residual"][NAMES[c]]))
-        nz = stats["noise"].get(NAMES[c])
-        if nz:
-            print("      noise (pixel difference / sqrt 2, 32 x 32 blocks, %d darkest tenth at level %.0f): short %.1f, merged %.1f (x%.2f)"
-                  % (nz["blocks"], nz["level"], nz["short"], nz["merged"], nz["merged"] / nz["short"]))
-    shifts = np.array([r[1] for r in rows if r[3] >= GOOD])
-    print("shift: %d of %d blocks match, lines %.1f..%.1f, pixels %d..%d; %d lines without long data"
-          % (len(good), len(rows), shifts.min(), shifts.max(), min(r[2] for r in rows if r[3] >= GOOD),
-             max(r[2] for r in rows if r[3] >= GOOD), missing))
+        at = densest(j, c, size)
+        if at is None:
+            return False
+        y, x = at
+        base = j.ref[y : y + size, x : x + size, c].astype(np.float64)
+        lo, hi = np.percentile(base, [2, 98])
+        grey = lambda z: np.clip((z.astype(np.float64) - lo) / max(hi - lo, 1.0) * 255 + 0.5, 0, 255).astype(np.uint8)
+        gap = np.full((size, 8), 128, np.uint8)
+        rows.append(np.hstack([grey(base), gap, grey(merged[y : y + size, x : x + size, c])]))
+    gap = np.full((8, rows[0].shape[1]), 128, np.uint8)
+    Image.fromarray(np.vstack([rows[0], gap, rows[1], gap, rows[2]])).save(path)
+    return True
+
+
+def report(entry: dict) -> None:
+    ref = entry["reference"]
+    print("frame %s: reference pass %d (exposure %s), %d lines" % (entry["frame"] if entry["frame"] is not None else "-",
+                                                                   ref["pass"], ref["exposure"], entry["lines"]))
+    for d in entry["dropped"]:
+        print("  pass %d dropped: %s" % (d["pass"], d["reason"]))
+    if entry["reference_only"]:
+        print("  only the reference left: copied as is")
+        return
+    for p in entry["passes"]:
+        if not p["used"]:
+            continue
+        print("  pass %d (exposure %s%s): %d of %d blocks match, lines %.1f..%.1f, %d lines without data"
+              % (p["pass"], p["exposure"], ", backward" if p["backward"] else "", p["blocks_matching"], len(p["blocks"]),
+                 p["shift_lines"][0], p["shift_lines"][1], p["lines_without_data"]))
+        for c in range(3):
+            f = p["fit"][NAMES[c]]
+            print("    %-5s a %.4f b %+.1f (fit spread %.1f) clip %s" % (NAMES[c], f["a"], f["b"], f["spread"],
+                                                                      "%.0f" % f["clip"] if f["clip"] < FULL else "none"))
+    for c in range(3):
+        st = entry["stats"]
+        sh = " / ".join("%d: %.1f%%" % (int(k), 100 * v) for k, v in st["share"][NAMES[c]].items())
+        print("  %-5s pixels by passes %s; light x%.2f" % (NAMES[c], sh, st["light_gain"][NAMES[c]]))
+        nz = st["noise"].get(NAMES[c])
+        for b in (nz or {}).get("bands", []):
+            print("        noise, %-6s film (level %5.0f, %d blocks): baseline %.1f, merged %.1f"
+                  " (x%.2f; the light alone, x%.2f for light x%.2f)"
+                  % (b["band"], b["level"], b["blocks"], b["baseline"], b["merged"], b["ratio"],
+                     b["predicted_ratio"], b["light_gain"]))
+
+
+# ---- one group -------------------------------------------------------------
+
+def join_group(frame, recs: list, log=print) -> tuple:
+    """(merged uint16, entry dict, Joiner) for the passes of one frame."""
+    ref_rec, others = reference_first(recs)
+    ref = raw_of(ref_rec)
+    n = ref.shape[0]
+    j = Joiner(ref, ref_rec["exposure"])
+    entry = {"frame": frame, "reference": {"pass": ref_rec["number"], "exposure": ref_rec["exposure"]},
+             "lines": int(n), "passes": [], "dropped": []}
+    for r in others:
+        info = {"pass": r["number"], "exposure": r["exposure"], "backward": r["backward"], "used": False}
+        if r["window"] is not None:
+            info["window_pixels"] = r["window"]
+        try:
+            other = raw_of(r)
+            rows = shift_map(ref, other)
+            dy, dx, good = line_shifts(rows, n)
+            otherr, valid = resample(other, dy, dx, n)
+            del other
+            fits = [fit_scale(ref, otherr, valid, c) for c in range(3)]
+        except MergeError as e:
+            log("merge: frame %s pass %d dropped: %s" % (frame if frame is not None else "-", r["number"], e))
+            entry["dropped"].append({"pass": r["number"], "reason": str(e)})
+            entry["passes"].append(info)
+            continue
+        j.add(otherr, valid, fits, r["exposure"])
+        del otherr
+        shifts = [rw[1] for rw in rows if rw[3] >= GOOD]
+        info.update(used=True, blocks_matching=len(good), shift_lines=[float(min(shifts)), float(max(shifts))],
+                    lines_without_data=int((~valid.any(axis=1)).sum()),
+                    fit={NAMES[c]: {"a": fits[c][0], "b": fits[c][1], "spread": fits[c][2], "clip": fits[c][3]} for c in range(3)},
+                    blocks=[{"line": rw[0], "lines": rw[1], "pixels": rw[2], "correlation": rw[3], "used": rw[3] >= GOOD} for rw in rows])
+        entry["passes"].append(info)
+    used = 1 + sum(1 for p in entry["passes"] if p["used"])
+    entry["reference_only"] = used == 1
+    merged = j.result()
+    entry["stats"] = check(j, merged, used)
+    return merged, entry, j
+
+
+def process(recs: list, out: Path, sheet: bool = False, log=print) -> list:
+    """Join every group of `recs`; write the outputs; return the entries."""
+    if len(recs) < 2:
+        raise MergeError("need at least two passes")
+    grp = groups(recs)
+    out.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for frame, rs in grp:
+        suffix = "" if len(grp) == 1 else "-%s" % ("x" if frame is None else frame)
+        merged, entry, j = join_group(frame, rs, log)
+        merged.astype("<u2").tofile(out / ("merged%s.raw" % suffix))
+        entry["raw"] = "merged%s.raw" % suffix
+        if sheet and not entry["reference_only"]:
+            name = "compare%s.png" % suffix
+            if write_sheet(out / name, j, merged):
+                entry["sheet"] = name
+        entries.append(entry)
+        report(entry)
+        del merged, j
+    (out / "merged.json").write_text(json.dumps(entries[0] if len(entries) == 1 else {"frames": entries}, indent=1))
+    return entries
 
 
 def main(argv) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("dir", type=Path)
     ap.add_argument("--out", type=Path)
-    ap.add_argument("--short", type=int)
+    ap.add_argument("--passes", help="numbers of the passes to use, e.g. 1,2,3 (default: all)")
+    ap.add_argument("--short", type=int, help="with --long: the two passes to use (same as --passes)")
     ap.add_argument("--long", type=int)
-    ap.add_argument("--force", action="store_true", help="go on with equal or swapped exposures")
+    ap.add_argument("--sheet", action="store_true", help="write compare-<frame>.png: baseline against merged")
     args = ap.parse_args(argv)
     try:
-        s, l = pick(read_passes(args.dir), args.short, args.long, args.force)
-        short, long = turned(s), turned(l)
-        rows = shift_map(short, long)
-        dy, dx, good = line_shifts(rows, short.shape[0])
-        longr, valid = resample(long, dy, dx, short.shape[0])
-        fits = [fit_scale(short, longr, valid, c) for c in range(3)]
-        merged, wts = merge(short, longr, valid, fits)
+        passes = [int(x) for x in args.passes.split(",")] if args.passes else None
+        if (args.short is None) != (args.long is None):
+            raise MergeError("--short and --long go together")
+        if args.short is not None:
+            passes = [args.short, args.long]
+        process(select(read_passes(args.dir), passes), args.out or args.dir, args.sheet)
     except MergeError as e:
         print("merge: " + str(e))
         return 1
-    has_line = valid.any(axis=1)
-    stats = check(short, longr, valid, fits, merged, wts, has_line)
-    out = args.out or args.dir
-    out.mkdir(parents=True, exist_ok=True)
-    merged.astype("<u2").tofile(out / "merged.raw")
-    missing = int((~has_line).sum())
-    (out / "merged.json").write_text(json.dumps({
-        "short": {"pass": s[0], "exposure": s[2], "backward": s[3]},
-        "long": {"pass": l[0], "exposure": l[2], "backward": l[3]},
-        "lines": int(short.shape[0]),
-        "fit": {NAMES[c]: {"a": fits[c][0], "b": fits[c][1], "spread": fits[c][2], "long_clip": fits[c][3]} for c in range(3)},
-        "blocks": [{"line": r[0], "lines": r[1], "pixels": r[2], "correlation": r[3], "used": r[3] >= GOOD} for r in rows],
-        "lines_without_long": missing,
-        "stats": stats}, indent=1))
-    print("short pass %d (exposure %s), long pass %d (exposure %s) -> %s" % (s[0], s[2], l[0], l[2], out / "merged.raw"))
-    report(fits, stats, rows, good, missing)
     return 0
 
 

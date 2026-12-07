@@ -213,6 +213,98 @@ class FrameByFrame(unittest.TestCase):
                 framescan.FramePasses(None, None, [bad])
 
 
+class Starts(Model):
+    """The model noting reg 0x02 of every pass and the moves in between."""
+
+    def __init__(self, **more):
+        super().__init__(**more)
+        self.reg02, self.order = [], []
+
+    def start(self):
+        before, moves = len(self.passes), len(self.moves)
+        super().start()
+        if len(self.passes) > before:
+            self.reg02.append(self.regs[0x02])
+            self.order.append("pass")
+        elif len(self.moves) > moves:
+            self.order.append("move")
+
+
+FRAMES = [{"first_line": 3338, "lines": 300, "sweep": [3, 4, 8], "pixels": [10, 200]},
+          {"first_line": 8714, "lines": 300, "sweep": [2, 6]}]
+
+
+class PerChannel(unittest.TestCase):
+    def run_frames(self, frames=FRAMES):
+        io = Starts(long_darks=(DARK3,) * len({e for f in frames for e in f["sweep"]} - {1}))
+        got = {}
+
+        def sink(number, data):
+            got[number] = got.get(number, 0) + len(data)
+
+        passes = framescan.frame_sweeps(frames)
+        result = framescan.ChannelPasses(io, sink, passes, sleep=io.sleep, clock=io.clock).run()
+        return io, result, got, passes
+
+    def test_groups_of_there_and_back_passes(self):
+        io, result, got, passes = self.run_frames()
+        self.assertEqual(io.reg02, [0x10, 0x14, 0x30, 0x10, 0x34])
+        # a fast move only before the first pass of each frame
+        self.assertEqual(io.order, ["move", "pass", "pass", "pass", "move", "pass", "pass"])
+        self.assertEqual(io.moves, [3338 * 2 - 510, 8714 * 2 - 510])
+        self.assertEqual(got, {n: 300 * session.LINE_BYTES for n in range(5)})
+        self.assertEqual(len(result["passes"]), 5)
+        # dark, white, then the table for 3, 4, 8, 2, 6 (each change of exposure)
+        self.assertEqual(io.tables, 7)
+        self.assertEqual([p["lperiod"] for p in io.passes], [42000, 56000, 112000, 28000, 84000])
+        self.assertEqual((io.place, io.status()), (0, 0xF8))
+        self.assertEqual(io.regs[0x02], 0x30)
+
+    def test_frame_sweeps_shape(self):
+        passes = framescan.frame_sweeps(FRAMES)
+        self.assertEqual([(p["frame"], p["pass_of_frame"], p["exposure"]) for p in passes],
+                         [(1, 0, 3), (1, 1, 4), (1, 2, 8), (2, 0, 2), (2, 1, 6)])
+        self.assertEqual([bool(p.get("reverse")) for p in passes], [False, True, False, False, True])
+        self.assertEqual([p.get("window_pixels") for p in passes], [[10, 200]] * 3 + [None] * 2)
+        self.assertFalse(any("pixels" in p for p in passes))
+        self.assertEqual(passes[1]["first_line"], 3638)
+        one = framescan.frame_sweeps([{"first_line": 3338, "lines": 300, "sweep": [3]}])
+        self.assertEqual(one, [{"first_line": 3338, "lines": 300, "exposure": 3, "frame": 1, "pass_of_frame": 0}])
+        with self.assertRaises(ValueError):
+            framescan.frame_sweeps([{"first_line": 3338, "lines": 300, "sweep": []}])
+
+    def test_sweep_seconds(self):
+        self.assertAlmostEqual(framescan.sweep_seconds(framescan.frame_sweeps(FRAMES)), (3 + 4 + 8 + 2 + 6) * 300 * 0.0056)
+
+    def test_exposure_12_only_in_channel_passes(self):
+        passes = framescan.frame_sweeps([{"first_line": 3338, "lines": 300, "sweep": [4, 12]}])
+        framescan.ChannelPasses(None, None, passes)
+        with self.assertRaises(ValueError):
+            framescan.FramePasses(None, None, passes)
+
+    def test_bound_of_a_backward_pass(self):
+        end = session.pass_lines(3600)
+        base = {"lines": 500, "exposure": 2, "reverse": True, "here": True}
+        prior = {"first_line": 3338, "lines": 500, "exposure": 2, "stay": True}
+        make = lambda **p: framescan.FramePasses(None, None, [prior, {**base, **p}])
+        make(first_line=end)                                   # ends at the last line of a whole pass
+        make(first_line=framescan.LEAST_FIRST_LINE + 500)      # reaches the first allowed line
+        for bad in (end + 1, framescan.LEAST_FIRST_LINE + 499):
+            with self.assertRaises(ValueError):
+                make(first_line=bad)
+        with self.assertRaises(ValueError):                    # forward passes keep their bound
+            framescan.FramePasses(None, None, [{"first_line": end - 499, "lines": 500, "exposure": 2}])
+
+    def test_the_last_frame_of_the_holder_can_be_swept(self):
+        end = session.pass_lines(3600)
+        frames = [{"first_line": end - 300, "lines": 300, "sweep": [2, 3]}]
+        io, _, got, passes = self.run_frames(frames)
+        self.assertEqual(passes[1]["first_line"], end)
+        self.assertEqual(io.reg02, [0x10, 0x34])
+        self.assertEqual(got, {0: 300 * session.LINE_BYTES, 1: 300 * session.LINE_BYTES})
+        self.assertEqual((io.place, io.status()), (0, 0xF8))
+
+
 class Plan(unittest.TestCase):
     def test_passes_of_a_prescan(self):
         plan = {"frames": [{"pass": dict(p, pixels=[900, 4400])} for p in PASSES]}

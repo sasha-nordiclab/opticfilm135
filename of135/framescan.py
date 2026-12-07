@@ -43,6 +43,18 @@ leaves out the fast move: the pass starts where the "stay" pass before it
 stopped, in the other direction (003=30 is written first, the end of every
 pass having written 003=20). After a "stay" pass the motor is stopped at once and reg 0x101 reads d0;
 a pass can start from there (run once with 2,2,2,2).
+
+`ChannelPasses` with `frame_sweeps` (`scan --plan --per-channel`) is the scan
+frame by frame with a there-and-back group of passes for every frame, one pass
+per exposure of the frame's sweep, forward and backward in turn (of135/backtest.py
+`sweeps`): one calibration for everything, the fast move before the first pass
+of a group, the chip's return home after its last, then the next frame. Not the
+vendor's sequence and not run on the scanner in this combination: several
+groups in one run, and the exposures 3, 4, 8 and 12 inside a there-and-back
+group (what ran: groups of 2, 3 and 4 passes, exposures 2 and 6, 5500 lines).
+Motor power stays on between the passes of a group (reg 0x02 = 10 forward, 14
+backward); the longest so far was 62 s and 185 s. A backward pass covers the
+lines before its first_line, so the last frame of the holder can be swept.
 """
 
 from __future__ import annotations
@@ -87,7 +99,11 @@ class FramePasses(Scan):
         for p in self.passes:
             if not p.get("here", False):
                 feed_steps(p["first_line"])
-            if p["lines"] < 1 or p["first_line"] + p["lines"] > end:
+            if p.get("reverse", False):
+                # a backward pass covers the lines first_line - lines .. first_line
+                if p["lines"] < 1 or p["first_line"] > end or p["first_line"] - p["lines"] < LEAST_FIRST_LINE:
+                    raise ValueError("a backward pass must lie within lines %d to %d of the whole pass" % (LEAST_FIRST_LINE, end))
+            elif p["lines"] < 1 or p["first_line"] + p["lines"] > end:
                 raise ValueError("a frame's pass must lie within the whole pass of %d lines" % end)
             if p["exposure"] not in self.exposures:
                 raise ValueError(f"exposure must be one of {self.exposures}")
@@ -195,6 +211,43 @@ class FramePasses(Scan):
             if not self.read(REG_STATUS) & LOADER:
                 raise Aborted(f"{e}; the holder is not at the home sensor") from None
             raise
+
+
+class ChannelPasses(FramePasses):
+    exposures = (1, 2, 3, 4, 6, 8, 12)  # 12 ran on the scanner in the frame test (of135/frametest.py)
+
+
+def frame_sweeps(frames, forward: bool = False) -> list:
+    """The passes of several frames, each swept by there-and-back passes over
+    its lines, one per exposure of its "sweep" (ascending, at least one).
+    `frames`: dicts with "first_line", "lines", "sweep" and optionally
+    "pixels", which goes into every pass as "window_pixels" (not "pixels": a
+    backward pass makes no picture of its own). Every pass also has "frame"
+    (from 1) and "pass_of_frame" (from 0). A sweep of one exposure is one
+    plain pass. With `forward` every pass is a plain forward pass of its own
+    (fast move, pass, the chip's return), as the frame test ran them: passes in
+    one direction lie on each other to a fraction of a line, a backward pass
+    does not (docs/protocol.md, "What the join keeps of the grain")."""
+    from .backtest import sweeps  # backtest imports this module
+
+    out = []
+    for number, f in enumerate(frames, 1):
+        sweep = list(f["sweep"])
+        if not sweep:
+            raise ValueError("frame %d has no exposure" % number)
+        group = ([{"first_line": f["first_line"], "lines": f["lines"], "exposure": e} for e in sweep] if forward
+                 else sweeps(sweep, f["first_line"], f["lines"]))
+        for i, p in enumerate(group):
+            p["frame"], p["pass_of_frame"] = number, i
+            if "pixels" in f:
+                p["window_pixels"] = list(f["pixels"])
+            out.append(p)
+    return out
+
+
+def sweep_seconds(passes) -> float:
+    """Time the passes themselves take (moves and returns not counted)."""
+    return sum(p["exposure"] * p["lines"] for p in passes) * 0.0056
 
 
 def scan_frames(io, sink, passes, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,

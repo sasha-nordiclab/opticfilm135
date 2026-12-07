@@ -1571,6 +1571,192 @@ Numbers of the real run:
   "Scanner noise against film grain from two repeated passes" below.
 
 
+### Exposure per colour by passes there and back (written 2026-12-07, run once that day on one frame)
+
+The aim: every colour of every frame with as much light as it can take. The
+chip's own exposure per colour reaches only 1.5 times between the channels
+("Exposure per colour"), so the light is given by whole passes instead. Not the
+vendor's sequence. Everything at 3600 dpi in quarter steps: more lines along
+(7200) add no detail, and there is no pass at sensor speed 1.
+
+1. `of135 prescan` (or `of135 meter <pass.raw> --out <dir>`): per frame the
+   longest exposure of each colour, `meter.channel_exposures`: the longest n of
+   1, 2, 3, 4, 6, 8, 12 with (thinnest place of the picture as a share of open
+   light) x n x (open light at gain code 0: 28900, 38700, 32600 counts) <= 0.9
+   x 50000 counts, where a pixel runs full ("The sweep on the scanner"). Worked
+   out, not measured on film beyond the frame test. `prescan.json` gets
+   `pass.channel_exposures` and `pass.sweep` (the distinct values, ascending)
+   per frame. The stored prescan `local/scans/20261207-202305-prescan` gives 3,
+   4, 12 for five frames and 3, 4, 8 for frame 4: 56.7 minutes of passes for
+   the six frames, against about 12 for `scan --plan`.
+2. `of135 scan --plan <dir> --per-channel [--channel-exposures R,G,B]`
+   (`framescan.ChannelPasses`, `frame_sweeps`): one calibration, then per frame
+   a group of passes as `backtest --sweeps` has them: the fast move, a forward
+   pass at the shortest exposure (no colour clipped: the baseline, what one
+   exposure for all gives), then backward and forward in turn at the longer
+   ones without the return, the chip's return after the last. `frame-N.raw` is
+   pass N over all frames; `passes.json` has "frame", "pass_of_frame",
+   "reverse", "exposure" per pass. A backward pass may now end at the last line
+   of a whole pass (before: `first_line + lines` within it), else the last
+   frame could not be swept; `backtest` keeps its bound of twice the lines.
+   Tested on the model scanner only, which does not model the direction. New
+   against what ran: several groups in one run; exposures 3, 4, 8, 12 inside a
+   group; motor power on through a group of about 10 minutes (longest so far
+   62 s + 185 s).
+3. `python3 tools/merge.py <dir> [--sheet] [--passes 1,2,3]`: per frame the
+   reference is the pass with the shortest exposure; every other pass is turned
+   round if backward, aligned, scaled and given its weight as in "Joining a
+   short and a long exposure"; merged = sum(w x E x y) / sum(w x E) with the
+   reference at w = 1, so a colour uses the light of every pass in which it is
+   not clipped. `merged-<frame>.raw` and `merged.json`; `--force` is gone
+   (equal exposures average). The comparison with the baseline is in
+   `merged.json` and printed: light gained per colour, noise of the dense
+   places before and after, and what the light alone would give;
+   `--sheet` writes `compare-<frame>.png`, the densest flat place of each
+   colour, baseline left and merged right, same linear stretch.
+
+The new join on the stored runs (noise of the dense places, merged against the
+pass at exposure 2, red green blue; then what the light alone predicts):
+
+| run | passes | noise | light alone |
+|---|---|---|---|
+| `20261207-212350-backtest` | 2, 6 | x0.77, x0.91, x0.77 | x0.50 |
+| `20261207-213349-backtest` | 2, 2, 2 | x0.71, x0.79, x0.71 | x0.58 |
+| `20261207-211026-backtest` | 2, 2, 2, 2 | x0.65, x0.81, x0.71 | x0.50 |
+
+Fits and the red clip level of the 2, 6 pair are those of the old tool (a
+1.035, 1.039, 1.045, clip 36212). The gain stays short of the light's because
+the grain of the film is in every pass. Not known: whether the ceiling of
+50000 counts holds on film per colour (the frame test had red cut at 6, green
+at 12 with the thin places of that stretch); the fitted offset b of a clipped
+pass was wrong in a synthetic test (+141 for -20) with a and the clip level
+right; the join does not use the window across.
+
+#### One frame on the scanner (2026-12-07 22:06)
+
+**[hw]** After a power cycle: `start`, `load`, `prescan`
+(`local/scans/20261207-220528-prescan`: six frames, 3, 4, 12 for each), then
+`scan --after-pass --plan <prescan> --per-channel --frames 1`
+(`local/scans/20261207-2206-perchannel`). Ran to its end at the first attempt.
+
+- Gain codes 7, 0, 0, offsets 39, 42, 42. Dark lines against exposure 1 (red,
+  green, blue): +4.0, +3.5, +2.9 counts at 3; +6.0, +5.2, +4.5 at 4; +21.0,
+  +18.7, +15.6 at 12.
+- Pass 1 forward at 3: move 1.6 s, 93.1 s, stopped at once, reg 0x101 = d0.
+  Pass 2 backward at 4 from there: 124.1 s, d0. Pass 3 forward at 12 from
+  there: 372.1 s, holder back 4.9 s after the last data. 5537 lines each.
+  After: 002=30 003=20 101=f8; `quit` moved 0.915 s. So exposures 3, 4 and 12
+  work inside a there-and-back group, and motor power on for about 10 minutes
+  did no harm that the registers show. What the author heard: not asked.
+- Join (`tools/merge.py --sheet`): pass 2 turned round lies 80.0 to 93.2 lines
+  off (26 of 27 blocks match), a 1.003, 1.011, 1.013, no channel clipped.
+  Pass 3 lies 1.0 to 3.1 lines off; only 16 of 27 blocks match (green, which
+  the search uses, is clipped in the thin places); blue a 1.058, not clipped;
+  green clips at 14338, red at 17314 (in the scale of the reference).
+- Pass 3 against pass 1 by level, block means: blue 1.051 to 1.059 at every
+  level; green 1.035 at 10432 falling to 0.672 at 20392; red 0.848 at 19818
+  falling to 0.366 at 45426. So at exposure 12 red is past its ceiling in the
+  whole picture (the densest tenth of the picture is at 17159) and adds
+  nothing, green is used in the dense half only, blue everywhere. The fitted
+  a of red in pass 3 (0.817) is of the bar and the frame's edge, not of film.
+- Light against the pass at 3 alone, in the picture: red x2.35 (passes 3 + 4),
+  green x2.4 in thin and middle places and x5.7 in dense ones, blue x6.33.
+- Noise of 32 x 32 blocks of film (pixel-to-pixel difference across, over
+  root 2), merged against the pass at 3, with what the light alone would give:
+
+| | dense | middle | thin |
+|---|---|---|---|
+| red | x0.84 (0.64) | x0.87 (0.65) | x0.86 (0.65) |
+| green | x0.85 (0.42) | x0.85 (0.65) | x0.81 (0.64) |
+| blue | x0.75 (0.40) | x0.67 (0.40) | x0.57 (0.40) |
+
+- Read with noise of the light falling as the root and grain staying: the
+  scanner's share of the variance in the pass at 3 was about 48 % in red, 34 to
+  59 % in green, 52 to 80 % in blue; in the join about 28 % in red, 8 % (dense)
+  to 37 % (thin) in green, 15 % (dense) to 39 % (thin) in blue. Not separated
+  from this: the join resamples passes 2 and 3 between two lines, which lowers
+  the fine grain along the holder as well as the noise.
+- Found by this run and changed: the tool's noise figures and its sheet were
+  taken where the most passes were unclipped, which is the opaque bar of the
+  holder; they are now taken on film in three bands of level.
+- The meter's ceiling was too generous for green: it gave 4 for green alone
+  and green at 12 is clipped in half the picture, as planned for (the join
+  drops it there), but red gains nothing from the 372 s of pass 3.
+
+#### What the join keeps of the grain (2026-12-07)
+
+Measured on `local/scans/20261207-211026-backtest` (passes 2, 2, 2, 2: forward,
+backward, forward, backward; 1024 lines from 300, 2048 pixels in the centre) by
+a one-off script, not a tool in the repo. The spectrum of what is on the film
+(grain and picture, the scanner's noise cancelled) is the cross-spectrum of
+passes 2 and 4, which lie on each other to 0 lines with no resampling. A pass
+brought onto another's lines by the join's shift map and crossed with an
+untouched pass gives that spectrum times what the resampling and the remaining
+misfit keep (amplitude). Kept along the holder, in eight equal bands of 0 to
+0.5 periods per pixel, green (red and blue within 0.05 to 0.1 of it):
+
+| | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| forward onto backward, linear (the join) | 1.00 | 0.89-0.91 | 0.72-0.74 | 0.52-0.57 | 0.33-0.40 | 0.20-0.25 | 0.19-0.25 | 0.28-0.33 |
+| forward onto backward, Lanczos 3 | 1.00 | 0.91-0.93 | 0.78-0.81 | 0.62-0.68 | 0.42-0.51 | 0.27-0.32 | 0.23-0.30 | 0.34-0.44 |
+| forward onto forward, linear | 1.00 | 1.02 | 1.02 | 1.00 | 0.95 | 0.90 | 0.93 | (1.17) |
+| forward onto forward, Lanczos 3 | 1.00 | 1.05 | 1.11 | 1.18 | 1.25 | 1.30 | 1.41 | (1.68) |
+
+Across the holder everything keeps 0.90 to 1.00. The last band holds 1 to 3 %
+film in a pass and is not to be trusted.
+
+- A pass in the other direction does not lie on the reference to a fraction of
+  a line: with an interpolation that loses nothing itself (Lanczos) a third of
+  the amplitude is gone at 0.2 periods per pixel and two thirds above 0.3. A
+  jitter of about 0.6 lines between the directions would do it; the shift map
+  has one value per 200 lines.
+- Two passes in the same direction join with no loss (Lanczos) or 5 to 10 %
+  above 0.25 periods per pixel (linear).
+- The forward pair has more fine structure along than the backward pair that
+  serves as the reference (ratios above 1): a backward pass looks softer
+  along. One run; not looked into.
+- For the frame of 22:06 (reference forward 3, backward 4, forward 12) this
+  means at 0.19 to 0.25 periods per pixel about 0.75 of the grain's amplitude
+  kept in red and in the thin places of green (3 + 4 of 7 units of light from
+  the backward pass), about 0.91 in blue. So part of the fall in "noise" there
+  is grain lost, in red most of all.
+- Consequence: to keep the grain, join passes of one direction only. The way
+  back to the frame's start costs about 5 s per pass (chip's return and fast
+  move) against passes of 93 to 372 s, so there-and-back saves almost nothing.
+
+#### `scan --plan --ultra`: two forward passes per frame (written 2026-12-07, not run as such)
+
+At the author's wish: a mode against the scanner's noise in blue that keeps the
+grain. Per frame two plain forward passes, each with its fast move and the
+chip's return (`frame_sweeps(..., forward=True)`, as the frame test ran
+passes): the first at the shortest of the frame's exposures per colour (the
+ordinary pass), the second at blue's (`pass.channel_exposures` of the prescan,
+or `--channel-exposures R,G,B`; `--frames` picks frames). `tools/merge.py`
+joins them. Changed in the join with it: Lanczos 3 over six lines along the
+holder instead of two lines, and a pass is used whole only below 0.50 of its
+clip level and not above 0.65 (0.85 / 0.95 before: a channel reads low well
+before it clips, which gave a green cast and streaks along the holder in the
+thin places of the 22:06 frame, block means 4.1 of 255 off in the positive;
+0.5 after).
+
+Not run as a sequence, but the two forward passes of the 22:06 frame (1 at 3,
+3 at 12) are what it would give; `merge.py --passes 1,3` on them:
+
+- Blue: 99.9 % of the pixels from both passes, light x5.0; noise of film
+  blocks x0.83 (dense), x0.73, x0.65 (thin) of the single pass. Red: nothing
+  (pass 3 past its ceiling). Green: nothing to speak of (x0.99 in the dense
+  places; with the cautious limit pass 3 is used for 39 % of the pixels).
+- In the positive made with the single pass's numbers (noise in 1/255, single
+  -> joined): blue 11.7 -> 5.7 in the shadows, 7.8 -> 5.0 in the middle, 6.3
+  -> 5.2 in the lights; red and green unchanged; luminance unchanged; blue
+  minus green x0.64, x0.74, x0.89. Block means within 0.2 of 255 (blue 1.3).
+- Against the there-and-back join of the same frame (blue x0.57 to x0.75 in
+  film blocks): part of that was the grain lost by the backward pass and the
+  two-line interpolation, not noise.
+- Exposure per frame gained nothing on this strip: every frame has clear film
+  in the picture (thinnest places 46229 to 48755 red), so all six get the same
+  exposures. It would matter only for a frame dense all over.
+
 ### Scanner noise against film grain from two repeated passes (2026-12-07)
 
 Data: passes 2 and 4 of `local/scans/20261207-211026-backtest` (both

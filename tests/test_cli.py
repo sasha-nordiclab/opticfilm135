@@ -2,6 +2,8 @@
 
 import contextlib
 import io
+import json
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -148,6 +150,67 @@ class SecondScan(unittest.TestCase):
         quick = ("scan", scan.HALF, scan.FLAT, 1, 300)
         self.assertEqual(self.asked("prescan"), [(*quick, {"after_pass": False}), ("meter", "pass.raw", True)])
         self.assertEqual(self.asked("prescan", "--after-pass")[0], (*quick, {"after_pass": True}))
+
+
+class PerChannel(unittest.TestCase):
+    def parse(self, *argv):
+        err = io.StringIO()
+        saved = cli._vendor_app_running
+        cli._vendor_app_running = lambda: True  # stop after the parser: nothing may reach a scanner
+        try:
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    code = cli.main(list(argv))
+                except SystemExit as e:
+                    return "error", err.getvalue()
+        finally:
+            cli._vendor_app_running = saved
+        return code, err.getvalue()
+
+    def test_parser_errors(self):
+        for argv in (("--per-channel",), ("--channel-exposures", "2,3,4"),
+                     ("--plan", "x", "--channel-exposures", "2,3,4"),
+                     ("--plan", "x", "--per-channel", "--exposures", "3,3"),
+                     ("--plan", "x", "--per-channel", "--channel-exposures", "2,3"),
+                     ("--plan", "x", "--per-channel", "--channel-exposures", "2,5,4"),
+                     ("--plan", "x", "--per-channel", "--channel-exposures", "a,b,c")):
+            self.assertEqual(self.parse("scan", *argv)[0], "error", argv)
+        self.assertEqual(self.parse("scan", "--plan", "x", "--per-channel", "--channel-exposures", "2,12,4")[0], 3)
+        for argv in (["--ultra"], ["--plan", "x", "--ultra", "--per-channel"], ["--plan", "x", "--ultra", "--exposures", "3,3"]):
+            self.assertEqual(self.parse("scan", *argv)[0], "error", argv)
+
+    def plan(self, d, sweep=True):
+        frames = [{"pass": {"first_line": 3338, "lines": 300, "pixels": [10, 200], **({"sweep": [3, 4], "channel_exposures": [3, 4, 12]} if sweep else {})}},
+                  {"pass": {"first_line": 8714, "lines": 300, "pixels": [10, 200], **({"sweep": [2], "channel_exposures": [2, 2, 2]} if sweep else {})}}]
+        (Path(d) / "prescan.json").write_text(json.dumps({"frames": frames}))
+        return Path(d)
+
+    def test_plan_sweeps(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = self.plan(d)
+            passes = cli.plan_sweeps(path)
+            self.assertEqual([(p["frame"], p["pass_of_frame"], p["exposure"]) for p in passes], [(1, 0, 3), (1, 1, 4), (2, 0, 2)])
+            self.assertEqual(passes[0]["window_pixels"], [10, 200])
+            self.assertEqual(cli.plan_sweeps(path / "prescan.json"), passes)
+            over = cli.plan_sweeps(path, [6, 2, 6])
+            self.assertEqual([p["exposure"] for p in over], [2, 6, 2, 6])
+            self.assertEqual([(p["frame"], p["exposure"]) for p in cli.plan_sweeps(path, only=[2])], [(2, 2)])
+            with self.assertRaises(ValueError):
+                cli.plan_sweeps(path, only=[3])
+            ultra = cli.plan_sweeps(path, ultra=True)
+            self.assertEqual([(p["frame"], p["pass_of_frame"], p["exposure"]) for p in ultra], [(1, 0, 3), (1, 1, 12), (2, 0, 2), (2, 1, 2)])
+            self.assertFalse(any(k in p for p in ultra for k in ("reverse", "stay", "here")))
+            self.assertEqual([p["first_line"] for p in ultra], [3338, 3338, 8714, 8714])
+            self.assertEqual([p["exposure"] for p in cli.plan_sweeps(path, [4, 6, 8], [1], ultra=True)], [4, 8])
+
+    def test_a_plan_without_sweep(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = self.plan(d, sweep=False)
+            with self.assertRaises(ValueError) as e:
+                cli.plan_sweeps(path)
+            self.assertIn("of135 meter", str(e.exception))
+            self.assertIn(d, str(e.exception))
+            self.assertEqual(len(cli.plan_sweeps(path, [2, 3, 3])), 4)
 
 
 if __name__ == "__main__":

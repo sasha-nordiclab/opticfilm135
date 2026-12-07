@@ -113,6 +113,28 @@ class Preview(unittest.TestCase):
         self.assertEqual(len(zlib.decompress(data[data.index(b"IDAT") + 4 : -16])), height * (width * 3 + 1))
 
 
+class PerChannel(unittest.TestCase):
+    def test_channel_exposures(self):
+        level = scan.FLAT[1]
+        peak = (level[0] * 0.48, level[1] * 0.22, level[2] * 0.12)
+        self.assertEqual(meter.channel_exposures(peak), (3, 4, 8))
+        self.assertEqual(meter.channel_exposures(tuple(v * 2 for v in level)), (1, 1, 1))  # twice open light: nothing fits, 1
+
+    def test_sweep_exposures(self):
+        self.assertEqual(meter.sweep_exposures((8, 3, 8)), [3, 8])
+        self.assertEqual(meter.sweep_exposures((4, 4, 4)), [4])
+
+    def test_measure_puts_both_in_the_pass(self):
+        s = prescan([(48000, 22000, 13000)] * 5 + [(30000, 14000, 8000)])
+        result = meter.measure(s)
+        for f in result["frames"]:
+            self.assertEqual(f["pass"]["channel_exposures"], list(f["channel_exposures"]))
+            self.assertEqual(f["pass"]["sweep"], sorted(set(f["channel_exposures"])))
+        said = []
+        meter.report(result, said.append)
+        self.assertIn("--per-channel", " ".join(said))
+
+
 class AfterPass(unittest.TestCase):
     STATE = (0x22, 0x30, 0x00, 0xF7, 0x9D, 0x0E, 0xF0)  # read on the scanner after a whole scan, 2026-12-07
 
