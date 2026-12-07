@@ -26,6 +26,15 @@ Both branches have run on the scanner (2026-12-07): without a holder nothing
 moved, with one the move took 1.666 s, and the state afterwards was the one the
 vendor leaves. The motor stop sent on an abort has not been needed and is not
 verified. Never send it to a scanner that is already initialised (docs/protocol.md, "Safety"); `cold_state_problem` checks that.
+
+A holder left deeper than the load puts it (a pass cut short by the power
+button) reads d0 instead of d8 with the home sensor selected. The vendor
+driver does not look at that read: the loader sensor is its only condition
+for the start-up move (`CScanApi::Register`). So this goes on too, and the
+move brings the holder an inch outwards; `beyond_home` in the result says it
+happened. That is how `python -m of135 eject` gets a holder out. Not in a
+recording; on the scanner 2026-12-07 the start stopped at this read, before
+this was let through.
 """
 
 from __future__ import annotations
@@ -87,6 +96,7 @@ class ColdStart(Sequence):
     def __init__(self, io, sleep=time.sleep, clock=time.monotonic):
         super().__init__(io, sleep, clock)
         self.holder: bool | None = None
+        self.beyond_home = False  # the holder is deeper in than the home sensor
         self.move_seconds: float | None = None
 
     def steps(self) -> dict:
@@ -96,7 +106,8 @@ class ColdStart(Sequence):
         if self.holder:
             self._startup_move()
         self._to_idle()
-        return {"holder": self.holder, "move_seconds": self.move_seconds, "status": self.status}
+        return {"holder": self.holder, "beyond_home": self.beyond_home,
+                "move_seconds": self.move_seconds, "status": self.status}
 
     def _registers_first_pass(self) -> None:
         self.where = BEFORE_ANY_WRITE
@@ -137,11 +148,14 @@ class ColdStart(Sequence):
         self.set_bit(STANDBY, True, reg31 & ~STANDBY[1])
         # home sensor: with this bit low, reg 0x101 bit 3 is set with or without a holder
         self.set_bit(HOME_SENSOR, False, reg32)
-        self.expect(REG_STATUS, STATUS_HOLDER)
+        # clear only with a holder deeper in than the load leaves it; bit 2 of
+        # reg 0x32 follows the sensor (99 for 9d, read on the scanner)
+        at_home = (STATUS_HOLDER, STATUS_NO_HOLDER) if self.holder else (STATUS_HOLDER,)
+        self.beyond_home = self.expect(REG_STATUS, *at_home) == STATUS_NO_HOLDER
         self.write((0x36, 0xFC))
         self.write((0x33, 0x8E))
         # loader sensor: bit 3 now says whether a holder is at the slot
-        self.set_bit(HOME_SENSOR, True, 0x9D)
+        self.set_bit(HOME_SENSOR, True, 0x99 if self.beyond_home else 0x9D)
         self.expect(REG_STATUS, self.idle_status)
 
     def _startup_move(self) -> None:

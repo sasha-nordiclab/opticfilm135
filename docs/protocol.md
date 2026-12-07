@@ -604,7 +604,9 @@ laid over each other (correlation 0.98 to 0.995):
   the black level is raised by 485 to 511 counts before the table; the covered
   pixels of the pass read 500 to 530. With our levels the scan now leaves that
   step out (offsets of the dark lines kept for the white lines and the pass),
-  so that black is what the dark table takes away; not yet run;
+  so that black is what the dark table takes away; run 2026-12-07 18:29, the
+  bars of the holder read 30 to 170 ("The scan with these dark lines on the
+  scanner");
 - the covered pixels read 24 counts (before the table) higher: little dark
   current;
 - noise: the floor of the spectrum above 60 line pairs per mm is 1.19 to 1.26
@@ -712,11 +714,13 @@ calibration out, but in this build the flag is cleared right before it is
 looked at, so the whole calibration always runs. So a second scan of the
 vendor's would send what `--after-pass` sends; no recording shows one.
 
-### Frame by frame (written 2026-12-07, not run)
+### Frame by frame (written 2026-12-07, run once that day by `frametest`)
 
-`of135/framescan.py`, `scan --plan`; `of135/preview.py`. Nothing of this has
-been sent to the scanner; `tests/test_framescan.py` runs it against a model of
-the scanner, which shows that the sequence hangs together and no more.
+`of135/framescan.py`, `scan --plan`; `of135/preview.py`. `scan --plan` itself
+has not been sent to the scanner; `tests/test_framescan.py` runs it against a
+model of the scanner. The sequence under it (one calibration, then per pass a
+move to the lines, the pass and the holder's return) ran on the scanner once,
+eight passes over the same lines, see "The frame test on the scanner".
 
 What the prescan gives, tried on a stand-in made from the stored pass of
 2026-12-07 13:25 (every twelfth line, averaged): `preview.png` (the six frames
@@ -765,7 +769,7 @@ the chip's own return.
   ticks, a quarter step every 8.4 and 11.2 ms): by the arithmetic of 2 to 4,
   never run.
 
-### Exposure per colour (read 2026-12-07, not tried)
+### Exposure per colour (read 2026-12-07, tried once that day)
 
 With one exposure for the three colours a colour negative fills the
 converter unevenly: the film base lets through about 0.48, 0.22, 0.12 of open
@@ -794,18 +798,105 @@ time. From `CAsic::AdjustTG`, `CScan::StartScan1`, `CAsic::MinTG`,
 
 Not known: whether this sensor has a shutter per colour at all and whether
 the board wires it. That the vendor's config leaves it off says nothing
-either way. The trial that tells, `calibrate --channel-exposure R,G,B`
-(`of135/calibrate.py`, written, not run): right after the vendor's white line
+either way (the trial below found that it has one). The trial that tells,
+`calibrate --channel-exposure R,G,B` (`of135/calibrate.py`, run once): right
+after the vendor's white line
 (unit gain, motor power off) the registers are set for the given per cent
 with the line period left at 14000, so that nothing can run past full scale,
 `17 = 4c`, one more white line, then `17 = 0c` and the registers back to 0.
 With a shutter the line comes out at 0.607 x per cent / 100 of the first in
-each colour, without one at 1. `of135 meter` and `prescan` print the per cent
+each colour, without one at 1 (at the time of the trial the code wrote the
+three registers in the wrong order of colours; see the trial). `of135 meter` and `prescan` print the per cent
 that would bring the film base of the three colours to one level (24, 54, 100
 for that strip: blue would get 4.1 times the light, green 2.2 times).
 
 If the sensor has none, what is left with this lamp is a pass per colour,
 each with its own line period, one channel taken from each.
+
+#### The trial on the scanner (2026-12-07 18:51)
+
+`calibrate --channel-exposure 24,54,100` after `start` and `load`, empty
+holder, lines in `local/captures/calibrate-20261207-185145-tg`. One line with
+one set of values. **[tried]**
+
+The command wrote 11961, 9413, 5504 to 0x8a, 0x8d, 0x90 and printed the
+level of the whole line against the vendor's white line: 0.593, 0.862, 0.969.
+That mean mixes two parts of the line and tells nothing. Pixel by pixel:
+
+| channel | register written for it | level against the vendor's line | step at pixel |
+|---|---|---|---|
+| red | 11961 | 0.594 all along | none |
+| green | 9413 | about 1.0 before the step, 0.305 after | 918 |
+| blue | 5504 | 1.1 falling to 0.86 before the step, 0.131 after | 3431 |
+
+- The sensor has a shutter per colour and the board wires it: each channel
+  comes out at its own level.
+- The registers are in the other order of colours than the code assumed. The
+  levels 0.594, 0.305, 0.131 are near the 0.607, 0.328, 0.146 of the three
+  registers 5504, 9413, 11961: the register at 0x8a is blue's, the one at
+  0x90 is red's (in the order of channels of our data).
+- Each level is below (period - register) / period by 0.013 to 0.023, that
+  is 180 to 320 counts of the period of 14000.
+- The pulse of two channels fell inside the readout of the line. Taking the
+  step to stand where the register is (9413 at pixel 918, 11961 at pixel
+  3431), the 5184 pixels are read from about count 8480 to count 13740 of
+  the period, 1.01 counts a pixel. The register 5504 is before the readout
+  starts, and that channel is even all along.
+- In the line with the steps the covered pixels 1 to 30 of green and blue
+  read 24000 to 28000 in place of 50 to 100, and one pixel at each step
+  reads far above its neighbours (39452, 35754).
+- What the pixels before a step hold (near the vendor's level, not the
+  shortened one) is not explained.
+
+What follows, not tried: at the vendor's line period a register must stay
+below about 8480 to keep its pulse out of the readout, so a channel can be
+exposed for 0.39 to 0.607 of the period, and two channels can differ by 1.5
+times at most; the film base wants 4.1 times between blue and red. Where the
+readout sits in a longer period is not known. If it stays at the same counts
+from the start of the line, a period of 28000 leaves any register from 13740
+up free.
+
+The scanner was left as after a plain `calibrate` (`0x01 = 02`, `0x02 = 00`,
+`0x03 = 20`, `0x101 = d8`); the two dark lines after the trial line read as
+usual.
+
+After the trial the command was changed (2026-12-07): it
+writes blue's register at 0x8a and red's at 0x90, says before sending
+anything which registers are inside the readout (8480 to 13740, the estimate
+above), and prints the level against the vendor's line in eight sections of
+the line in place of one number. On the line of this trial the sections read
+0.594 all along in the first channel, 1.007, 0.521, then 0.305 in the second,
+1.107 falling to 0.876, 0.317, then 0.131 in the third.
+
+#### The trial again, registers before the readout (2026-12-07 19:08)
+
+`calibrate --channel-exposure 70,100,100` with the changed command, empty
+holder, lines in `local/captures/calibrate-20261207-190837-tg`. Registers for
+red, green, blue 8053, 5504, 5504, all below 8480. One line. **[tried]**
+
+| channel | register | expected | level against the vendor's line, eight sections |
+|---|---|---|---|
+| red | 8053 | 0.425 | 0.409 to 0.410 |
+| green | 5504 | 0.607 | 0.595 to 0.597 |
+| blue | 5504 | 0.607 | 0.594 to 0.595 |
+
+- No step in any channel; the covered pixels read 47, 78, 77 against 41, 80,
+  80 in the vendor's line.
+- The channel given the shorter exposure is the one that came out shorter:
+  the order of the registers (blue's first) holds.
+- A register of 8053 is before the readout, as the estimate of 8480 said.
+  How close to 8480 a register may come was not tried.
+- Each channel is below (period - register) / period by 0.011 to 0.015, about
+  170 to 210 counts of the period, as in the first trial.
+
+So at the vendor's line period the exposure of a channel can be set between
+0.39 and 0.607 of the period without harm to the line. Where the readout sits
+in a longer line period is the next thing to find out; the command has the
+vendor's period fixed and cannot try it yet.
+
+After this run reg 0x33 read 2e, after the first trial 0e; the other
+registers were as after any `calibrate`. What bit 5 of reg 0x33 says is not
+known.
 
 ### Planned (2026-12-07, not written)
 
@@ -839,7 +930,7 @@ Colour and noise by what the scanner itself can do:
    (`Motor/Curve` 30, 2500, 180), its levels, the start and load of its
    holder, the infrared pass.
 
-### Trials on the scanner, in order (planned 2026-12-07, none run)
+### Trials on the scanner, in order (planned 2026-12-07; all six run that day, trial 3 twice)
 
 The aim: for each channel the shortest exposure that still buys noise, with
 the gain code that suits it, in place of one exposure and one calibration for
@@ -865,16 +956,26 @@ next one is worth.
    - e/count: the electrons at each level.
    The lit blocks at code 50 are cut off and say nothing.
    Afterwards the scanner is switched off and on.
+   Run 2026-12-07: `LPERIOD` holds, the gain code changes nothing in the
+   noise, a pixel is full near 50000 counts at unit gain; see "The sweep on
+   the scanner".
 2. `scan` with film at the default exposure 2, after `start` and `load`: the
    dark lines at the line period of the pass. Read: the rise of the dark
    level the command prints and the time of the second dark scan (1.43 s if
    the period held), the pass as before (405.6 s, six windows), covered
    pixels and the bars of the holder nearer to zero than in the scan of
    2026-12-07 13:25.
+   Run 2026-12-07 18:29: all as expected; see "The scan with these dark
+   lines on the scanner".
 3. `calibrate --channel-exposure 24,54,100`, after `start` and `load`; no
    motor. Read the ratio it prints: 0.146, 0.328, 0.607 with a shutter per
    colour, 1 without. With a shutter, all three channels get their exposure
    in one pass; without, a pass per channel.
+   Run 2026-12-07 18:51: the sensor has a shutter per colour, the registers
+   are in the other order of colours, and the pulse of two channels fell
+   inside the readout; see "The trial on the scanner" under "Exposure per
+   colour". Run again at 19:08 with 70,100,100 and the order put right: even
+   lines at 0.41, 0.60, 0.59 of the vendor's.
 4. `frametest`, after `start` and `load`, film in the holder, about 9
    minutes; only if trial 1 found the sensor linear well past the level a
    film base reaches at exposure 4. Then `python3 tools/frametest.py
@@ -889,6 +990,9 @@ next one is worth.
      lowest noise. That is the exposure to use; a longer one costs time and
      gives little (where "x sqrt" falls below 1 the grain of the film is
      what is seen).
+   Run 2026-12-07 19:15, 7 minutes: red is cut at exposure 6, green at 12,
+   blue nowhere; the noise stops falling at about 6; two passes of the same
+   lines are 1 to 3 lines apart. See "The frame test on the scanner".
    First time on the scanner for the move to a frame, a pass over part of
    the holder, the chip's return from there and exposures above 2: listen to
    the motor, above all at exposure 12 (a quarter step every 16.8 ms). If
@@ -896,15 +1000,24 @@ next one is worth.
    `--gains` that bring the film base of each channel under the top of the
    range at its exposure.
 5. `calibrate --sensor-speed 1` and `python3 tools/sensorline.py`: 7200 per
-   inch across or not ("Sensor settings the vendor does not use").
-6. `scan --dpi 7200`: twice the lines along the holder.
+   inch across or not ("Sensor settings the vendor does not use"). Run
+   2026-12-07 19:30: 10368 pixels at the level of the vendor's line, the
+   even ones pixels the vendor's line does not hold ("Sensor speed 1 on the
+   scanner").
+6. `scan --dpi 7200`: twice the lines along the holder. Started once
+   2026-12-07 19:37 with no film in the holder and cut short with the power
+   button after 2912 lines (`local/scans/20261207-193717`, not looked at);
+   not run to its end. Run whole with film 19:46: 72437 lines in 811 s at
+   the default exposure 2, six frames; above what 3600 lines per inch hold
+   the pass has noise only ("The pass at 7200 lines per inch on the
+   scanner").
 
 What is written once 1, 3 and 4 are known: the scan that gives each channel
 its exposure and gain code (one pass with the chip's exposure per colour, or
 a pass per channel joined), and a prescan that picks them for the film in
 the holder.
 
-### Dark lines at the line period of the pass (written 2026-12-07, not run)
+### Dark lines at the line period of the pass (written 2026-12-07, run once that day)
 
 The vendor's dark lines are taken at its own line period (`CAL_DARK` does not
 write `LPERIOD`, which the scan set-up leaves at 14000), while our passes run
@@ -931,12 +1044,43 @@ against the model of the scanner in `tests/test_framescan.py` only.
 
 What a run will show: the commands print what the dark lines of each exposure
 read above the vendor's per channel, and how long each dark scan took. 128
-lines take 0.72 s x exposure if `LPERIOD` sets the line period of a scan with
-motor power off, which is not known: `CAsic::SetSTEPNO` ties the step period
-to it for the pass alone. The blocks are stored as `dark-lines-exposure-N.bin`
-beside `dark-lines.bin`.
+lines take 0.72 s x exposure plus about 0.06 s: `LPERIOD` does set the line
+period of a scan with motor power off ("The sweep on the scanner",
+2026-12-07 **[hw]**; `CAsic::SetSTEPNO` ties the step period to it for the
+pass alone). The same run found no rise of the dark noise from 1 to 2.5
+times the vendor's period. The blocks are stored as
+`dark-lines-exposure-N.bin` beside `dark-lines.bin`.
 
-### Gain codes against exposure: two trials (written 2026-12-07, not run)
+#### The scan with these dark lines on the scanner (2026-12-07 18:29)
+
+`of135 scan` with film at the defaults (our levels, exposure 2, quarter
+steps) after `start` and `load`; `local/scans/20261207-182902`. First run of
+the added dark lines, and the first pass without the vendor's black level
+(`PIXELDARK`), which the scan of 13:25 still had. **[hw]**
+
+- Gain codes 27, 11, 21, offsets 26, 35, 32 for the dark lines and the pass.
+- The second dark scan took 1.49 s (1.43 s + 0.06 s). Its lines read 2.7,
+  1.8, 2.0 counts (red, green, blue) above the vendor's dark lines over the
+  open pixels, and 15.7, 10.5, 11.5 counts over the covered pixels 2 to 28
+  (577.0, 653.5, 701.9 against 561.3, 643.0, 690.4), before the table.
+- The pass: 405.6 s, 36219 lines, six windows, holder back 15.5 s after the
+  last data, then 0x01 = 22, 0x02 = 30, 0x03 = 20, 0x101 = f8. The quit move
+  took 0.915 s; after it 0x02 = 18, 0x31 = 77, 0x32 = 9f, 0x33 = 8e,
+  0x101 = f8.
+- Black in the pass against the scan of 13:25: the bars of the holder read
+  30 to 170 on average (red 63 to 173, green 29 to 64, blue 28 to 46) where
+  they read 590 to 770; the covered pixels have a median of 59, 31, 19 where
+  they read 2199, 2111, 2051. Nearly all of that is the black level left
+  out; the added dark lines move the table by a few counts, and these two
+  scans cannot tell the two apart.
+- Black now meets zero: on the bar between the second and the third window
+  12, 28 and 38 % of the samples are 0, of the covered pixels about 40 %.
+  Inside the six windows no sample is 0 (lowest 0.1 % of a window: 888 or
+  more) and none is at full scale (highest 53366).
+- Red on the bars stays above blue; whether that is light next to the
+  windows was not looked into.
+
+### Gain codes against exposure: two trials (written 2026-12-07, both run that day)
 
 The gain codes do not change the ratio of signal to noise at a given light
 ("What the vendor's levels leave uncorrected": the dark noise goes with the
@@ -975,11 +1119,117 @@ every pass the share of each channel past the converter's range and the
 level against the first pass, and for two passes with the same exposure the
 shift between them and the noise in thin, middle and dense places of the
 film. It rests on everything "Frame by frame" lists as not known, and on
-exposures 12 and 16 (a quarter step every 16.8 and 22.4 ms), never run.
+exposures 12 and 16 (a quarter step every 16.8 and 22.4 ms); 12 ran on the
+scanner 2026-12-07, 16 never.
 
 Both are tested against the model of the scanner only
 (`tests/test_experiments.py`); the two tools were tried on made-up data with
 a known noise, a known full pixel and a pass moved by one line.
+
+### The sweep on the scanner (2026-12-07)
+
+`of135 sweep --gains 0,0,0 --gains 27,12,22 --gains 50,50,50` after `start`
+and `load`, empty holder; first run of this sequence on the scanner. It ran
+to its end, 36 blocks, and left 0x01 = 02, 0x02 = 00, 0x03 = 20, 0x09 = 00,
+0x31 = f7, 0x32 = 9d, 0x33 = 0e, 0x100 = f0, 0x101 = d8. Blocks in
+`local/captures/sweep-20261207-182120`, read with `tools/sweep.py`. **[hw]**
+
+Gain codes 0, 0, 0 (offsets 41, 41, 43), red, green, blue:
+
+| Period | Took, s | Level | Per unit | Noise lit | Noise dark | S/N | Cut % |
+|---|---|---|---|---|---|---|---|
+| 100 % | 0.78 | 29090, 38964, 32906 | 1.00, 1.00, 1.00 | 285.5, 323.0, 302.8 | 28.2, 29.9, 29.8 | 102, 121, 109 | 0, 0, 0 |
+| 125 % | 0.96 | 36622, 48706, 41407 | 1.01, 1.00, 1.01 | 316.0, 345.6, 331.9 | 28.2, 29.9, 29.7 | 116, 141, 125 | 0, 0, 0 |
+| 150 % | 1.13 | 44076, 57667, 49683 | 1.01, 0.99, 1.01 | 339.4, 316.7, 348.7 | 28.2, 29.9, 29.8 | 130, 182, 142 | 0, 0, 0 |
+| 175 % | 1.32 | 51297, 63800, 57449 | 1.01, 0.94, 1.00 | 348.5, 60.9, 333.8 | 28.3, 29.9, 29.8 | 147, -, 172 | 0, 52.1, 0 |
+| 200 % | 1.49 | 58037, 64862, 63528 | 1.00, 0.83, 0.97 | 317.7, 0.0, 166.3 | 28.2, 29.9, 29.8 | 183, -, - | 0, 96.7, 48.7 |
+| 250 % | 1.86 | 64777, 64880, 64854 | 0.89, 0.67, 0.79 | 0, 0, 0 | 28.3, 29.9, 29.8 | - | 89.5, 100, 100 |
+
+Gain codes 27, 12, 22 (offsets 27, 34, 30): 45282, 46318, 46468 at 100 %
+(1.557, 1.189, 1.412 times the levels at code 0), noise lit 443.0, 385.1,
+427.2, dark 43.9, 35.4, 42.0, S/N 102, 120, 109; at 125 % S/N 116, 141, 125;
+cut off from 150 % on. Gain codes 50, 50, 50 (offsets 12, 13, 15): every lit
+block cut off at 65055 to 65265, dark noise 82.9, 87.2, 87.7.
+
+What it says:
+
+- `LPERIOD` sets the line period with motor power off. A block of 128 lines
+  takes 0.72 s x period / 100 plus 0.06 s at every period and every gain,
+  and the level per unit of period stays at 1.00 to 1.01.
+- The gain code does not change the ratio of signal to noise: the same S/N
+  at the same period with codes 0, 0, 0 and 27, 12, 22.
+- The converter adds no noise of its own that can be seen. Dark noise over
+  gain: 28.2, 29.9, 29.8 at gain 1; 28.1, 29.7, 29.8 at 1.56, 1.19, 1.41;
+  27.6, 29.1, 29.2 at 3.0. A weak channel gains nothing from a higher code.
+- The dark noise does not rise with the line period from 100 to 250 %.
+- The mean level is linear up to the converter's end (cut-off at 64800 to
+  64900 at code 0, 65055 to 65265 at code 50). The noise of the lit lines
+  stops following the square root above about 50000 counts with nothing
+  counted as cut off: red 348 at 51297 and 318 at 58037 where 379 and 403
+  would follow from the block at 100 %, green 317 at 57667 for 393. Read as
+  a pixel running full near 50000 counts at unit gain, a little below the
+  converter's end. Not ruled out: part of the line cut off below what the
+  tool counts.
+- Open light at code 0 and the vendor's period is 0.44, 0.59, 0.50 of the
+  range, a little below the 0.48, 0.63, 0.53 worked out above. With a
+  ceiling of 50000 counts and the same shares of a colour negative (0.48,
+  0.22, 0.12) the film base reaches it at about 3.6, 5.8 and 12.6 times the
+  vendor's exposure. Worked out, not measured on film.
+- The gain codes are 1.557, 1.189, 1.412 for 27, 12, 22, as computed.
+
+So the range there is comes at unit gain, the noise is bought with exposure
+alone, and the longest exposure of a channel is set by about 50000 counts at
+code 0. `frametest` need not be repeated with other `--gains`.
+
+### The frame test on the scanner (2026-12-07 19:15)
+
+`of135 frametest` with the defaults after `start` and `load`, a colour
+negative in the holder; `local/scans/20261207-191509-frametest`, read with
+`tools/frametest.py`. The first run of the frame-by-frame sequence on the
+scanner. **[hw]**
+
+- The sequence ran to its end and the quit move followed (0.918 s, vendor
+  0.92). Every move to the lines took 1.6 s, the holder was back 2.4 to
+  3.2 s after the last data. The passes of 1600 lines took 17.9, 35.9, 53.8
+  and 107.6 s at exposures 2, 4, 6 and 12. After the passes: 0x02 = 30,
+  0x03 = 20, 0x101 = f8; after the quit: 0x01 = 22, 0x02 = 18, 0x31 = 77,
+  0x32 = 9f, 0x33 = 8e, 0x101 = f8.
+- Dark lines at the line period of each exposure, against exposure 1 (red,
+  green, blue): +2.2, +2.2, +1.8 counts at 2; +6.0, +6.2, +4.9 at 4; +9.9,
+  +9.9, +8.0 at 6; +21.5, +21.3, +17.1 at 12. Their scans took 1.50, 2.96,
+  4.42 and 8.82 s, 3 to 5 % over the time the line period alone gives.
+- Gain codes 0, 0, 0, offsets 40, 42, 41, white lines 28802, 38357, 32357.
+  Levels of the first pass: thin places 45417, 20106, 11405, dense 17761,
+  9107, 4973.
+
+| exposure | cut off, % (r g b) | level against pass 1 (r g b) | shift of the pair, lines | alike moved / unmoved | noise of the dense places, % (r g b) |
+|---|---|---|---|---|---|
+| 2 | 0, 0, 0 | 1.000, 0.999, 1.001 (pass 2) | 3 | 0.916 / 0.887 | 3.79, 6.39, 7.45 |
+| 4 | 0, 0, 0 | 1.02, 1.03, 1.02 | 1 | 0.997 / 0.996 | 1.39, 1.99, 2.56 |
+| 6 | 3.2, 0, 0 | 0.96, 1.04, 1.04 | -1 | 0.998 / 0.993 | 1.02, 1.39, 1.91 |
+| 12 | 20.5, 10.1, 0 | 0.60, 0.87, 1.07 | 3 | 0.995 / 0.945 | cut, 1.37, 1.77 |
+
+What it says:
+
+- Red is cut at exposure 6 already, green at 12, blue nowhere. The sweep had
+  them reach the ceiling at about 3.6, 5.8 and 12.6; on this film it is
+  between 4 and 6, between 6 and 12, and past 12.
+- From 4 to 6 the noise falls about as the square root of the light. From 6
+  to 12 blue falls from 1.91 to 1.77 where the light alone would give 1.35,
+  and green does not fall: past about 6 the grain of the film is what is
+  seen. The tool names 4 for red and 6 for green and blue as the shortest
+  exposure within 10 % of the lowest noise.
+- The pair at exposure 2 is not to be trusted: its passes are 3 lines apart
+  and alike only to 0.916 where the other pairs have 0.995 to 0.998, so its
+  noise is likely raised by the two passes not matching, and the fall from 2
+  to 4 by more than the square root is not a finding.
+- Two passes over the same lines are 3, 1, -1 and 3 lines apart along and 0
+  pixels across. Joining passes needs the shift along found for every pair;
+  the move does not repeat to the line.
+- The level rises with the exposure by more than the exposure: +2 % at 4,
+  +4 % at 6 (green, blue), +7 % for blue at 12. The lamp warming over the 7
+  minutes and a sensor not linear on film would both do it; the trial does
+  not tell them apart.
 
 ### Sharpness from a blade (written 2026-12-07, not run)
 
@@ -1068,10 +1318,11 @@ From `CAsic::LampOn`, `CAsic::LampLowPowerSel`, `CGL126::XPASEL`,
 
 So more light per pixel comes from the line period alone.
 
-### Sensor settings the vendor does not use (read 2026-12-07, not tried)
+### Sensor settings the vendor does not use (read 2026-12-07; speed 1 tried once that day)
 
-`ScanInfoVID_07B3_PID_1422.plist` **[cfg]** and the driver **[mac]**; nothing
-of it has been sent to the scanner.
+`ScanInfoVID_07B3_PID_1422.plist` **[cfg]** and the driver **[mac]**. Of
+this only the `Speed1` register set has been sent to the scanner, once, in a
+calibration ("Sensor speed 1 on the scanner" below).
 
 - `HWDPI` 7200 and a register set `Speed1` (`SENSORSPEED` 1) beside the
   `Speed2` (`SENSORSPEED` 2) that every mode of this model includes. The two
@@ -1114,6 +1365,46 @@ each their own or repeat in pairs. If they are their own, a pass needs the
 shading table at twice the length (where the chip keeps it has not been read)
 and the two rows brought together 4 lines apart.
 
+#### Sensor speed 1 on the scanner (2026-12-07 19:30)
+
+`calibrate --sensor-speed 1` after `start` and `load`, holder in, open light;
+lines in `local/captures/calibrate-20261207-193038-speed1`. Registers after:
+0x01 = 02, 0x02 = 00, 0x03 = 20, 0x31 = f7, 0x32 = 1d (9d at speed 2: bit 7
+clear, as written), 0x33 = 2e, 0x35 = fb, 0x100 = f0, 0x101 = d8; reg 0x101
+went through the same values as in a calibration at speed 2. Nothing was sent
+after it: neither `scan` nor `quit` has been run from 0x32 = 1d. **[hw]**
+
+- The white line came whole, 62208 bytes, 10368 pixels. Mean 30950, 41033,
+  34818 as the command counts it, against 31138, 41583, 34786 at speed 2 an
+  hour before; gain codes 47, 37, 43 against 46, 37, 43. A pixel at speed 1
+  gets the light of a pixel at speed 2, not half of it.
+- Covered pixels at the start: 60 against 31, and the two after them at half
+  level where speed 2 has one. The same width read twice as often.
+- Neighbours do not repeat. With the slow change along the line taken out,
+  pixels differ by 1.07, 0.89, 1.22 % rms (speed 2: 1.07, 0.88, 0.97); the
+  mean difference inside a pair (pixels 2k, 2k + 1) over that across pairs is
+  1.02, 0.98, 1.00.
+- The line of speed 2 is the odd pixels. The unevenness of a speed 2 white
+  line follows that of the odd pixels of this line, one pixel on (speed 2
+  pixel k against pixel 2k - 1), with a correlation of 0.21, 0.14, 0.13,
+  which is what two speed 2 lines of different runs give against each other
+  (0.21, 0.14, 0.12; the rest is noise of single lines). Against the even
+  pixels it is 0 (below 0.03 at that shift, below 0.07 at any within 6
+  pixels). So the even pixels are lit pixels of their own that the vendor's
+  mode never reads.
+- Blue: the even pixels read 1.5 % above the odd ones; red and green are
+  level (0.999, 0.998).
+- Black at unit gain is 190 to 230 counts higher than at speed 2 (2689, 2721,
+  2679 at offset 0x80 against 2498, 2492, 2455), so the offsets came out -7,
+  -12, -8 for 7, 8, 10. Not looked into.
+
+What this does not show: that the even pixels sit half a pixel between the
+odd ones. Over open light there is no picture to tell by; it takes a pass, or
+at least lines over an edge, read at speed 1. It is what a sensor of two rows
+of 3600 per inch would give, and what the driver's unused staggered-line code
+is for. `tools/sensorline.py` takes the file `white-line.bin`, not the
+directory.
+
 Along the holder: `scan --dpi 7200` (`session.PASS_DPIS`). The motor's quarter
 steps are 1/14400 inch, so two a line give 7200 lines per inch with the
 arithmetic of "Other resolutions": step period 14000 x 7200 / (3600 << 2) =
@@ -1124,7 +1415,34 @@ the vendor's pass. The sensor rows lie 48 and 24 lines apart. A line is as
 wide and as long exposed as at 3600 and the holder moves half as far during
 it; `of135/frames.py` averages two lines to a pixel, which gives the light of
 the pass with twice the exposure without any place running out sooner. Quarter
-steps only. Not the vendor's (`PhysicalDpi` 3600), not run.
+steps only. Not the vendor's (`PhysicalDpi` 3600).
+
+#### The pass at 7200 lines per inch on the scanner (2026-12-07 19:46)
+
+`scan --dpi 7200` after `load`, film in the holder, everything else at its
+default, so exposure 2 and not the 1 of the arithmetic above: a line every
+11.2 ms. `local/scans/20261207-194603`. **[hw]**
+
+- 72437 lines of 72437, the pass 811.2 s (72437 x 11.2 ms = 811.3), the
+  holder back 15.5 s after the last data as after a pass at 3600. After:
+  0x01 = 22, 0x02 = 30, 0x03 = 20, 0x32 = 9d, 0x33 = 0e, 0x101 = f8. The quit
+  move followed, 0.915 s. Gain codes 27, 12, 21, offsets 27, 36, 31; dark
+  lines at exposure 2 +3.7, +2.6, +2.5 counts, their scan 1.49 s.
+- Six frames cut, 5074 to 5122 by 3486 to 3495 pixels after two lines are
+  averaged to one; frame 1 is lines 7070 to 17315 of the pass.
+- No detail beyond 3600 lines per inch. Spectrum of frame 1 (lines 8000 to
+  16191, pixels 1500 to 3999, Hann windows of 1024), amplitude in counts by
+  band, along the holder: above 0.25 cycles a line, the limit of a pass at
+  3600, it is level at 394, 235, 198 (red, green, blue), which is the floor
+  of the pass at 3600 of the same film at the same exposure
+  (`20261207-182902`: 396, 235, 197). The picture is down to within 6 % of
+  that floor by 0.2 cycles a line (green 249 for 235), that is 0.4 cycles a
+  pixel of 3600: the place where it was lost in the passes at 3600 ("Sharpness
+  from a blade"). The frames themselves were not looked at.
+- So along the holder the lens and the height of a pixel set the limit, not
+  the motor's step. What the pass gives is two lines to a pixel: the light of
+  twice the exposure in the same time as a pass at 3600 with twice the
+  exposure.
 
 ### The 135i in the vendor driver of 2025 (read 2026-12-07)
 
@@ -1315,6 +1633,10 @@ if the loader sensor bit is set: BACKSCAN on, half an inch out (`02 = 18`,
 driver goes on waiting for byte 08 and loads the next holder the same way.
 The quit of "Quit after a scan" ends with the same move.
 
+Seen a second time 2026-12-07 evening, again after a power-on with the
+holder left loaded and the start-up move: 44, where a start with the holder
+at the slot leaves 08.
+
 So byte 44 is the eject button. Why one waited after the power-on with the
 holder left inside (above) is not explained by the driver.
 
@@ -1322,6 +1644,36 @@ Limits in the vendor's load: after each move it waits up to 1.5 s for the
 motor bit to clear and then goes on whatever the result; it sends no stop.
 If the loader sensor bit is still set after the first move, it pushes the
 holder back out instead of making the second.
+
+### A holder deeper in than the home sensor: `eject` (2026-12-07)
+
+A pass was cut short with the power button after 2912 lines at 7200 per inch
+(0.4 inch past the depth of the load). Switched on again the scanner read as
+after any power-on with a holder (gpio 00, 0x01 = 00, 0x32 = 86, 0x101 = 48).
+The cold start then stopped where it selects the home sensor: reg 0x101 read
+d0 for the d8 of every recording, reg 0x32 read 99 for 9d. So with the home
+sensor selected bit 3 of reg 0x101 and bit 2 of reg 0x32 are clear when the
+holder is deeper in than the load leaves it, as during the forward move of
+the load. The start had sent no move; state left: 0x01 = 22, 0x31 = f7,
+0x32 = 99, 0x101 = d0, gpio 01. **[hw]**
+
+The vendor driver does not look at that read (`CScanApi::Register`: the
+loader sensor is the only condition for the start-up move) **[mac]**.
+`of135/start.py` now goes on as well; the one transfer that differs is the
+write that selects the loader sensor again, 0x32 = 9b for 9f (9b is what the
+vendor writes there with no holder). `python -m of135 eject` is that start
+under another name.
+
+On the scanner, after off and on, about 19:42: reg 0x101 d8, d0 (home sensor), d8
+(loader sensor), then the start-up move, 1.667 s, d9, f9, f8, d8; after it
+0x01 = 22, 0x02 = 58, 0x31 = f7, 0x32 = 9f, 0x101 = d8, interrupt byte 08.
+Two seconds later the scanner read as with no holder (0x31 = ff, 0x32 = 9b,
+0x101 = d0). Whether the move pushed the holder out past the loader sensor or
+the owner took it out was not asked. **[hw]**
+
+`quit` does not start from the state a calibration leaves (0x01 = 02,
+0x02 = 00, 0x32 = 9d or 1d): there too the way out is off, on and `eject`,
+run so once after `calibrate --sensor-speed 1` (the holder came out).
 
 ### Motor stop (tested 2026-12-07)
 
@@ -1472,6 +1824,51 @@ Second run the same day, after the start with the holder left loaded: forward
 1.666 s, back 1.222 s, sensor bit back after 1.106 s, same replies and the same
 state afterwards. The back move was 0.06 s longer than in the first run; the
 limit in `load.py` is 1.25 s for the sensor bit. **[hw]**
+
+Third run, 2026-12-07 evening: the owner had the holder pushed in to the stop
+before `start` and did not touch it afterwards (state before `start` as with
+a holder at the slot: gpio 00, 0x01 = 00, 0x32 = 86, 0x101 = 48; whether it
+was pushed in before or after power-on was not asked). `start` ran as always
+(move 1.667 s, byte 08 read afterwards). Then, with nothing touched, the GPIO
+read went to 01: a second byte waited. `load` found it to be 08 at once and
+ran: forward 1.668 s, back 1.121 s, sensor bit back after 1.004 s, the same
+replies and the same state afterwards. So with the holder at the stop the
+scanner sends the insert signal again by itself after the start-up move.
+**[hw]**
+
+Switched on with no holder the scanner reads 0x32 = 82 (gpio 00, 0x01 = 00,
+0x31 = ff, 0x101 = 40), against 86 with a holder in. **[hw]**
+
+Two loads that failed, 2026-12-07 about 19:00, cause not found. **[hw]**
+
+- Before them: the scanner was switched off and on with the holder left
+  loaded by a `calibrate`; power-on state gpio 01, 0x32 = 86, 0x101 = 48,
+  the eject button lit yellow. `start` ran as always (1.666 s), the holder
+  came out, the owner said all the way; the byte waiting afterwards was 44,
+  the second time after such a power-on.
+- First failed load, right after that `start`: gpio 01 before it, `load` took
+  the byte for 08 and ran at once. The forward move ran its time, but reg
+  0x101 read d9, f9, f8: the sensor bit never dropped (a good load reads d9,
+  d1, f1, f0). `load` sent the motor stop and went no further. The owner saw
+  the holder go in and come out again; it ended outside.
+- Second failed load: holder pushed in to the stop, scanner off and on (gpio
+  00, 0x32 = 86, 0x101 = 48), `start` as always with byte 08 afterwards, then
+  gpio 01 again and `load` at once: the same d9, f9, f8, the holder came out.
+- After each: 0x01 = 22, 0x32 = 9d, 0x101 = d8, motor bit clear. The trail
+  d9, f9, f8 is the one of the start-up move, which runs outwards.
+- Third try, after another power cycle and `start` (byte 08): no byte waited
+  (gpio 00), `load` was started first and the owner pushed the holder in
+  while it waited. It ran: forward 1.666 s, back 1.228 s, sensor bit back
+  after 1.111 s (limit 1.25 s), state as after any load.
+- `load.py`, `start.py` and the shared sequence code were not changed that
+  day, and the load of 18:50 had run with a byte waiting beforehand too. So
+  "the byte waited before `load` started" is the one difference seen between
+  the two that failed and the one that ran, and it does not explain them.
+  Whether the holder was put in the same way round each time was asked and
+  not answered. The vendor application was not tried on that holder.
+- The motor stop of `load.py` has now been sent twice after a forward move
+  that had already ended; the registers afterwards read idle. What it does to
+  a motor still running is still not verified.
 
 The GPIO read (0x8a, index 0x26fe) is 01 while a byte waits unread on the
 interrupt endpoint and 00 otherwise: 01 after a start with a holder before the

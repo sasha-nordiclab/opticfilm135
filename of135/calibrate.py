@@ -42,8 +42,18 @@ LINEGAIN = (0x14000, 0x14000, 0x14000)  # config, Positive and Negative alike
 # EXPG, EXPB are three bytes each from 0x8a: a colour is exposed for the line
 # period less its register, and no register is below MIN_TG
 # (CAsic::MinTG: (0x1580 << DPIHW) / sensor speed, DPIHW 1, speed 2).
+#
+# From the trial on the scanner (2026-12-07, one line): the sensor has the
+# shutter. The first register, at 0x8a, is the one of the channel our data has
+# as blue, the last, at 0x90, of red. The pixels of a line are read from about
+# count 8480 of the period to 13740; a register inside that puts its pulse in
+# the readout: the channel steps to another level in the middle of the line
+# and the covered pixels read thousands.
 LINE_PERIOD = 14000
 MIN_TG = 5504
+READOUT_COUNTS = (8480, 13740)  # estimated from the two steps of that line
+OPEN_PIXELS = 40                # the first pixels are covered
+SECTIONS = 8
 REG17, REG17_TGMODE1 = 0x0C, 0x4C
 
 
@@ -56,9 +66,29 @@ def exposure_registers(percent, period: int = LINE_PERIOD) -> tuple[int, int, in
 
 
 def exposure_lines(registers) -> tuple[str, str]:
-    """Register lines that set EXPR, EXPG, EXPB and then TGMODE 1."""
-    data = b"".join(r.to_bytes(3, "big") for r in registers)
+    """Register lines that set the exposure registers and then TGMODE 1.
+    `registers` are for red, green, blue; on the chip they go blue first."""
+    data = b"".join(r.to_bytes(3, "big") for r in reversed(registers))
     return " ".join("%03x=%02x" % (0x8A + i, b) for i, b in enumerate(data)), "017=%02x" % REG17_TGMODE1
+
+
+def in_readout(register: int) -> bool:
+    """Whether the pulse of this register falls where the line is read."""
+    return READOUT_COUNTS[0] <= register <= READOUT_COUNTS[1]
+
+
+def section_ratios(line, reference, sections: int = SECTIONS) -> list[tuple[float, float, float]]:
+    """Level of `line` against `reference` per channel, in equal sections of
+    the open pixels: a pulse inside the readout shows as sections that differ."""
+    n = (len(line) - OPEN_PIXELS) // sections
+    out = []
+    for s in range(sections):
+        a = OPEN_PIXELS + s * n
+        out.append(tuple(
+            round(sum(p[c] for p in line[a:a + n]) / max(1, sum(p[c] for p in reference[a:a + n])), 4)
+            for c in range(3)
+        ))
+    return out
 
 
 EXPOSURE_OFF = ("017=%02x" % REG17, " ".join("%03x=00" % r for r in range(0x8A, 0x93)))
@@ -123,10 +153,12 @@ class FrontEnd(Sequence):
         per cent of exposure for red, green, blue. One more white line is
         read right after the vendor's, with TGMODE 1 and EXPR, EXPG, EXPB set
         (exposure_registers), the line period as it is; then both are put
-        back and the calibration goes on as always. If the sensor has a
-        shutter per colour, the line comes out at 0.607 x per cent / 100 of
-        the vendor's white line in each colour (the result's
-        "exposure_ratio"); if it has none, at 1.
+        back and the calibration goes on as always. Run once (2026-12-07,
+        with the registers in the wrong order of colours): the sensor has a
+        shutter per colour. A channel comes out near 0.607 x per cent / 100
+        of the vendor's white line. The result's "exposure_sections" has the
+        level against that line in SECTIONS parts of the line,
+        "exposure_ratio" the last of them.
         `sensor_speed`: 2 is the vendor's. 1 is a trial, never sent by the
         vendor and not run: the config's register set for sensor speed 1
         (session.SPEED1) in place of the one for speed 2, and the white line
@@ -294,7 +326,8 @@ class FrontEnd(Sequence):
         self.text(*session.CLOCK_BLOCK, *line)
         self.codes(2, (0, 0, 0))
         self.text("00d=07", "00d=07")
-        white = afe.white_level(self.scan_line("white line", length))
+        white_line = self.scan_line("white line", length)
+        white = afe.white_level(white_line)
         if min(white) < 0x1000:
             raise Aborted(f"white line: level {white}, too dark for an open lamp")
         trial = {}
@@ -303,12 +336,13 @@ class FrontEnd(Sequence):
             self.text(*exposure_lines(self.channel_exposure))
             try:
                 self.text("00d=07", "00d=07")
-                shut = afe.white_level(self.scan_line("white line, exposure per colour", length))
+                shut_line = self.scan_line("white line, exposure per colour", length)
             finally:
                 self.text(*EXPOSURE_OFF)
             trial = {
-                "exposure_registers": self.channel_exposure, "white_exposure": shut,
-                "exposure_ratio": tuple(round(a / b, 4) for a, b in zip(shut, white)),
+                "exposure_registers": self.channel_exposure, "white_exposure": afe.white_level(shut_line),
+                "exposure_sections": (parts := section_ratios(shut_line, white_line)),
+                "exposure_ratio": parts[-1],
             }
             self.where = "front end"
         gains = afe.gain_codes(white, self.line_gain) if self.fixed_gains is None else list(self.fixed_gains)

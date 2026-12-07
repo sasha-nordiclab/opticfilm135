@@ -116,7 +116,9 @@ class ExposurePerColour(unittest.TestCase):
         self.assertEqual(calibrate.exposure_registers((100, 100, 100)), (5504, 5504, 5504))
         self.assertEqual(calibrate.exposure_registers((100, 50, 25)), (5504, 9752, 11876))
         self.assertEqual(calibrate.exposure_lines((5504, 9752, 11876)),
-                         ("08a=00 08b=15 08c=80 08d=00 08e=26 08f=18 090=00 091=2e 092=64", "017=4c"))
+                         ("08a=00 08b=2e 08c=64 08d=00 08e=26 08f=18 090=00 091=15 092=80", "017=4c"))  # blue first
+        self.assertFalse(calibrate.in_readout(5504))
+        self.assertTrue(calibrate.in_readout(9752))
         self.assertEqual(calibrate.EXPOSURE_OFF[0], "017=0c")
         self.assertIn("017=0c", " ".join(session.SCAN_MODE_TABLE))
         self.assertIn("07d=00 07e=36 07f=b0", " ".join(session.SCAN_MODE_TABLE))  # 14000
@@ -127,15 +129,18 @@ class ExposurePerColour(unittest.TestCase):
         import test_calibrate as t
         name = "2026-12-07 full strip"
         _, plain, sent = t.run(name)
-        io, trial, more = t.run(name, channel_exposure=(100, 50, 100))
+        io, trial, more = t.run(name, channel_exposure=(100, 50, 25))
         self.assertEqual(more, sent)  # around the trial, the vendor's transfers and nothing else
         self.assertEqual((trial["gains"], trial["offsets"]), (plain["gains"], plain["offsets"]))
-        self.assertEqual(trial["exposure_registers"], (5504, 9752, 5504))
-        for ratio in trial["exposure_ratio"]:
-            self.assertAlmostEqual(ratio, 0.6, places=3)
+        self.assertEqual(trial["exposure_registers"], (5504, 9752, 11876))
+        self.assertEqual(len(trial["exposure_sections"]), calibrate.SECTIONS)
+        for part in trial["exposure_sections"]:
+            for ratio in part:
+                self.assertAlmostEqual(ratio, 0.6, places=3)
+        self.assertEqual(trial["exposure_ratio"], trial["exposure_sections"][-1])
         self.assertEqual(len(trial["lines"]), len(plain["lines"]) + 1)
         added = [op[3] for op in io.extra if op[1] == 0x83]
-        self.assertEqual(added[0], bytes.fromhex("8a008b158c808d008e268f18900091159280"))
+        self.assertEqual(added[0], bytes.fromhex("8a008b2e8c648d008e268f18900091159280"))  # blue's register first
         self.assertEqual(added[1], bytes.fromhex("174c"))
         self.assertEqual(added[-2], bytes.fromhex("170c"))
         self.assertEqual(added[-1], bytes(b for r in range(0x8A, 0x93) for b in (r, 0)))

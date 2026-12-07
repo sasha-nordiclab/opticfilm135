@@ -97,7 +97,8 @@ class Model:
     """A scanner with a holder in, answering as in the recordings, whose status
     register can be made to misbehave."""
 
-    def __init__(self, status_after_init=0xD8, after_start=(0xD9, 0xD9, 0xF9, 0xF8)):
+    def __init__(self, status_after_init=0xD8, after_start=(0xD9, 0xD9, 0xF9, 0xF8), beyond_home=False):
+        self.beyond_home = beyond_home  # the holder is deeper in than the home sensor
         self.regs = {0x03: 0x8F, 0x31: 0x80, 0x32: 0x1F}
         self.status_after_init, self.after_start = status_after_init, list(after_start)
         self.started = False
@@ -130,12 +131,15 @@ class Model:
         reg = (value & 0x100) | (index >> 8)
         if reg == 0x101:
             if not self.started:
+                if self.beyond_home and not self.regs[0x32] & 0x02:  # home sensor selected
+                    return bytes([self.status_after_init & ~0x08, 0x55])
                 return bytes([self.status_after_init, 0x55])
             return bytes([self.after_start.pop(0) if len(self.after_start) > 1 else self.after_start[0], 0x55])
         if reg == 0x31:
             return bytes([self.regs[0x31] & 0x80 | 0x77, 0x55])
         if reg == 0x32:
-            return bytes([self.regs[0x32] & 0x03 | 0x9C, 0x55])
+            sensor = 0x00 if self.beyond_home and not self.started and not self.regs[0x32] & 0x02 else 0x04
+            return bytes([self.regs[0x32] & 0x03 | 0x98 | sensor, 0x55])
         return bytes([self.regs[reg], 0x55])
 
 
@@ -178,6 +182,34 @@ class Aborts(unittest.TestCase):
         model, why = self.run_model(after_start=(0xD9, 0xD8))
         self.assertIn("before the feed was finished", why)
         self.assertEqual(model.sent[-3:], [start.START, *self.STOP])
+
+
+class HolderBeyondTheHomeSensor(unittest.TestCase):
+    """2026-12-07: a pass was cut short with the power button and the holder
+    stayed deeper in than the load leaves it. The home sensor then reads clear
+    (reg 0x101 = d0, reg 0x32 = 99). The vendor does not look at that read."""
+
+    def test_start_goes_on_and_makes_the_same_move(self):
+        usual = Model(after_start=(0xD9, 0xD9, 0xF9, 0xF8, 0xD8))
+        start.cold_start(usual, sleep=usual.sleep, clock=usual.clock)
+        deep = Model(after_start=(0xD9, 0xD9, 0xF9, 0xF8, 0xD8), beyond_home=True)
+        result = start.cold_start(deep, sleep=deep.sleep, clock=deep.clock)
+        self.assertIs(result["beyond_home"], True)
+        self.assertIs(result["holder"], True)
+        self.assertEqual(deep.sent.count(start.START), 1)
+        # the same transfers but the one that selects the loader sensor again:
+        # reg 0x32 read 99 instead of 9d, and is written back with bit 1 set
+        differ = [(a, b) for a, b in zip(usual.sent, deep.sent) if a != b]
+        self.assertEqual(differ, [(start.Write(0x83, 0, bytes([0x32, 0x9F])), start.Write(0x83, 0, bytes([0x32, 0x9B])))])
+        self.assertEqual(len(usual.sent), len(deep.sent))
+
+    def test_usual_start_says_so(self):
+        model = Model(after_start=(0xD9, 0xD9, 0xF9, 0xF8, 0xD8))
+        self.assertIs(start.cold_start(model, sleep=model.sleep, clock=model.clock)["beyond_home"], False)
+
+    def test_without_a_holder_the_read_must_be_set(self):
+        io, result = run(NO_HOLDER)
+        self.assertIs(result["beyond_home"], False)
 
 
 class ColdState(unittest.TestCase):

@@ -145,6 +145,8 @@ def run_start(io: UsbIo) -> int:
         print("switch the scanner off and on before the next try", file=sys.stderr)
         return 5
     if r["holder"]:
+        if r["beyond_home"]:
+            print("the holder was deeper in than the home sensor (reg 0x101 read d0 there)")
         print(
             f"holder at the slot: start-up move took {r['move_seconds']:.3f} s "
             f"(vendor traces: {start.VENDOR_MOVE_SECONDS} s)"
@@ -240,6 +242,10 @@ def run_calibrate(io: UsbIo, out: Path, sensor_speed: int = 2, channel_exposure=
         return 7
     io.join()
     run = calibrate.FrontEnd(io, lamp_on=reg03 == 0x30, sensor_speed=sensor_speed, channel_exposure=channel_exposure)
+    for name, register in zip(("red", "green", "blue"), run.channel_exposure or ()):
+        if calibrate.in_readout(register):
+            print(f"{name}: register {register} is inside the readout of the line "
+                  f"({calibrate.READOUT_COUNTS[0]} to {calibrate.READOUT_COUNTS[1]}), expect a step in the line")
     try:
         r = run.run()
     except Aborted as e:
@@ -260,9 +266,18 @@ def run_calibrate(io: UsbIo, out: Path, sensor_speed: int = 2, channel_exposure=
     print("black at that gain:  %s at offset 0x80, %s at 0xff -> offsets %s" % (*r["black_gain"], r["offsets"]))
     if "exposure_ratio" in r:
         want = tuple(round((1 - calibrate.MIN_TG / calibrate.LINE_PERIOD) * p / 100, 3) for p in channel_exposure)
-        print("exposure per colour: EXPR, EXPG, EXPB = %s -> white %s, %s of the vendor's line" % (
-            r["exposure_registers"], r["white_exposure"], r["exposure_ratio"]))
-        print("                     a shutter per colour would give %s, none gives 1" % (want,))
+        print("exposure per colour: registers for red, green, blue = %s, expected %s of the vendor's line" % (
+            r["exposure_registers"], want))
+        print("                     level against the vendor's line along the line, red green blue:")
+        parts = r["exposure_sections"]
+        for i, part in enumerate(parts):
+            print("                     section %d of %d: %.3f %.3f %.3f" % (i + 1, len(parts), *part))
+        for c, name in enumerate(("red", "green", "blue")):
+            levels = [part[c] for part in parts]
+            if max(levels) - min(levels) > 0.03 * max(levels):
+                print("                     %s is not even along the line: its pulse is inside the readout" % name)
+            elif calibrate.in_readout(r["exposure_registers"][c]):
+                print("                     %s is even though its register was expected inside the readout" % name)
     print(_status_trail(r["status"]))
     return 0
 
@@ -630,6 +645,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub.add_parser("init", help="write the start-up registers (no motion)")
     sub.add_parser("start", help="the vendor's cold start (moves the holder if one is in)")
+    sub.add_parser(
+        "eject",
+        help="bring a holder out: the cold start, whose move runs an inch outwards from any depth. "
+        "For a scanner just switched off and on; if the holder is still inside, off, on and once more",
+    )
     ld = sub.add_parser("load", help="the vendor's holder load, after start (two moves)")
     ld.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the holder")
     cal = sub.add_parser("calibrate", help="the vendor's front-end calibration, after load (no motion)")
@@ -707,7 +727,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd != "status" and not model.writable:
             print(models.NOT_WRITABLE % model.name, file=sys.stderr)
             return 5
-        if args.cmd == "start":
+        if args.cmd in ("start", "eject"):
             return run_start(io)
         if args.cmd == "load":
             return run_load(io, args.wait)
