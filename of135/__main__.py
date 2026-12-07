@@ -282,6 +282,9 @@ def run_calibrate(io: UsbIo, out: Path, sensor_speed: int = 2, channel_exposure=
     return 0
 
 
+MIRROR = False  # --mirror: the pictures of a film that lies the other side up, turned back
+
+
 def run_frames(raw: Path, out: Path, offset: int = 0, dpi: int | None = None) -> int:
     """Cut the windows of the holder out of a stored pass. Without `dpi` the
     resolution along the holder is told from the number of lines."""
@@ -296,7 +299,7 @@ def run_frames(raw: Path, out: Path, offset: int = 0, dpi: int | None = None) ->
         try:
             dpi = dpi or frames.dpi_of(samples)
             print(f"{raw}: {frames.line_count(samples)} lines of {session.pass_lines(dpi)}, {dpi} dpi")
-            saved = frames.save(samples, out, dpi=dpi)
+            saved = frames.save(samples, out, dpi=dpi, mirror=MIRROR)
         finally:
             samples.release()
             view.release()
@@ -533,8 +536,8 @@ def frame_tiff(raw: Path, path: Path, p: dict) -> None:
         try:
             width = frames.line_count(samples) - frames.SHIFT[0]
             y0, y1 = p["pixels"]
-            tiff.write(path, width, y1 - y0, frames.rows(samples, 0, width, y0, y1), frames.DPI)
-            print(f"{path}: {width} x {y1 - y0}, lines from {p['first_line']} of a whole pass")
+            tiff.write(path, width, y1 - y0, frames.rows(samples, 0, width, y0, y1, mirror=MIRROR), frames.DPI)
+            print(f"{path}: {width} x {y1 - y0}, lines from {p['first_line']} of a whole pass" + (", mirrored" if MIRROR else ""))
         finally:
             samples.release()
             view.release()
@@ -727,6 +730,7 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
     sc.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="lines per inch along the holder (default 3600). Below it the holder moves faster, in half steps: 300 dpi is a pass of 17 s at exposure 1. 7200: twice the lines, twice the time, the pictures average two lines. Not a setting seen in a recording of the vendor's program")
     sc.add_argument("--open-light", action="store_true", help="for a pass over an empty holder: open light brought to 3/4 of full scale instead of above it (not a vendor setting)")
+    sc.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lies in the holder the other side up (the .raw files stay as scanned)")
     sc.add_argument("--after-pass", action="store_true", help="start from the state a pass leaves with the holder inside (after prescan or scan --keep) instead of after load. Not seen in a recording and not yet run on the scanner")
     sc.add_argument("--plan", type=Path, help="scan frame by frame, each frame with the exposure a prescan gave it: prescan.json or its directory (of135/framescan.py; not the vendor's sequence, not yet run on the scanner)")
     sc.add_argument("--exposures", help="with --plan: the exposure of each frame instead of the plan's, as 3,3,6,3,3,8")
@@ -747,6 +751,7 @@ def main(argv: list[str] | None = None) -> int:
     se.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: quarter steps, a quieter motor)")
     se.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them")
     se.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
+    se.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lies in the holder the other side up (the .raw files stay as scanned)")
     se.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="resolution of the pictures (default 3600); below it the holder moves faster, in half steps")
     sub.add_parser("quit", help="the vendor's quit after a scan (one holder move, standby)")
     stp = sub.add_parser("steptest", help="trial, not a vendor move: 6 mm at the speed of the pass and back, after load")
@@ -775,6 +780,7 @@ def main(argv: list[str] | None = None) -> int:
     fr = sub.add_parser("frames", help="cut the pictures out of a stored pass (no scanner needed)")
     fr.add_argument("raw", type=Path, help="pass.raw of a scan")
     fr.add_argument("--out", type=Path, help="directory for the pictures (default: next to the pass)")
+    fr.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lies in the holder the other side up (the .raw files stay as scanned)")
     fr.add_argument("--offset", type=int, default=0, help="where the pass begins in the file, in bytes")
     fr.add_argument("--dpi", type=int, choices=session.PASS_DPIS, help="resolution of the pass along the holder (default: told from the number of lines)")
     args = parser.parse_args(argv)
@@ -813,6 +819,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.dpi > 3600 and args.half_steps:
             parser.error("--dpi 7200 is made in quarter steps")
 
+    global MIRROR
+    MIRROR = getattr(args, "mirror", False)
     if args.cmd == "frames":
         return run_frames(args.raw, args.out or args.raw.parent, args.offset, args.dpi)
     if args.cmd == "meter":

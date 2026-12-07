@@ -2110,6 +2110,80 @@ What follows:
   moved in the holder during the load was not checked; the true figures may
   be somewhat better.
 
+### The film the other side up (2026-12-07 23:18)
+
+The author turned the strip over in the holder: emulsion up as one looks at
+the holder, which he takes to be the opposite of what the scanner expects
+(where the lamp and the sensor are was not looked up). Two scans of it, each
+against a scan of the same strip from before, with the same settings:
+
+- `local/scans/20261207-231837` (`session`, exposure 2, whole pass) against
+  `local/scans/20261207-182902`;
+- `local/scans/20261207-flip-e3` (`prescan`, then `scan --after-pass --plan`,
+  exposure 3 on all six frames, 93 s a frame) against
+  `local/scans/20261207-202453`.
+
+Both scans after the turn are of one loading of the holder. Done with a
+script that is not in the repository.
+
+How: the new frame 1 lies on the old one mirrored across the film (alike
+0.95 and 0.98 at 1/16 of the size). 300 flat tiles of 256 x 256 pixels at
+the same places of both (the means of the 32 x 32 blocks of a tile within
+5 %), each channel divided by its mean, a Hann window, the power spectrum
+summed over the tiles. A band is the frequencies along one axis with the
+other below 0.06 periods a pixel. The table has the power of the scan after
+the turn over that of the scan before; the scanner's noise is the same in
+both (same exposure), so a ratio above 1 is the film's grain coming through
+more strongly.
+
+| periods a pixel, from | 0.05 | 0.10 | 0.15 | 0.20 | 0.25 | 0.30 | 0.35 | 0.40 | 0.45 |
+|---|---|---|---|---|---|---|---|---|---|
+| exposure 2, red, across | 2.9 | 12.0 | 24.7 | 21.2 | 19.9 | 15.1 | 11.1 | 7.8 | 6.0 |
+| exposure 2, green, across | 1.6 | 2.8 | 5.5 | 6.1 | 6.1 | 4.6 | 3.5 | 2.8 | 2.5 |
+| exposure 2, blue, across | 2.2 | 5.5 | 11.4 | 10.5 | 9.4 | 6.4 | 4.8 | 3.6 | 3.5 |
+| exposure 2, red, along | 2.5 | 7.6 | 20.4 | 22.5 | 16.5 | 9.4 | 5.2 | 2.6 | 1.6 |
+| exposure 2, green, along | 1.6 | 2.7 | 4.5 | 6.0 | 5.7 | 4.1 | 2.7 | 1.8 | 1.4 |
+| exposure 2, blue, along | 2.0 | 4.5 | 8.5 | 9.0 | 6.6 | 4.3 | 2.7 | 1.9 | 1.5 |
+| exposure 3, red, across | 1.8 | 3.8 | 9.4 | 13.8 | 16.3 | 14.0 | 10.9 | 8.1 | 6.2 |
+| exposure 3, green, across | 1.2 | 1.4 | 2.0 | 2.3 | 2.9 | 2.6 | 2.5 | 2.2 | 2.2 |
+| exposure 3, blue, across | 1.5 | 2.4 | 4.5 | 5.5 | 7.5 | 5.8 | 5.2 | 4.3 | 4.3 |
+| exposure 3, red, along | 1.9 | 3.2 | 5.8 | 8.6 | 9.8 | 7.8 | 5.0 | 2.9 | 1.7 |
+| exposure 3, green, along | 1.4 | 1.6 | 2.1 | 2.5 | 2.8 | 2.7 | 2.3 | 1.8 | 1.5 |
+| exposure 3, blue, along | 1.6 | 2.4 | 3.7 | 4.9 | 5.5 | 4.7 | 3.4 | 2.4 | 1.9 |
+
+What it says:
+
+- The film is much sharper the other side up: the power of the grain at 0.15
+  to 0.35 periods a pixel is about 2 to 6 times higher in green, 3 to 11 in blue,
+  5 to 25 in red (the contrast is the square root of that). Crops of the
+  same places, `local/scans/20261207-231837/flip-crops.png`, show it without
+  numbers: small print can be read that could not be before.
+- The channels were out of focus by different amounts: green the least, red
+  the most.
+- Along the holder the gain falls to 1.4 to 1.9 at the highest frequencies,
+  across it stays at 2.2 to 6: the scanner is softer along the holder, as
+  the blade said.
+- Thin streaks along the holder show in the light places of the positive of
+  the new scan; not looked into.
+- Everything this document says about the grain was measured on the film as
+  it lay before, out of focus: the share of the scanner's noise against the
+  grain, where the grain is lost in the noise, that 7200 lines per inch add
+  no detail along the holder, the comparison with the vendor's pass. None of
+  it was measured again. The blade is not touched by this: it measured the
+  scanner at the blade's own plane.
+
+Not known: why. The lens has no focusing; the turn moves the emulsion by the
+thickness of the base (about 0.13 mm), and the film bows the other way, and
+either may be the cause. Whether another loading the same side up comes out
+as sharp was not tried, and the two scans before the turn were not compared
+with each other (the script did not bring them onto each other).
+
+The pictures of a film that lies this way come out mirrored across the film.
+`scan --mirror`, `session --mirror` and `frames <pass.raw> --mirror` write
+the frames turned back (the rows of the picture in the opposite order,
+`frames.rows`); the `.raw` files stay as scanned. Written 2026-12-07, not yet
+used on the scanner; the preview of `prescan` is not mirrored.
+
 ### Dust without infrared (written 2026-12-07)
 
 Measured on the pass of 2026-12-07 13:25 (colour negative, twice the

@@ -34,6 +34,13 @@ class Rows(unittest.TestCase):
         # pixel 7, lines 2..5: red from 24 lines on, green from 12, blue from the line itself
         self.assertEqual(got[1], (2600, 1401, 202, 2700, 1501, 302, 2800, 1601, 402, 2900, 1701, 502))
 
+    def test_mirrored_picture_has_the_rows_in_the_opposite_order(self):
+        s = made_up(30)
+        plain = list(frames.rows(s, 2, 6, 6, 9))
+        self.assertEqual(list(frames.rows(s, 2, 6, 6, 9, mirror=True)), plain[::-1])
+        low = list(frames.rows(s, 2, 4, 12, 36, 300))
+        self.assertEqual(list(frames.rows(s, 2, 4, 12, 36, 300, mirror=True)), low[::-1])
+
 
 class LowerResolution(unittest.TestCase):
     def test_resolution_is_told_from_the_line_count(self):

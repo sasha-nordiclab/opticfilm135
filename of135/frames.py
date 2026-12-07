@@ -112,16 +112,19 @@ def find_windows(samples, dpi: int = DPI) -> list[tuple[int, int, int, int]]:
     return found
 
 
-def rows(samples, x0: int, x1: int, y0: int, y1: int, dpi: int = DPI):
+def rows(samples, x0: int, x1: int, y0: int, y1: int, dpi: int = DPI, mirror: bool = False):
     """The picture of lines x0..x1 and pixels y0..y1, row by row, the three
     colours brought to the same line. Below 3600 dpi a row is the average of
-    3600 / dpi pixels; above it a pixel is the average of dpi / 3600 lines."""
+    3600 / dpi pixels; above it a pixel is the average of dpi / 3600 lines.
+    With `mirror` the rows come in the opposite order: the picture of a film
+    that lies in the holder the other side up, turned back."""
     step = WIDTH * 3
     across, along = max(1, DPI // dpi), max(1, dpi // DPI)
     n = (x1 - x0) // along * along
     lag = shift(dpi)
     row = array("H", bytes(n // along * 6))
-    for p in range(y0, y1 - across + 1, across):
+    places = range(y0, y1 - across + 1, across)
+    for p in reversed(places) if mirror else places:
         for c in range(3):
             first = ((x0 + lag[c]) * WIDTH + p) * 3 + c
             if across == 1 and along == 1:
@@ -135,13 +138,14 @@ def rows(samples, x0: int, x1: int, y0: int, y1: int, dpi: int = DPI):
         yield row.tobytes()
 
 
-def save(samples, directory, report=print, dpi: int = DPI) -> list:
-    """Write frame-1.tif ... into `directory`; returns the paths."""
+def save(samples, directory, report=print, dpi: int = DPI, mirror: bool = False) -> list:
+    """Write frame-1.tif ... into `directory`; returns the paths. `mirror`
+    as in `rows`."""
     paths = []
     for number, (x0, x1, y0, y1) in enumerate(find_windows(samples, dpi), 1):
         path = directory / f"frame-{number}.tif"
         width, height = (x1 - x0) // max(1, dpi // DPI), (y1 - y0) // max(1, DPI // dpi)
-        tiff.write(path, width, height, rows(samples, x0, x1, y0, y1, dpi), min(dpi, DPI))
-        report(f"{path}: {width} x {height}, lines {x0}-{x1}, pixels {y0}-{y1}")
+        tiff.write(path, width, height, rows(samples, x0, x1, y0, y1, dpi, mirror), min(dpi, DPI))
+        report(f"{path}: {width} x {height}, lines {x0}-{x1}, pixels {y0}-{y1}" + (", mirrored" if mirror else ""))
         paths.append(path)
     return paths
