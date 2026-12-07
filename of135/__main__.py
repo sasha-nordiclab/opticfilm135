@@ -1,4 +1,4 @@
-"""Command line: python -m of135 status | init | start | load | calibrate | scan | quit | session | frames
+"""Command line: python -m of135 status | init | start | load | calibrate | prescan | scan | quit | session | frames | meter
 
 `status` only reads. `init` writes the vendor's start-up register block and the
 idle values of reg 0x02/0x03; it starts neither the motor nor a scan. `start` is
@@ -19,7 +19,12 @@ steps, which the vendor does not do (quieter motor, same frames; of135/scan.py);
 `scan` goes on with `quit` (of135/quit.py): one move of about 0.9 s brings the
 holder out and the scanner goes to standby; `scan --keep` leaves that out.
 `session` is `start`, `load`, `scan` and `quit` in one go. `frames` cuts a
-stored pass again and does not touch the scanner.
+stored pass again and does not touch the scanner. `prescan` is a scan at 300
+dpi and the vendor's exposure that leaves the holder inside and then says the
+longest exposure the film can take (of135/meter.py); `meter` does that for a
+stored pass. `scan --after-pass` and `prescan --after-pass` start from the
+state a pass leaves instead of the one the load leaves: not seen in a
+recording and not yet run on the scanner.
 
 `init` and `start` write nothing unless the scanner was just powered on; `init`
 also needs a holder at the slot. `load` writes nothing unless the scanner is as
@@ -42,7 +47,7 @@ import usb.core
 from . import init as init_seq
 from pathlib import Path
 
-from . import calibrate, frames, load, quit, scan, session, start, steptest
+from . import calibrate, frames, framescan, load, meter, preview, quit, scan, session, start, steptest, tiff
 from .sequence import Aborted
 from .tables import BASE_REGS, EXT_REGS
 from .usbio import ProtocolError, ScannerNotFound, UsbIo, why_not_writable
@@ -199,7 +204,18 @@ def run_load(io: UsbIo, wait_seconds: float) -> int:
     return 0
 
 
-def run_calibrate(io: UsbIo, out: Path) -> int:
+def _percents(text: str) -> tuple:
+    try:
+        values = tuple(int(v) for v in text.split(","))
+        calibrate.exposure_registers(values)
+        if len(values) != 3:
+            raise ValueError
+    except ValueError:
+        raise argparse.ArgumentTypeError("three numbers from 1 to 100, e.g. 100,50,100")
+    return values
+
+
+def run_calibrate(io: UsbIo, out: Path, sensor_speed: int = 2, channel_exposure=None) -> int:
     rq = start.BREQUEST
     state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
     reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
@@ -208,7 +224,7 @@ def run_calibrate(io: UsbIo, out: Path) -> int:
         print(f"nothing sent: {reason}", file=sys.stderr)
         return 7
     io.join()
-    run = calibrate.FrontEnd(io, lamp_on=reg03 == 0x30)
+    run = calibrate.FrontEnd(io, lamp_on=reg03 == 0x30, sensor_speed=sensor_speed, channel_exposure=channel_exposure)
     try:
         r = run.run()
     except Aborted as e:
@@ -227,6 +243,11 @@ def run_calibrate(io: UsbIo, out: Path) -> int:
     print("black at unit gain:  %s at offset 0x80, %s at 0xff -> offsets %s" % (*r["black_unit"], r["pre_offsets"]))
     print("white line:          %s -> gain codes %s" % (r["white"], r["gains"]))
     print("black at that gain:  %s at offset 0x80, %s at 0xff -> offsets %s" % (*r["black_gain"], r["offsets"]))
+    if "exposure_ratio" in r:
+        want = tuple(round((1 - calibrate.MIN_TG / calibrate.LINE_PERIOD) * p / 100, 3) for p in channel_exposure)
+        print("exposure per colour: EXPR, EXPG, EXPB = %s -> white %s, %s of the vendor's line" % (
+            r["exposure_registers"], r["white_exposure"], r["exposure_ratio"]))
+        print("                     a shutter per colour would give %s, none gives 1" % (want,))
     print(_status_trail(r["status"]))
     return 0
 
@@ -241,7 +262,7 @@ def run_frames(raw: Path, out: Path, offset: int = 0, dpi: int | None = None) ->
     out.mkdir(parents=True, exist_ok=True)
     with open(raw, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
         view = memoryview(m)
-        samples = frames.words(view[offset : offset + session.SCAN_LINES * session.LINE_BYTES])
+        samples = frames.words(view[offset : offset + session.MOST_LINES * session.LINE_BYTES])
         try:
             dpi = dpi or frames.dpi_of(samples)
             print(f"{raw}: {frames.line_count(samples)} lines of {session.pass_lines(dpi)}, {dpi} dpi")
@@ -255,12 +276,140 @@ def run_frames(raw: Path, out: Path, offset: int = 0, dpi: int | None = None) ->
     return 0
 
 
-def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT, exposure: int = scan.EXPOSURE,
-             dpi: int = 3600) -> int:
+def run_meter(raw: Path, out: Path | None = None) -> int:
+    """Measure the frames of a stored pass (of135/meter.py); with `out` the
+    numbers also go to prescan.json there."""
+    if raw.stat().st_size < session.LINE_BYTES:
+        print(f"{raw}: no image data", file=sys.stderr)
+        return 6
+    with open(raw, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        view = memoryview(m)
+        samples = frames.words(view[: session.MOST_LINES * session.LINE_BYTES])
+        try:
+            code = _measured(samples, out)
+        finally:
+            samples.release()
+            view.release()
+    return code
+
+
+def _measured(samples, out: Path | None) -> int:
+    result = meter.measure(samples)
+    meter.report(result)
+    if not result["frames"]:
+        return 6
+    if out:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "prescan.json").write_text(json.dumps(result, indent=1) + "\n")
+        if result["dpi"] <= preview.MOST_DPI:
+            preview.write(out / "preview.png", samples, result)
+            print(f"{out / 'preview.png'}: the frames as they lie in the holder")
+        print(f"{out / 'prescan.json'}: the plan for scan --plan (the exposures in it may be changed by hand)")
+    return 0
+
+
+def plan_passes(path: Path, exposures=None) -> list:
+    """The passes of a prescan's plan (prescan.json, or its directory), one
+    per frame; `exposures` replaces those of the plan."""
+    if path.is_dir():
+        path = path / "prescan.json"
+    passes = [dict(f["pass"]) for f in json.loads(path.read_text())["frames"]]
+    if exposures:
+        if len(exposures) != len(passes):
+            raise ValueError(f"{len(exposures)} exposures for {len(passes)} frames")
+        for p, e in zip(passes, exposures):
+            p["exposure"] = e
+    return passes
+
+
+def run_scan_frames(io: UsbIo, out: Path, passes: list, after_pass: bool = False) -> int:
+    """The scan frame by frame (of135/framescan.py): frame-N.raw and
+    frame-N.tif for every pass of the plan."""
     rq = start.BREQUEST
     state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
     reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
-    reason = calibrate.after_load_problem(state, reg03, status)
+    problem = calibrate.after_pass_problem if after_pass else calibrate.after_load_problem
+    reason = problem(state, reg03, status)
+    if reason:
+        print(f"nothing sent: {reason}", file=sys.stderr)
+        return 7
+    io.join()
+    out.mkdir(parents=True, exist_ok=True)
+    files = [open(out / f"frame-{n}.raw", "wb") for n in range(1, len(passes) + 1)]
+    got = [0] * len(passes)
+    r = None
+
+    def sink(number: int, data: bytes) -> None:
+        files[number].write(data)
+        total = passes[number]["lines"] * session.LINE_BYTES
+        before, got[number] = got[number], got[number] + len(data)
+        if got[number] * 10 // total != before * 10 // total:
+            print(f"frame {number + 1}: {got[number] * 100 // total} %", flush=True)
+
+    run = framescan.FramePasses(io, sink, passes, lamp_on=reg03 == 0x30, after_pass=after_pass)
+    try:
+        r = run.run()
+    except Aborted as e:
+        print(f"stopped: {e}", file=sys.stderr)
+        print(_status_trail(run.status), file=sys.stderr)
+    finally:
+        for f in files:
+            f.close()
+    for name, data in {**run.lines, **run.blocks}.items():
+        (out / (name.replace(",", "").replace(" ", "-") + ".bin")).write_bytes(data)
+    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
+    print("after:  " + hx({reg: io.read_reg(reg, rq) for reg in (*calibrate.AFTER_LOAD_REGS, 0x03, 0x101)}))
+    if r is None:
+        print("switch the scanner off and on before the next try; if the holder is not at the slot afterwards, start brings it out", file=sys.stderr)
+        return 5
+    print("gain codes %s, offsets %s for the dark lines and %s for the passes" % (r["gains"], r["dark_offsets"], r["scan_offsets"]))
+    (out / "passes.json").write_text(json.dumps({"passes": passes, "done": r["passes"]}, indent=1) + "\n")
+    for number, (p, d) in enumerate(zip(passes, r["passes"]), 1):
+        print("frame %d: exposure %d, move %.1f s, pass %.1f s, holder back %.1f s after the last data"
+              % (number, p["exposure"], d["move_seconds"], d["pass_seconds"], d["return_seconds"]))
+        frame_tiff(out / f"frame-{number}.raw", out / f"frame-{number}.tif", p)
+    return 0
+
+
+def frame_tiff(raw: Path, path: Path, p: dict) -> None:
+    """The picture of one frame's pass: all its lines, the pixels of the
+    plan, the three colours brought to the same line."""
+    with open(raw, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        view = memoryview(m)
+        samples = frames.words(view)
+        try:
+            width = frames.line_count(samples) - frames.SHIFT[0]
+            y0, y1 = p["pixels"]
+            tiff.write(path, width, y1 - y0, frames.rows(samples, 0, width, y0, y1), frames.DPI)
+            print(f"{path}: {width} x {y1 - y0}, lines from {p['first_line']} of a whole pass")
+        finally:
+            samples.release()
+            view.release()
+
+
+def run_scan_frames_and_eject(io: UsbIo, out: Path, passes: list, after_pass: bool = False) -> int:
+    return run_scan_frames(io, out, passes, after_pass) or run_quit(io)
+
+
+def run_prescan(io: UsbIo, out: Path, after_pass: bool = False) -> int:
+    """A quick pass at 300 dpi and the vendor's exposure with the default
+    levels, the holder left inside, then the measure of its frames."""
+    code = run_scan(io, out, scan.HALF, scan.FLAT, 1, meter.PRESCAN_DPI, after_pass=after_pass)
+    if code:
+        return code
+    code = run_meter(out / "pass.raw", out)
+    if code == 0:
+        print("the holder is inside; next: scan --after-pass --plan %s (frame by frame) or scan --after-pass --exposure N (one pass); neither has been run on the scanner yet" % out)
+    return code
+
+
+def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT, exposure: int = scan.EXPOSURE,
+             dpi: int = 3600, after_pass: bool = False) -> int:
+    rq = start.BREQUEST
+    state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
+    reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
+    problem = calibrate.after_pass_problem if after_pass else calibrate.after_load_problem
+    reason = problem(state, reg03, status)
     if reason:
         print(f"nothing sent: {reason}", file=sys.stderr)
         return 7
@@ -279,7 +428,8 @@ def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.
             if got * 20 // total != before * 20 // total:
                 print(f"pass: {got * 100 // total} %", flush=True)
 
-        run = scan.Scan(io, sink, lamp_on=reg03 == 0x30, step_select=step_select, levels=levels, exposure=exposure, dpi=dpi)
+        run = scan.Scan(io, sink, lamp_on=reg03 == 0x30, step_select=step_select, levels=levels, exposure=exposure, dpi=dpi,
+                        after_pass=after_pass)
         try:
             r = run.run()
         except Aborted as e:
@@ -354,10 +504,11 @@ def run_steptest(io: UsbIo, step_select: int) -> int:
 
 
 def run_scan_and_eject(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT,
-                       exposure: int = scan.EXPOSURE, dpi: int = 3600) -> int:
+                       exposure: int = scan.EXPOSURE, dpi: int = 3600, after_pass: bool = False) -> int:
     """The scan, then the quit move that brings the holder out. After a scan
     that did not end well nothing more is sent."""
-    return run_scan(io, out, step_select, levels, exposure, dpi) or run_quit(io)
+    more = {"after_pass": True} if after_pass else {}
+    return run_scan(io, out, step_select, levels, exposure, dpi, **more) or run_quit(io)
 
 
 def run_session(io: UsbIo, out: Path, wait_seconds: float, steps=None, step_select: int = scan.QUARTER,
@@ -395,15 +546,26 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("start", help="the vendor's cold start (moves the holder if one is in)")
     ld = sub.add_parser("load", help="the vendor's holder load, after start (two moves)")
     ld.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the holder")
-    sub.add_parser("calibrate", help="the vendor's front-end calibration, after load (no motion)")
+    cal = sub.add_parser("calibrate", help="the vendor's front-end calibration, after load (no motion)")
+    cal.add_argument("--sensor-speed", type=int, choices=(1, 2), default=2, help="1: a trial with the config's register set for sensor speed 1 and a white line of twice the pixels, to see whether the sensor gives 7200 per inch across (never sent by the vendor, not yet run; 2 is the vendor's)")
+    cal.add_argument("--channel-exposure", type=_percents, metavar="R,G,B", help="a trial: one more white line with the chip's exposure per colour switched on (TGMODE 1, EXPR/EXPG/EXPB), per cent for red, green, blue, e.g. 100,50,100; tells whether the sensor has a shutter per colour (never sent by the vendor, not yet run)")
     sc = sub.add_parser("scan", help="the vendor's whole scan, after load (moves the holder through and back), then the holder comes out")
     sc.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
     sc.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: quarter steps, a quieter motor)")
     sc.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move after the scan")
     sc.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them (default: white lines kept below full scale, so that the scanner evens out the light across the film)")
     sc.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
-    sc.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="resolution of the pictures (default 3600). Below it the holder moves faster, in half steps: 300 dpi is a pass of 17 s at exposure 1. Not a setting seen in a recording of the vendor's program")
+    sc.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="lines per inch along the holder (default 3600). Below it the holder moves faster, in half steps: 300 dpi is a pass of 17 s at exposure 1. 7200: twice the lines, twice the time, the pictures average two lines. Not a setting seen in a recording of the vendor's program")
     sc.add_argument("--open-light", action="store_true", help="for a pass over an empty holder: open light brought to 3/4 of full scale instead of above it (not a vendor setting)")
+    sc.add_argument("--after-pass", action="store_true", help="start from the state a pass leaves with the holder inside (after prescan or scan --keep) instead of after load. Not seen in a recording and not yet run on the scanner")
+    sc.add_argument("--plan", type=Path, help="scan frame by frame, each frame with the exposure a prescan gave it: prescan.json or its directory (of135/framescan.py; not the vendor's sequence, not yet run on the scanner)")
+    sc.add_argument("--exposures", help="with --plan: the exposure of each frame instead of the plan's, as 3,3,6,3,3,8")
+    pre = sub.add_parser("prescan", help="a quick pass at 300 dpi (17 s and the way back), holder left inside, then the longest exposure the film can take")
+    pre.add_argument("--out", type=Path, help="directory for pass.raw, the pictures and prescan.json (default local/scans/<time>-prescan)")
+    pre.add_argument("--after-pass", action="store_true", help="start from the state a pass leaves instead of after load (not yet run on the scanner)")
+    mt = sub.add_parser("meter", help="measure the frames of a stored pass as prescan does (no scanner needed)")
+    mt.add_argument("raw", type=Path, help="pass.raw of a scan made with the default levels")
+    mt.add_argument("--out", type=Path, help="directory for prescan.json and, for a pass of 600 dpi or less, preview.png")
     se = sub.add_parser("session", help="start, load, scan and quit in one go (scanner just switched on)")
     se.add_argument("--wait", type=float, default=120.0, help="seconds to wait for the holder")
     se.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
@@ -426,9 +588,13 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--exposure above 1 goes with the default levels only")
         if args.exposure is None:
             args.exposure = 1 if other_levels else scan.EXPOSURE
+        if args.dpi > 3600 and args.half_steps:
+            parser.error("--dpi 7200 is made in quarter steps")
 
     if args.cmd == "frames":
         return run_frames(args.raw, args.out or args.raw.parent, args.offset, args.dpi)
+    if args.cmd == "meter":
+        return run_meter(args.raw, args.out)
 
     if _vendor_app_running():
         print("QuickScan Plus is running; quit it first.", file=sys.stderr)
@@ -445,16 +611,25 @@ def main(argv: list[str] | None = None) -> int:
             return run_load(io, args.wait)
         if args.cmd == "calibrate":
             stamp = time.strftime("%Y%m%d-%H%M%S")
-            return run_calibrate(io, Path("local/captures") / f"calibrate-{stamp}")
+            name = f"calibrate-{stamp}" + ("-speed1" if args.sensor_speed == 1 else "") + ("-tg" if args.channel_exposure else "")
+            return run_calibrate(io, Path("local/captures") / name, args.sensor_speed, args.channel_exposure)
         if args.cmd == "scan":
             out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
-            select = scan.HALF if args.half_steps or args.dpi != 3600 else scan.QUARTER
+            select = scan.HALF if args.half_steps or args.dpi < 3600 else scan.QUARTER
             levels = scan.OPEN_LIGHT if args.open_light else None if args.vendor_levels else scan.FLAT
-            return (run_scan if args.keep else run_scan_and_eject)(io, out, select, levels, args.exposure, args.dpi)
+            if args.plan:
+                wanted = [int(e) for e in args.exposures.split(",")] if args.exposures else None
+                passes = plan_passes(args.plan, wanted)
+                return (run_scan_frames if args.keep else run_scan_frames_and_eject)(io, out, passes, args.after_pass)
+            more = {"after_pass": True} if args.after_pass else {}
+            return (run_scan if args.keep else run_scan_and_eject)(io, out, select, levels, args.exposure, args.dpi, **more)
+        if args.cmd == "prescan":
+            out = args.out or Path("local/scans") / (time.strftime("%Y%m%d-%H%M%S") + "-prescan")
+            return run_prescan(io, out, args.after_pass)
         if args.cmd == "session":
             out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
             return run_session(io, out, args.wait,
-                               step_select=scan.HALF if args.half_steps or args.dpi != 3600 else scan.QUARTER,
+                               step_select=scan.HALF if args.half_steps or args.dpi < 3600 else scan.QUARTER,
                                levels=None if args.vendor_levels else scan.FLAT, exposure=args.exposure, dpi=args.dpi)
         if args.cmd == "quit":
             return run_quit(io)

@@ -116,5 +116,39 @@ class Flags(unittest.TestCase):
             self.asked("scan", "--vendor-levels", "--exposure", "2")
 
 
+class SecondScan(unittest.TestCase):
+    """A scan from the state a pass leaves is asked for by name only."""
+
+    def asked(self, *argv):
+        class Io:
+            open = classmethod(lambda cls: cls())
+            close = lambda self: None
+
+        calls = []
+        names = ("_vendor_app_running", "UsbIo", "run_scan", "run_quit", "run_meter")
+        saved = {name: getattr(cli, name) for name in names}
+        cli._vendor_app_running, cli.UsbIo = (lambda: False), Io
+        cli.run_scan = lambda io, out, *a, **k: calls.append(("scan", *a, k)) or 0
+        cli.run_quit = lambda io: calls.append(("quit",)) or 0
+        cli.run_meter = lambda raw, out=None: calls.append(("meter", raw.name, out is not None)) or 0
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                cli.main(list(argv))
+        finally:
+            for name, f in saved.items():
+                setattr(cli, name, f)
+        return calls
+
+    def test_scan_after_a_pass(self):
+        self.assertEqual(self.asked("scan", "--after-pass", "--exposure", "3"),
+                         [("scan", scan.QUARTER, scan.FLAT, 3, 3600, {"after_pass": True}), ("quit",)])
+        self.assertEqual(self.asked("scan", "--keep"), [("scan", scan.QUARTER, scan.FLAT, 2, 3600, {})])
+
+    def test_prescan_is_a_quick_pass_that_keeps_the_holder_and_measures(self):
+        quick = ("scan", scan.HALF, scan.FLAT, 1, 300)
+        self.assertEqual(self.asked("prescan"), [(*quick, {"after_pass": False}), ("meter", "pass.raw", True)])
+        self.assertEqual(self.asked("prescan", "--after-pass")[0], (*quick, {"after_pass": True}))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,6 +9,7 @@ from pathlib import Path
 from of135 import calibrate, load, sequence, session, start
 from test_afe import TRACES
 from test_session import flatten
+import trace_io
 from trace_io import TraceIo, interrupts
 
 CAPTURES = Path(__file__).parent.parent / "captures"
@@ -32,7 +33,49 @@ def image_data(t: dict) -> list[bytes]:
     ]
 
 
-def run(name: str):
+class WithTrial:
+    """The recording, but for the trial's own transfers: from the write of
+    EXPR to the write that clears it the answers are those of a scan of one
+    line (data waiting, the read acknowledged, the scan stopped, lamp on)."""
+
+    def __init__(self, io, data: bytes):
+        self.io, self.data, self.inside, self.extra = io, data, False, []
+        self.busy = True
+
+    def __getattr__(self, name):
+        return getattr(self.io, name)
+
+    def control_out(self, value, index, data, **allow):
+        data = bytes(data)
+        if value == 0x83 and data[:1] == b"\x8a" and any(data[1::2]):
+            self.inside = True
+        if not self.inside:
+            return self.io.control_out(value, index, data, **allow)
+        trace_io.check_no_motion(value, data, allow.get("allow_motor_start", False), allow.get("allow_scan_start", False))
+        self.extra.append(("OUT", value, index, data))
+        if value == 0x83 and data[:1] == b"\x8a":
+            self.inside = len(self.extra) == 1
+
+    def control_in(self, value, index, length, brequest=0xA0):
+        if not self.inside:
+            return self.io.control_in(value, index, length, brequest)
+        if (value, index) == (0x8E, 0x0018):
+            return b"\x02"
+        reg = (value & 0x100) | index >> 8
+        if reg == sequence.REG_STATUS:
+            self.busy = not self.busy
+            return bytes([0x9D if not self.busy and self.data else calibrate.STATUS_IDLE | sequence.LAMP, 0x55])
+        return bytes([{0x105: 3, 0x100: 0}.get(reg, 0), 0x55])
+
+    def bulk_in(self, length):
+        if not self.inside:
+            return self.io.bulk_in(length)
+        data, self.data = self.data, b""
+        assert len(data) == length
+        return data
+
+
+def run(name: str, channel_exposure=None):
     log, lamp_on = RECORDINGS[name]
     path = CAPTURES / log
     io = TraceIo(path)
@@ -45,6 +88,10 @@ def run(name: str):
     io.seek(io.items[request - 3][0])
     before = len(io.sent)
     io.image_data = image_data(TRACES[name])
+    if channel_exposure:  # one more white line, at 0.6 of the first
+        trial = WithTrial(io, line(5184, (0, 0, 0), tuple(v * 6 // 10 for v in TRACES[name]["white"])))
+        result = calibrate.front_end(trial, sleep=io.sleep, clock=io.clock, lamp_on=lamp_on, channel_exposure=channel_exposure)
+        return trial, result, io.sent[before:]
     result = calibrate.front_end(io, sleep=io.sleep, clock=io.clock, lamp_on=lamp_on)
     return io, result, io.sent[before:]
 

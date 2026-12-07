@@ -1,0 +1,193 @@
+"""The scan frame by frame against a model of the scanner. No recording has
+such a scan and none has been run: the model answers as the recordings and
+the runs on the scanner did for the parts they share (status bits around a
+scan with motor power off, a fast move, a pass, the return to the home
+sensor), so this shows that the sequence hangs together, not that the scanner
+agrees."""
+
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from of135 import __main__ as cli
+from of135 import framescan, scan, session, shading, tiff
+from of135.sequence import Aborted
+from test_afe import TRACES
+from test_calibrate import image_data
+from test_scan import DARK, WHITE, block
+
+PWR, EMPTY, FEED, SCANFSH, LOADER, LAMP, MOTOR = 0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x01
+
+
+class Model:
+    """Registers, the holder's place in half steps from the home sensor, and
+    what reg 0x101 shows."""
+
+    def __init__(self, comes_home: bool = True):
+        self.regs = {0x01: 0x22, 0x02: 0x1C, 0x03: 0x00, 0x31: 0xF7, 0x32: 0x9D, 0x100: 0xF0}
+        self.place = 0
+        self.feed_done = False
+        self.motor_reads = 0
+        self.data = 0          # bytes of a scan not yet read
+        self.returning = 0
+        self.comes_home = comes_home
+        self.image_data = image_data(next(iter(TRACES.values()))) + [block(DARK), block(WHITE)]
+        self.moves, self.passes, self.tables = [], [], 0
+        self.now = 0.0
+
+    def clock(self):
+        self.now += 0.001
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def three(self, first):
+        return int.from_bytes(bytes(self.regs.get(first + i, 0) for i in range(3)), "big")
+
+    def control_out(self, value, index, data, allow_motor_start=False, allow_scan_start=False):
+        if value == 0x82 and index == 1 and int.from_bytes(data[:4], "little") == shading.ADDRESS:
+            self.tables += 1
+        if value & 0xFF != 0x83:
+            return
+        for reg, v in zip(data[0::2], data[1::2]):
+            reg |= value & 0x100
+            if reg == 0x0F and v == 0x01:
+                self.start()
+            else:
+                self.regs[reg] = v
+
+    def start(self):
+        if self.regs[0x01] & 0x01:                      # a scan
+            lines = self.three(0x25)
+            width = self.three(0x85) - self.three(0x82)
+            self.data = lines * width * 6
+            if self.regs[0x02] & 0x10:                  # with motor power: a pass
+                self.passes.append({"place": self.place, "lines": lines, "lperiod": self.three(0x7D)})
+                self.place += lines * 2
+                self.feed_done = False
+        else:                                           # a fast move
+            assert self.regs[0x02] == 0x18 and self.regs.get(0x09, 0) == 0
+            self.moves.append(self.three(0x3D))
+            self.place += self.three(0x3D) + 510
+            self.motor_reads, self.feed_done = 2, True
+
+    def status(self):
+        s = PWR | SCANFSH
+        s |= 0 if self.data else EMPTY
+        s |= FEED if self.feed_done else 0
+        s |= LOADER if self.place == 0 else 0
+        s |= LAMP if self.regs[0x03] & 0x10 else 0
+        if self.motor_reads:
+            self.motor_reads -= 1
+            s |= MOTOR
+        return s
+
+    def control_in(self, value, index, length, brequest=0xA0):
+        if length == 1:
+            return b"\x02" if index == 0x18 else b"\x00"
+        reg = (value & 0x100) | (index >> 8)
+        if reg == 0x101:
+            return bytes([self.status(), 0x55])
+        if reg == 0x100:
+            if self.returning:
+                self.returning -= 1
+                if not self.returning:
+                    self.place = 0 if self.comes_home else 600
+                    self.feed_done = True
+                return bytes([0xF1, 0x55])
+            return bytes([0xF0, 0x55])
+        if 0x102 <= reg <= 0x105:
+            return bytes([5 if reg == 0x105 else 0, 0x55])
+        return bytes([self.regs.get(reg, 0), 0x55])
+
+    def bulk_out(self, data):
+        pass
+
+    def bulk_in(self, length):
+        self.data -= length
+        if self.data == 0 and self.regs[0x02] & 0x10 and self.regs[0x01] & 0x01:
+            self.returning = 3                          # AGOHOME
+        if self.image_data:
+            data = self.image_data.pop(0)
+            assert len(data) == length
+            return data
+        return bytes(length)
+
+
+PASSES = [
+    {"first_line": 3338, "lines": 5549, "exposure": 3},
+    {"first_line": 8714, "lines": 5537, "exposure": 3},
+    {"first_line": 14090, "lines": 5525, "exposure": 8},
+]
+
+
+def run(passes=PASSES, **model):
+    io = Model(**model)
+    got = {}
+
+    def sink(number, data):
+        got[number] = got.get(number, 0) + len(data)
+
+    result = framescan.scan_frames(io, sink, passes, sleep=io.sleep, clock=io.clock)
+    return io, result, got
+
+
+class FrameByFrame(unittest.TestCase):
+    def test_feed_length(self):
+        self.assertEqual(framescan.feed_steps(3600), 6690)  # one inch: the load's forward move
+        with self.assertRaises(ValueError):
+            framescan.feed_steps(200)
+
+    def test_every_frame_gets_its_move_its_lines_and_its_exposure(self):
+        io, result, got = run()
+        self.assertEqual(io.moves, [p["first_line"] * 2 - 510 for p in PASSES])
+        # each pass begins where its first line lies, and the holder is home in between
+        self.assertEqual([p["place"] for p in io.passes], [p["first_line"] * 2 for p in PASSES])
+        self.assertEqual([p["lines"] for p in io.passes], [p["lines"] for p in PASSES])
+        self.assertEqual([p["lperiod"] for p in io.passes], [42000, 42000, 112000])
+        self.assertEqual(got, {n: p["lines"] * session.LINE_BYTES for n, p in enumerate(PASSES)})
+        self.assertEqual(len(result["passes"]), 3)
+        # shading table: after the dark lines, after the white lines, for exposure 3, for exposure 8
+        self.assertEqual(io.tables, 4)
+        self.assertEqual((io.place, io.status()), (0, 0xF8))  # as a whole scan leaves it: quit can follow
+        self.assertEqual(io.regs[0xA0], 0x09)
+        self.assertEqual(result["gains"], scan.afe.gain_codes(result["white"], (0x8000,) * 3))
+
+    def test_a_holder_that_does_not_come_home_ends_the_run(self):
+        with self.assertRaises(Aborted) as e:
+            run(comes_home=False)
+        self.assertIn("not at the home sensor", str(e.exception))
+
+    def test_passes_must_lie_within_the_holder(self):
+        for bad in ({"first_line": 100, "lines": 500, "exposure": 2}, {"first_line": 33000, "lines": 5000, "exposure": 2},
+                    {"first_line": 5000, "lines": 5000, "exposure": 5}):
+            with self.assertRaises(ValueError):
+                framescan.FramePasses(None, None, [bad])
+
+
+class Plan(unittest.TestCase):
+    def test_passes_of_a_prescan(self):
+        plan = {"frames": [{"pass": dict(p, pixels=[900, 4400])} for p in PASSES]}
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "prescan.json").write_text(json.dumps(plan))
+            self.assertEqual([p["exposure"] for p in cli.plan_passes(Path(d))], [3, 3, 8])
+            passes = cli.plan_passes(Path(d) / "prescan.json", [2, 6, 4])
+            self.assertEqual([(p["first_line"], p["exposure"]) for p in passes], [(3338, 2), (8714, 6), (14090, 4)])
+            with self.assertRaises(ValueError):
+                cli.plan_passes(Path(d), [2, 6])
+
+    def test_picture_of_one_frames_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw, out = Path(d) / "frame-1.raw", Path(d) / "frame-1.tif"
+            raw.write_bytes(bytes(40 * session.LINE_BYTES))
+            with contextlib.redirect_stdout(io.StringIO()):
+                cli.frame_tiff(raw, out, {"first_line": 3338, "pixels": [900, 910]})
+            self.assertEqual(out.stat().st_size - 16 * 10 * 6, len(tiff.header(16, 10, 3600)))  # 40 lines less the 24 of the colour rows
+
+
+if __name__ == "__main__":
+    unittest.main()

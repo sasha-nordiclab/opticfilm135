@@ -24,7 +24,7 @@ import struct
 import time
 
 from . import afe, init, session
-from .sequence import BUFEMPTY, LAMP, LOADER, PWRBIT, REG_STATUS, SCANFSH, START, Aborted, Sequence, Write
+from .sequence import BUFEMPTY, FEEDFSH, LAMP, LOADER, PWRBIT, REG_STATUS, SCANFSH, START, Aborted, Sequence, Write
 
 STATUS_IDLE = PWRBIT | BUFEMPTY | SCANFSH | LOADER  # 0xd8; with the lamp on 0xdc
 REG31 = 0xF7
@@ -35,6 +35,33 @@ PAUSE_LAMP = 0.052        # after the lamp and standby writes
 PAUSE_SETTLE = 0.012      # before the status read that follows a scan or a block
 
 LINEGAIN = (0x14000, 0x14000, 0x14000)  # config, Positive and Negative alike
+
+# Exposure per colour (CAsic::AdjustTG, the branch for TGMODE other than 0; the
+# vendor leaves it off for this model: MULTITG 0). TGMODE is bits 6 and 7 of
+# reg 0x17 (CGL126::TGMODE), the vendor's value of the register is 0c. EXPR,
+# EXPG, EXPB are three bytes each from 0x8a: a colour is exposed for the line
+# period less its register, and no register is below MIN_TG
+# (CAsic::MinTG: (0x1580 << DPIHW) / sensor speed, DPIHW 1, speed 2).
+LINE_PERIOD = 14000
+MIN_TG = 5504
+REG17, REG17_TGMODE1 = 0x0C, 0x4C
+
+
+def exposure_registers(percent, period: int = LINE_PERIOD) -> tuple[int, int, int]:
+    """EXPR, EXPG, EXPB for exposures of `percent` (red, green, blue) of the
+    longest a line period allows, period - MIN_TG."""
+    if any(not 1 <= p <= 100 for p in percent):
+        raise ValueError("exposure per colour is 1 to 100 per cent")
+    return tuple(period - (period - MIN_TG) * p // 100 for p in percent)
+
+
+def exposure_lines(registers) -> tuple[str, str]:
+    """Register lines that set EXPR, EXPG, EXPB and then TGMODE 1."""
+    data = b"".join(r.to_bytes(3, "big") for r in registers)
+    return " ".join("%03x=%02x" % (0x8A + i, b) for i, b in enumerate(data)), "017=%02x" % REG17_TGMODE1
+
+
+EXPOSURE_OFF = ("017=%02x" % REG17, " ".join("%03x=00" % r for r in range(0x8A, 0x93)))
 
 # State the holder load leaves: (0x01, 0x02, 0x09, 0x31, 0x32, 0x33, 0x100),
 # read on the scanner 2026-12-07. Reg 0x03 and the lamp bit of 0x101 depend on
@@ -59,15 +86,66 @@ def after_load_problem(state: tuple, reg03: int, status: int) -> str | None:
     return "the scanner is not as the holder load leaves it: " + differ if differ else None
 
 
+# State a whole pass leaves with the holder back inside (`scan --keep`), read
+# on the scanner 2026-12-07: as after the load but for reg 0x02 (30: the pass
+# ends with AGOHOME), the lamp register (20) and the feed-finished bit of reg
+# 0x101 (f8). The scan set-up writes 0x02 and 0x03 before anything else.
+AFTER_PASS = (0x22, 0x30, 0x00, REG31, REG32_HOME, 0x0E, 0xF0)
+AFTER_PASS_REG03 = 0x20
+
+
+def after_pass_problem(state: tuple, reg03: int, status: int) -> str | None:
+    """Reason not to start a second scan, or None if the scanner is as a whole
+    pass leaves it with the holder inside. `state` holds the values of
+    AFTER_LOAD_REGS."""
+    if reg03 != AFTER_PASS_REG03:
+        return "reg 0x03 reads %02x, after a pass it is %02x" % (reg03, AFTER_PASS_REG03)
+    if status != STATUS_IDLE | FEEDFSH:
+        return "reg 0x101 reads %02x, after a pass it is %02x" % (status, STATUS_IDLE | FEEDFSH)
+    differ = ", ".join(
+        f"{reg:#05x} = {got:02x} (want {want:02x})"
+        for reg, got, want in zip(AFTER_LOAD_REGS, state, AFTER_PASS)
+        if got != want
+    )
+    return "the scanner is not as a pass leaves it: " + differ if differ else None
+
+
 def pixels(data: bytes) -> list[tuple[int, int, int]]:
     """Image bytes -> (red, green, blue) per pixel."""
     return list(struct.iter_unpack("<HHH", data))
 
 
 class FrontEnd(Sequence):
-    def __init__(self, io, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False):
-        """`lamp_on`: the lamp was switched on with the holder load."""
+    def __init__(self, io, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False, after_pass: bool = False,
+                 sensor_speed: int = 2, channel_exposure=None):
+        """`lamp_on`: the lamp was switched on with the holder load.
+        `channel_exposure`: a trial, never sent by the vendor and not run:
+        per cent of exposure for red, green, blue. One more white line is
+        read right after the vendor's, with TGMODE 1 and EXPR, EXPG, EXPB set
+        (exposure_registers), the line period as it is; then both are put
+        back and the calibration goes on as always. If the sensor has a
+        shutter per colour, the line comes out at 0.607 x per cent / 100 of
+        the vendor's white line in each colour (the result's
+        "exposure_ratio"); if it has none, at 1.
+        `sensor_speed`: 2 is the vendor's. 1 is a trial, never sent by the
+        vendor and not run: the config's register set for sensor speed 1
+        (session.SPEED1) in place of the one for speed 2, and the white line
+        read with twice the pixels (62208 bytes). The short black scans keep
+        their 512 pixels. Gain and offset codes are worked out as always.
+        Motor power is off as in every calibration scan. For the calibration
+        alone, not for a scan (scan.Scan does not take it).
+        `after_pass`: the run starts from the state a whole pass leaves
+        (after_pass_problem), not from the holder load. No recording has a
+        second scan and none has been run: the transfers are those of a first
+        scan, and reg 0x101 may read with the feed-finished bit set or clear
+        wherever a first scan reads it clear, because it is not known which
+        transfer clears it. The status trail of the run shows it."""
         super().__init__(io, sleep, clock)
+        self.after_pass = after_pass
+        if sensor_speed not in (1, 2):
+            raise ValueError("sensor speed must be 1 or 2")
+        self.sensor_speed = sensor_speed
+        self.channel_exposure = channel_exposure and exposure_registers(channel_exposure)
         self.idle = STATUS_IDLE | (LAMP if lamp_on else 0)
         self.lit = STATUS_IDLE | LAMP
         self.reg02: int | None = None  # what this run last wrote to reg 0x02
@@ -75,6 +153,11 @@ class FrontEnd(Sequence):
         self.line_gain = LINEGAIN  # white level the gain codes aim at
 
     # transfers
+
+    def expect(self, reg: int, *known: int) -> int:
+        if reg == REG_STATUS and self.after_pass:
+            known += tuple(k | FEEDFSH for k in known)
+        return super().expect(reg, *known)
 
     def send(self, ops) -> None:
         for op in ops:
@@ -165,10 +248,13 @@ class FrontEnd(Sequence):
         self.write((0x31, self.expect(0x31, REG31) | 0x80))
         self.sleep(PAUSE_LAMP)
         self.send(session._end_access(0x0C))
-        self.text(*session.SCAN_MODE_TABLE)
+        table, reg32 = session.SCAN_MODE_TABLE, REG32_TABLE
+        if self.sensor_speed == 1:
+            table, reg32 = session.swapped(table, session.SPEED1), REG32_TABLE & ~0x80
+        self.text(*table)
         self.send(Write(*init.write_afe(addr, value)) for addr, value in init.AFE_REGS)
         self.expect(REG_STATUS, self.lit)
-        self.write((0x32, self.expect(0x32, REG32_TABLE) & ~0x02))
+        self.write((0x32, self.expect(0x32, reg32) & ~0x02))
         self.sleep(PAUSE_SETTLE)
         for _ in range(3):
             self.expect(REG_STATUS, self.lit)
@@ -200,12 +286,29 @@ class FrontEnd(Sequence):
         self.expect(REG_STATUS, self.lit)
         self.expect(REG_STATUS, self.lit)
 
-        self.text(*session.CLOCK_BLOCK, *session.CAL_LINE)
+        line, length = session.CAL_LINE, session.LINE_BYTES
+        if self.sensor_speed == 1:
+            line, length = session.swapped(line, session.SPEED1_LINE), session.SPEED1_LINE_PIXELS * 6
+        self.text(*session.CLOCK_BLOCK, *line)
         self.codes(2, (0, 0, 0))
         self.text("00d=07", "00d=07")
-        white = afe.white_level(self.scan_line("white line", session.LINE_BYTES))
+        white = afe.white_level(self.scan_line("white line", length))
         if min(white) < 0x1000:
             raise Aborted(f"white line: level {white}, too dark for an open lamp")
+        trial = {}
+        if self.channel_exposure:
+            self.where = "white line, exposure per colour"
+            self.text(*exposure_lines(self.channel_exposure))
+            try:
+                self.text("00d=07", "00d=07")
+                shut = afe.white_level(self.scan_line("white line, exposure per colour", length))
+            finally:
+                self.text(*EXPOSURE_OFF)
+            trial = {
+                "exposure_registers": self.channel_exposure, "white_exposure": shut,
+                "exposure_ratio": tuple(round(a / b, 4) for a, b in zip(shut, white)),
+            }
+            self.where = "front end"
         gains = afe.gain_codes(white, self.line_gain)
         self.codes(2, gains)
 
@@ -217,9 +320,10 @@ class FrontEnd(Sequence):
         self.expect(REG_STATUS, self.lit)
         return {
             "black_unit": black_unit, "pre_offsets": pre_offsets, "white": white, "gains": gains,
-            "black_gain": black_gain, "offsets": offsets, "dac_diff": dac_diff,
+            "black_gain": black_gain, "offsets": offsets, "dac_diff": dac_diff, **trial,
         }
 
 
-def front_end(io, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False) -> dict:
-    return FrontEnd(io, sleep, clock, lamp_on).run()
+def front_end(io, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False, after_pass: bool = False,
+              sensor_speed: int = 2, channel_exposure=None) -> dict:
+    return FrontEnd(io, sleep, clock, lamp_on, after_pass, sensor_speed, channel_exposure).run()

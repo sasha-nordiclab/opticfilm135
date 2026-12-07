@@ -34,7 +34,7 @@ CAL_PIXELS = 512            # width of the short front-end scans
 SHADING_LINES = 128
 
 PASS_INCHES = 10            # config AreaPage: 72000 units of 1/7200 inch
-PASS_DPIS = (300, 600, 900, 1200, 1800, 3600)
+PASS_DPIS = (300, 600, 900, 1200, 1800, 3600, 7200)
 
 
 def pass_lines(dpi: int = 3600) -> int:
@@ -45,6 +45,9 @@ def pass_lines(dpi: int = 3600) -> int:
     if dpi not in PASS_DPIS:
         raise ValueError(f"dpi must be one of {PASS_DPIS}")
     return PASS_INCHES * dpi + 2 * 24 * dpi // 7200 + 1 + 54 * dpi // 1000
+
+
+MOST_LINES = pass_lines(max(PASS_DPIS))  # the longest pass there is
 
 
 DATA_ADDRESS = 0x10000000
@@ -115,6 +118,41 @@ SCAN_MODE_TABLE = (
     "080=00 081=22 082=00 083=01 084=18 085=00 086=00 087=00 093=00 094=00 095=00 09d=08 0a0=09 0a4=00 0a5=20 0a6=00 0a7=00 0a8=00 0a9=00 0aa=00 0ab=30 0b8=00 0b9=38 0ba=00 0bd=00 0be=00 0bf=00 003=30 031=80 088=00 089=05",
     "114=80 115=80",
 )
+
+# Config "Speed1" (SENSORSPEED 1) where it differs from "Speed2", which every
+# mode of this model includes and SCAN_MODE_TABLE therefore holds. The vendor
+# never sends it. docs/protocol.md, "Sensor settings the vendor does not use".
+SPEED1 = {
+    "018=00": "018=10",
+    "032=9f": "032=1f",
+    "052=0f 053=02 054=05 055=08 056=0a 057=0d": "052=0a 053=0d 054=0f 055=02 056=05 057=08",
+    "05a=62 05b=22": "05a=2a 05b=6a",
+    "070=00 071=01 072=01 073=02": "070=0a 071=0b 072=0b 073=0c",
+}
+# The whole line at sensor speed 1: twice the pixels (CScan::MaximizeGain:
+# AreaPage 10368 x sensor dpi 7200 / (sensor speed x UnitDPI 7200) from pixel
+# 35), MAXWD as CAsic::SetMAXWD gives it (pixels / 2 + 10871) and reg 0x2b for
+# one line of 62208 bytes (CAsic::SetBUFSEL).
+SPEED1_LINE_PIXELS = 2 * LINE_PIXELS
+SPEED1_LINE = {
+    "086=14 087=63": "086=28 087=a3",
+    "029=34 02a=97 02b=04": "029=3e 02a=b7 02b=08",
+}
+
+
+def swapped(lines, swap: dict) -> tuple:
+    """Register lines with every key of `swap` replaced once by its value."""
+    left = dict(swap)
+    out = []
+    for line in lines:
+        for old in list(left):
+            if old in line:
+                line = line.replace(old, left.pop(old))
+        out.append(line)
+    if left:
+        raise RuntimeError("register lines have changed: " + ", ".join(left))
+    return tuple(out)
+
 
 # Registers 0xd0-0xf8, repeated before every scan-type start.
 CLOCK_BLOCK = (

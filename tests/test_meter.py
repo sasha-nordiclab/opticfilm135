@@ -1,0 +1,157 @@
+"""The measure of a prescan, on made-up data, and the start of a second scan."""
+
+import struct
+import unittest
+import zlib
+from array import array
+
+from of135 import calibrate, frames, meter, preview, scan
+from of135.sequence import Aborted
+
+W = frames.WIDTH
+LIT = [(302, 728), (750, 1175), (1198, 1623), (1646, 2070), (2094, 2517), (2540, 2964)]
+
+
+def prescan(levels) -> memoryview:
+    """A pass at 300 dpi: holder at 620, window n filled with levels[n]."""
+    data = array("H", [620]) * (3019 * W * 3)
+    a, b = frames.ACROSS
+    for (first, last), level in zip(LIT, levels):
+        for c, lag in enumerate(frames.shift(300)):
+            for line in range(first + lag, last + lag):
+                data[(line * W + a) * 3 + c : (line * W + b) * 3 + c : 3] = array("H", [level[c]]) * (b - a)
+    return frames.words(data.tobytes())
+
+
+class Exposure(unittest.TestCase):
+    def test_share_of_the_converter(self):
+        # open light reads the level of the table; the gain codes bring it to 3/4 of full scale
+        self.assertAlmostEqual(meter.converter_share(scan.FLAT[1][0], 0, 1), 0.75)
+        self.assertAlmostEqual(meter.converter_share(scan.FLAT[1][2] / 4, 2, 2), 0.375)
+        self.assertAlmostEqual(meter.converter_share(scan.FLAT[1][1] / 4, 1, 4), 0.5)  # half of full scale above 2
+
+    def test_longest_exposure_of_one_pass(self):
+        self.assertEqual(meter.longest_exposure((49096, 22314, 12841)), 3)  # the strip of 2026-12-07: 0.72 at 2 and 3, 0.96 at 4
+        self.assertEqual(meter.longest_exposure((40000, 40000, 40000)), 4)
+        self.assertEqual(meter.longest_exposure((60000, 100, 100)), 3)  # 0.88 at 2 and at 3: the gain codes aim lower above 2
+        self.assertEqual(meter.longest_exposure((100, 100, 65535)), 1)  # 0.91 at 2: above the headroom
+        self.assertEqual(meter.longest_exposure((65535,) * 3), 1)
+
+    def test_exposure_of_a_frame_on_its_own(self):
+        # gain codes at half of full scale throughout: share = sample / table level x exposure / 2
+        self.assertEqual(meter.frame_exposure((49096, 22314, 12841)), 3)
+        self.assertEqual(meter.frame_exposure((30000, 14000, 8000)), 6)   # 0.88
+        self.assertEqual(meter.frame_exposure((20000, 9000, 5000)), 8)
+        self.assertEqual(meter.frame_exposure((65535,) * 3), 2)
+
+    def test_lines_of_the_pass_that_counts(self):
+        self.assertEqual(meter.to_3600(1234, 3600), 1234)
+        # the windows of the recording, as frames.py expects them at 300 dpi, come back to their lines
+        for (first, last), (a, b) in zip(frames.WINDOWS, frames._windows(300)):
+            self.assertLess(abs(meter.to_3600(a, 300) - first), 7)
+            self.assertLess(abs(meter.to_3600(b, 300) - last), 7)
+
+
+class Measure(unittest.TestCase):
+    def test_frames_of_a_prescan(self):
+        levels = [(48000, 22000, 13000)] * 5 + [(30000, 14000, 8000)]
+        result = meter.measure(prescan(levels))
+        self.assertEqual(result["dpi"], 300)
+        self.assertEqual(result["base"], [48000, 22000, 13000])
+        self.assertEqual([f["lines"] for f in result["frames"]], LIT)
+        self.assertEqual([f["peak"] for f in result["frames"]], levels)
+        self.assertEqual([f["dense"] for f in result["frames"]], levels)
+        self.assertEqual([f["exposure"] for f in result["frames"]], [3] * 5 + [6])
+        self.assertEqual(result["exposure"], 3)
+        # five windows are clear film all over and are measured whole; the sixth has a picture
+        self.assertEqual([f["clear_lines"] for f in result["frames"]], [1.0] * 5 + [0.0])
+        self.assertEqual([f["frame_exposure"] for f in result["frames"]], [3] * 5 + [6])
+        self.assertEqual(result["frames"][5]["cut_off"], {1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0, 6: 0.0, 8: 1.0})
+        first = result["frames"][0]["pass"]
+        self.assertEqual(first["exposure"], 3)
+        self.assertEqual(first["pixels"], (frames.ACROSS[0] - 20, frames.ACROSS[1] + 20))
+        a, b = meter.to_3600(302, 300), meter.to_3600(728, 300)
+        self.assertEqual((first["first_line"], first["lines"]), (a - 200, b - a + 400 + 25))
+        said = []
+        meter.report(result, said.append)
+        self.assertIn("exposures 3, 3, 3, 3, 3, 6", " ".join(said))
+
+    def test_clear_film_between_frames_is_left_out(self):
+        s = prescan([(30000, 14000, 8000)] * 6)
+        data = array("H", s.tobytes())
+        a, b = frames.ACROSS
+        for c, lag in enumerate(frames.shift(300)):       # a gap of clear film across the first window
+            for line in range(500 + lag, 530 + lag):
+                data[(line * W + a) * 3 + c : (line * W + b) * 3 + c : 3] = array("H", [(48000, 22000, 13000)[c]]) * (b - a)
+        f = meter.measure(frames.words(data.tobytes()))["frames"][0]
+        self.assertEqual(f["peak"], (48000, 22000, 13000))
+        self.assertEqual(f["picture_peak"], (30000, 14000, 8000))
+        self.assertGreater(f["clear_lines"], 0.05)
+        self.assertEqual((f["exposure"], f["frame_exposure"]), (3, 6))
+
+    def test_no_window(self):
+        result = meter.measure(frames.words(bytes(100 * W * 6)))
+        self.assertEqual((result["frames"], result["exposure"]), ([], None))
+
+
+class Preview(unittest.TestCase):
+    def test_tone(self):
+        t = preview.table(48000, 3000)
+        self.assertEqual((t[48000], t[60000], t[3000], t[1000]), (0, 0, 255, 255))  # film base black, densest place white
+        self.assertTrue(all(t[v] >= t[v + 1] for v in range(1, 65535)))
+
+    def test_picture_of_a_prescan(self):
+        s = prescan([(48000, 22000, 13000)] * 5 + [(30000, 14000, 8000)])
+        width, height, rows = preview.picture(s, meter.measure(s))
+        self.assertEqual(height, (frames.ACROSS[1] - frames.ACROSS[0]) // 12)
+        self.assertEqual(width, sum(b - a for a, b in LIT) + 5 * preview.GAP)
+        self.assertEqual(bytes(rows[5][:3]), b"\x00\x00\x00")       # clear film
+        self.assertEqual(bytes(rows[5][-3:]), b"\xff\xff\xff")      # the densest place of the strip
+        data = preview.png(width, height, rows)
+        self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(struct.unpack(">LL", data[16:24]), (width, height))
+        self.assertEqual(len(zlib.decompress(data[data.index(b"IDAT") + 4 : -16])), height * (width * 3 + 1))
+
+
+class AfterPass(unittest.TestCase):
+    STATE = (0x22, 0x30, 0x00, 0xF7, 0x9D, 0x0E, 0xF0)  # read on the scanner after a whole scan, 2026-12-07
+
+    def test_state_a_pass_leaves(self):
+        self.assertIsNone(calibrate.after_pass_problem(self.STATE, 0x20, 0xF8))
+        self.assertIsNotNone(calibrate.after_load_problem(self.STATE, 0x20, 0xF8))
+        self.assertIn("0x101", calibrate.after_pass_problem(self.STATE, 0x20, 0xD8))
+        self.assertIn("0x03", calibrate.after_pass_problem(self.STATE, 0x00, 0xF8))
+        after_load = (0x22, 0x1C, 0x00, 0xF7, 0x9D, 0x0E, 0xF0)
+        self.assertIn("0x002", calibrate.after_pass_problem(after_load, 0x20, 0xF8))
+
+    def test_feed_finished_bit_may_stay_in_a_second_scan_only(self):
+        class Io:
+            def __init__(self, status):
+                self.status = status
+
+            def control_in(self, *a):
+                return bytes([self.status, 0x55])
+
+        second = calibrate.FrontEnd(Io(0xFC), after_pass=True)
+        self.assertEqual(second.expect(0x101, 0xDC), 0xFC)
+        self.assertEqual(calibrate.FrontEnd(Io(0xDC), after_pass=True).expect(0x101, 0xDC), 0xDC)
+        with self.assertRaises(Aborted):
+            calibrate.FrontEnd(Io(0xFC)).expect(0x101, 0xDC)
+        with self.assertRaises(Aborted):
+            second.expect(0x101, 0xD8)   # the lamp bit is still checked
+        second.io.status = 0xF0
+        with self.assertRaises(Aborted):
+            second.expect(0x100, 0xD0)   # other registers as before
+
+
+class Balance(unittest.TestCase):
+    def test_the_colour_with_the_least_light_sets_the_others(self):
+        level = scan.FLAT[1]
+        b = meter.channel_balance((level[0] * 0.48, level[1] * 0.24, level[2] * 0.12))
+        self.assertEqual(b["share"], (0.48, 0.24, 0.12))
+        self.assertEqual(b["percent"], (25, 50, 100))
+        self.assertEqual(b["gain"], (1.0, 2.0, 4.0))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -39,7 +39,8 @@ SEARCH_PIXELS = 60
 
 # A pass at a lower resolution along the holder (scan --dpi) has fewer lines,
 # each still WIDTH pixels: everything along the holder is scaled, and a picture
-# gets square pixels by averaging 3600 / dpi pixels across.
+# gets square pixels by averaging 3600 / dpi pixels across. A pass at 7200
+# lines per inch has twice the lines; a picture averages two of them.
 
 
 def dpi_of(samples) -> int:
@@ -114,19 +115,23 @@ def find_windows(samples, dpi: int = DPI) -> list[tuple[int, int, int, int]]:
 def rows(samples, x0: int, x1: int, y0: int, y1: int, dpi: int = DPI):
     """The picture of lines x0..x1 and pixels y0..y1, row by row, the three
     colours brought to the same line. Below 3600 dpi a row is the average of
-    3600 / dpi pixels."""
+    3600 / dpi pixels; above it a pixel is the average of dpi / 3600 lines."""
     step = WIDTH * 3
-    n = x1 - x0
-    lag, across = shift(dpi), DPI // dpi
-    row = array("H", bytes(n * 6))
+    across, along = max(1, DPI // dpi), max(1, dpi // DPI)
+    n = (x1 - x0) // along * along
+    lag = shift(dpi)
+    row = array("H", bytes(n // along * 6))
     for p in range(y0, y1 - across + 1, across):
         for c in range(3):
             first = ((x0 + lag[c]) * WIDTH + p) * 3 + c
-            if across == 1:
+            if across == 1 and along == 1:
                 row[c::3] = array("H", samples[first : first + n * step : step].tobytes())
             else:
-                parts = [samples[first + q * 3 : first + q * 3 + n * step : step] for q in range(across)]
-                row[c::3] = array("H", [sum(v) // across for v in zip(*parts)])
+                parts = [
+                    samples[first + q * 3 + a * step : first + q * 3 + n * step : step * along]
+                    for q in range(across) for a in range(along)
+                ]
+                row[c::3] = array("H", [sum(v) // len(parts) for v in zip(*parts)])
         yield row.tobytes()
 
 
@@ -135,8 +140,8 @@ def save(samples, directory, report=print, dpi: int = DPI) -> list:
     paths = []
     for number, (x0, x1, y0, y1) in enumerate(find_windows(samples, dpi), 1):
         path = directory / f"frame-{number}.tif"
-        height = (y1 - y0) // (DPI // dpi)
-        tiff.write(path, x1 - x0, height, rows(samples, x0, x1, y0, y1, dpi), dpi)
-        report(f"{path}: {x1 - x0} x {height}, lines {x0}-{x1}, pixels {y0}-{y1}")
+        width, height = (x1 - x0) // max(1, dpi // DPI), (y1 - y0) // max(1, DPI // dpi)
+        tiff.write(path, width, height, rows(samples, x0, x1, y0, y1, dpi), min(dpi, DPI))
+        report(f"{path}: {width} x {height}, lines {x0}-{x1}, pixels {y0}-{y1}")
         paths.append(path)
     return paths

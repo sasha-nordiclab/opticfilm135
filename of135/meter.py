@@ -1,0 +1,224 @@
+"""Measure the frames of a stored pass and say what exposure the film can take.
+
+Nothing here talks to the scanner. It is meant for a quick pass at low
+resolution (`of135 prescan`: 300 dpi, the vendor's exposure, 17 s), made with
+the default calibration levels (scan.FLAT), before the pass that counts.
+
+What a pass can be given is one thing only: the exposure of a line, the same
+for the three colours (one lamp, one line period; docs/protocol.md, "Longer
+exposure in the vendor driver"). The gain codes of the front end do not change
+the noise (the dark noise grows with the gain: 44, 35, 41 counts at codes 27,
+12, 22 against 73, 58, 70 at 47, 37, 43), they only decide where the converter
+runs out. So the question a prescan answers is how long the exposure can be
+before the thinnest place of the film reaches full scale in the converter.
+
+With the default levels a sample of the pass is the share of the open light
+the film lets through times the level of the shading table (scan.FLAT), at
+any exposure. At exposure N the converter sees that share x N x the level the
+gain codes bring open light to (scan.Scan: 3/4 of full scale up to N = 2, half
+above). The longest exposure that keeps the thinnest place of a frame below
+HEADROOM of full scale in all three colours is the one named.
+
+The thinnest place is the 99.9th percentile of a window, a strip at each end
+of it left out. Exposures above 2 have not been run on the scanner, and where
+the sensor itself runs out is not known.
+
+Two answers come out. For one pass over the whole holder (`scan --exposure`)
+the thinnest place of the strip decides, and that is the clear film between
+the frames, the same in every window. For a pass frame by frame (`scan
+--plan`, of135/framescan.py) each frame gets its own exposure from its
+picture alone: lines that are clear film from side to side (the gap between
+two frames, wherever it lies in the window) are left out, so a dense frame
+gets a longer exposure, and the clear film next to it may run out of the
+converter's range, which harms nothing in the picture as far as is known.
+The gain codes of such a run aim at half of full scale for every frame, since
+the calibration is made once.
+"""
+
+from __future__ import annotations
+
+import bisect
+
+from . import frames, scan
+
+PRESCAN_DPI = 300
+HEADROOM = 0.9     # share of the converter's full scale the thinnest place may reach
+PEAK, MIDDLE, DENSE = 0.999, 0.5, 0.001
+INSET = 0.04       # share of a window's length left out at each end
+MARGIN = 120       # pixels left out at each side: the window is wider than the picture
+CLEAR = 0.9        # a line is clear film if its 10th percentile is above this share of the film base
+CLEAR_LOW = 0.1
+MOST_CLEAR = 0.8   # a window with more clear lines than this share is measured whole
+PASS_MARGIN = 200  # lines of 3600 dpi a frame's own pass takes before and after its window
+PASS_LINE_GAIN = scan._HALF_SCALE[0]  # level of the gain codes in a pass frame by frame
+ACROSS_STEP = 6    # every sixth pixel is measured
+LINES = 400        # about this many lines of a window are measured
+FULL_SCALE = 0x10000
+CHANNELS = ("red", "green", "blue")
+
+
+def line_gain(exposure: int) -> int:
+    """Level the gain codes bring open light to at that exposure (scan.Scan)."""
+    return scan._HALF_SCALE[0] if exposure > 2 else scan.FLAT[0][0]
+
+
+def converter_share(sample: float, channel: int, exposure: int) -> float:
+    """Share of the converter's full scale a place takes at `exposure`, from
+    its sample in a pass made with the default levels."""
+    return sample / scan.FLAT[1][channel] * exposure * line_gain(exposure) / FULL_SCALE
+
+
+def longest_exposure(peak) -> int:
+    """Longest of scan.EXPOSURES that keeps `peak` (red, green, blue samples)
+    below HEADROOM; 1 if none does."""
+    fit = [n for n in scan.EXPOSURES if all(converter_share(v, c, n) <= HEADROOM for c, v in enumerate(peak))]
+    return max(fit, default=1)
+
+
+def _levels(values: list) -> tuple[int, int, int]:
+    values.sort()
+    last = len(values) - 1
+    return tuple(values[round(q * last)] for q in (DENSE, MIDDLE, PEAK))
+
+
+def _lines(samples, x0: int, x1: int, y0: int, y1: int, dpi: int) -> list:
+    """Per colour, the measured lines of a window: sorted samples of each."""
+    inset = int((x1 - x0) * INSET)
+    first, last = x0 + inset, x1 - inset
+    step = max(1, (last - first) // LINES)
+    out = []
+    for c, lag in enumerate(frames.shift(dpi)):
+        lines = []
+        for line in range(first + lag, last + lag, step):
+            at = (line * frames.WIDTH + y0 + MARGIN) * 3 + c
+            lines.append(sorted(samples[at : at + (y1 - y0 - 2 * MARGIN) * 3 : ACROSS_STEP * 3]))
+        out.append(lines)
+    return out
+
+
+def _clear(lines: list, base) -> list:
+    """Which measured lines are clear film from side to side."""
+    return [
+        all(lines[c][i][round(CLEAR_LOW * (len(lines[c][i]) - 1))] >= CLEAR * base[c] for c in range(3))
+        for i in range(len(lines[0]))
+    ]
+
+
+def frame_exposure(peak) -> int:
+    """Longest exposure for a frame scanned on its own, from the thinnest
+    place of its picture; 1 if none fits."""
+    def share(v, c, n):
+        return v / scan.FLAT[1][c] * n * PASS_LINE_GAIN / FULL_SCALE
+    return max((n for n in scan.EXPOSURES if all(share(v, c, n) <= HEADROOM for c, v in enumerate(peak))), default=1)
+
+
+def _cut_off(lines: list, clear: list, exposure: int) -> float:
+    """Share of the picture's samples that would be past the converter's full
+    scale in a pass frame by frame at `exposure`, the worst colour."""
+    worst = 0.0
+    for c in range(3):
+        limit = scan.FLAT[1][c] * FULL_SCALE / (exposure * PASS_LINE_GAIN)
+        total = over = 0
+        for line, skip in zip(lines[c], clear):
+            if not skip:
+                total += len(line)
+                over += len(line) - bisect.bisect_right(line, limit)
+        worst = max(worst, over / total if total else 0.0)
+    return round(worst, 4)
+
+
+def channel_balance(base) -> dict:
+    """What the three colours get of the converter's range at the film base,
+    and the exposure per colour that would even them out.
+
+    `share`: the film base as a share of open light, per colour: with one
+    exposure for the three colours (all the vendor's settings give) this is
+    how unevenly they fill the range, red the most. `percent`: exposure per
+    colour, per cent of the longest, that brings the film base of the three
+    to the same level (the colour with the least light gets 100): the numbers
+    for the chip's exposure per colour (calibrate.exposure_registers), if the
+    sensor has it, which is not known. `gain`: how many times more light the
+    weakest colour then gets than with one exposure set by the strongest; its
+    noise in dense places falls by about the square root of that."""
+    share = tuple(v / scan.FLAT[1][c] for c, v in enumerate(base))
+    least = min(share)
+    return {
+        "share": tuple(round(v, 3) for v in share),
+        "percent": tuple(max(1, round(100 * least / v)) for v in share),
+        "gain": tuple(round(max(share) / v, 2) for v in share),
+    }
+
+
+def to_3600(line: float, dpi: int) -> int:
+    """Line of a pass at 3600 dpi that sees the place line `line` of a pass at
+    `dpi` sees: the scale, and the lines the lower resolution comes late by
+    (scan.ramp_lag)."""
+    if dpi == frames.DPI:
+        return round(line)
+    late = scan.ramp_lag(dpi) - scan.ramp_lag(frames.DPI) * dpi / frames.DPI
+    return round((line - late) * frames.DPI / dpi)
+
+
+def measure(samples, dpi: int | None = None) -> dict:
+    """Every whole window of the pass: its levels, the exposure a pass over
+    the whole holder can have, and for a pass frame by frame the exposure and
+    the lines of each frame."""
+    dpi = dpi or frames.dpi_of(samples)
+    windows = frames.find_windows(samples, dpi)
+    measured = [_lines(samples, *w, dpi) for w in windows]
+    whole = [[_levels([v for line in lines for v in line]) for lines in m] for m in measured]
+    base = [max(w[c][2] for w in whole) for c in range(3)] if whole else None
+    found = []
+    for (x0, x1, y0, y1), m, levels in zip(windows, measured, whole):
+        f = {"lines": (x0, x1), "pixels": (y0, y1)}
+        f["dense"], f["middle"], f["peak"] = (tuple(l[i] for l in levels) for i in range(3))
+        f["exposure"] = longest_exposure(f["peak"])
+        f["converter"] = {n: tuple(round(converter_share(v, c, n), 3) for c, v in enumerate(f["peak"])) for n in scan.EXPOSURES}
+        clear = _clear(m, base)
+        f["clear_lines"] = round(sum(clear) / len(clear), 3)
+        if f["clear_lines"] > MOST_CLEAR:
+            clear = [False] * len(clear)
+        f["picture_peak"] = tuple(
+            _levels([v for line, c in zip(lines, clear) if not c for v in line])[2] for lines in m
+        )
+        f["frame_exposure"] = frame_exposure(f["picture_peak"])
+        f["cut_off"] = {n: _cut_off(m, clear, n) for n in scan.EXPOSURES}
+        a, b = to_3600(x0, dpi), to_3600(x1, dpi)
+        first = max(0, a - PASS_MARGIN)
+        f["pass"] = {
+            "first_line": first,
+            "lines": b + PASS_MARGIN - first + frames.SHIFT[0] + 1,
+            "pixels": (max(0, y0 - 20), min(frames.WIDTH, y1 + 20)),
+            "exposure": f["frame_exposure"],
+        }
+        found.append(f)
+    return {
+        "dpi": dpi, "base": base, "frames": found,
+        "balance": channel_balance(base) if base else None,
+        "exposure": min((f["exposure"] for f in found), default=None),
+    }
+
+
+def report(result: dict, say=print) -> None:
+    if not result["frames"]:
+        say("no whole window of the holder in this data")
+        return
+    say("frame  thinnest place (r, g, b)   middle                densest               thinnest of the picture   clear   exposure")
+    for number, f in enumerate(result["frames"], 1):
+        say("%5d  %-25s  %-20s  %-20s  %-24s  %3.0f %%  %d" % (
+            number, "%d, %d, %d" % f["peak"], "%d, %d, %d" % f["middle"], "%d, %d, %d" % f["dense"],
+            "%d, %d, %d" % f["picture_peak"], f["clear_lines"] * 100, f["frame_exposure"],
+        ))
+    say("frame by frame (scan --plan): exposures %s" % ", ".join(str(f["frame_exposure"]) for f in result["frames"]))
+    say("share of each picture past the converter's range at a longer exposure, per cent:")
+    say("frame  " + "  ".join("%5d" % n for n in scan.EXPOSURES))
+    for number, f in enumerate(result["frames"], 1):
+        say("%5d  " % number + "  ".join("%5.1f" % (f["cut_off"][n] * 100) for n in scan.EXPOSURES))
+    say("one pass over the whole holder (scan --exposure): %d at most, the clear film stays below %.0f %% of the converter's range"
+        % (result["exposure"], HEADROOM * 100))
+    b = result["balance"]
+    say("film base, share of open light (r, g, b): %.3f, %.3f, %.3f" % b["share"])
+    say("exposure per colour that evens them out: %d, %d, %d per cent (calibrate --channel-exposure tells whether the sensor has it);"
+        % b["percent"])
+    say("  light gained against one exposure for all: x %.2f, %.2f, %.2f" % b["gain"])
+    say("exposures above 2 have not been run on the scanner")
