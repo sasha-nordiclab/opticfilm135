@@ -1,0 +1,204 @@
+"""The cold start must do, transfer for transfer and pause for pause, what the
+vendor driver did in four recordings."""
+
+import unittest
+from pathlib import Path
+
+from of135 import motor_tables, start
+from of135.usbio import MotionRefused, check_no_motion
+from trace_io import TraceIo
+
+CAPTURES = Path(__file__).parent.parent / "captures"
+WITH_HOLDER = (
+    "2026-12-06-usbtrace-3600/usb.log",
+    "2026-12-07-full-strip-3600/usb.log",
+    "2026-12-07-relaunch/1-holder.log",
+)
+NO_HOLDER = "2026-12-07-no-holder-start/usb.log"
+RESTART_AFTER_HOLDER_REMOVED = "2026-12-07-relaunch/2-holder-removed.log"
+
+
+def run(name: str):
+    io = TraceIo(CAPTURES / name)
+    return io, start.cold_start(io, sleep=io.sleep, clock=io.clock)
+
+
+class ColdStartMatchesRecordings(unittest.TestCase):
+    def test_with_holder(self):
+        for name in WITH_HOLDER:
+            with self.subTest(name):
+                io, result = run(name)
+                self.assertIs(result["holder"], True)
+                self.assertAlmostEqual(result["move_seconds"], start.VENDOR_MOVE_SECONDS, delta=0.02)
+                self.assertEqual([v for _, v in result["status"]], [0xD8, 0xD9, 0xF9, 0xF8, 0xD8])
+                self.assertEqual(io.sent.count(("OUT", *start.START)), 1)
+                # the next thing in the recording is not part of the start
+                self.assertGreater(io.items[io.pos][0] - io.clock(), 0.4)
+
+    def test_without_holder(self):
+        io, result = run(NO_HOLDER)
+        self.assertIs(result["holder"], False)
+        self.assertIsNone(result["move_seconds"])
+        self.assertEqual([v for _, v in result["status"]], [0xD0, 0xD8, 0xD0])
+        self.assertNotIn(("OUT", *start.START), io.sent)
+        self.assertFalse(any(kind == "BULKOUT" for kind, *_ in io.sent))
+        self.assertGreater(io.items[io.pos][0] - io.clock(), 0.4)
+
+    def test_pauses_are_the_vendors(self):
+        for name in (*WITH_HOLDER, NO_HOLDER):
+            with self.subTest(name):
+                io, _ = run(name)
+                ours = [(gap, pause) for gap, pause in io.pauses if pause]
+                self.assertEqual(len(ours), 6 if name != NO_HOLDER else 5)
+                for gap, pause in ours:
+                    self.assertAlmostEqual(pause, gap, delta=0.004)
+                # where we do not pause the vendor does not either (its status
+                # polls during the move are up to 6 ms apart)
+                for gap, pause in io.pauses:
+                    if not pause:
+                        self.assertLess(gap, 0.008)
+
+    def test_motor_table_is_the_captured_one(self):
+        table = motor_tables.pack(motor_tables.STARTUP_MOVE)
+        folder = CAPTURES / "2026-12-06-usbtrace-3600/bulk-out"
+        for name in ("out-00-t00001.051-512.bin", "out-01-t00001.053-512.bin"):
+            self.assertEqual(table, (folder / name).read_bytes())
+        io, _ = run(WITH_HOLDER[0])
+        self.assertEqual([item[1] for item in io.sent if item[0] == "BULKOUT"], [table, table])
+
+    def test_feed_length(self):
+        self.assertEqual(start.FEED_STEPS, 0x001A22)
+
+
+class Refusals(unittest.TestCase):
+    def test_initialised_scanner_gets_no_write(self):
+        # the vendor application restarted after the holder was pulled out
+        io = TraceIo(CAPTURES / RESTART_AFTER_HOLDER_REMOVED)
+        with self.assertRaises(start.StartAborted) as raised:
+            start.cold_start(io, sleep=io.sleep, clock=io.clock)
+        self.assertIn("before any write", str(raised.exception))
+        self.assertEqual(io.sent, [])
+
+    def test_only_the_start_needs_the_motor_permit(self):
+        io, _ = run(WITH_HOLDER[0])  # TraceIo passes every write through the guard
+        with self.assertRaises(MotionRefused):
+            check_no_motion(start.START.value, start.START.data)
+        for op in start.emergency_stop(0x18):
+            check_no_motion(op.value, op.data)
+
+    def test_permit_does_not_cover_scan_or_flash(self):
+        with self.assertRaises(MotionRefused):
+            check_no_motion(0x83, bytes([0x01, 0x23]), allow_motor_start=True)
+        with self.assertRaises(MotionRefused):
+            check_no_motion(0x8B, b"\x01", allow_motor_start=True)
+
+
+class Model:
+    """A scanner with a holder in, answering as in the recordings, whose status
+    register can be made to misbehave."""
+
+    def __init__(self, status_after_init=0xD8, after_start=(0xD9, 0xD9, 0xF9, 0xF8)):
+        self.regs = {0x03: 0x8F, 0x31: 0x80, 0x32: 0x1F}
+        self.status_after_init, self.after_start = status_after_init, list(after_start)
+        self.started = False
+        self.sent: list[start.Write] = []
+        self.now = 0.0
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def read_gpio(self, brequest):
+        return 0x00
+
+    def bulk_out(self, data):
+        pass
+
+    def control_out(self, value, index, data, allow_motor_start=False):
+        check_no_motion(value, data, allow_motor_start)
+        self.sent.append(start.Write(value, index, bytes(data)))
+        if value == 0x83:
+            self.regs.update(zip(data[0::2], data[1::2]))
+            self.started = self.started or self.regs.get(0x0F) == 0x01
+
+    def control_in(self, value, index, length, brequest):
+        self.now += 0.002
+        if index in (0x0000, 0x0018):
+            return bytes([0x00 if index == 0 else 0x02])
+        reg = (value & 0x100) | (index >> 8)
+        if reg == 0x101:
+            if not self.started:
+                return bytes([self.status_after_init, 0x55])
+            return bytes([self.after_start.pop(0) if len(self.after_start) > 1 else self.after_start[0], 0x55])
+        if reg == 0x31:
+            return bytes([self.regs[0x31] & 0x80 | 0x77, 0x55])
+        if reg == 0x32:
+            return bytes([self.regs[0x32] & 0x03 | 0x9C, 0x55])
+        return bytes([self.regs[reg], 0x55])
+
+
+class Aborts(unittest.TestCase):
+    STOP = start.emergency_stop(0x18)  # reg 0x02 is 18 during the start-up move
+
+    def run_model(self, **how):
+        model = Model(**how)
+        with self.assertRaises(start.StartAborted) as raised:
+            start.cold_start(model, sleep=model.sleep, clock=model.clock)
+        return model, str(raised.exception)
+
+    def test_model_runs_clean_when_nothing_is_wrong(self):
+        model = Model(after_start=(0xD9, 0xD9, 0xF9, 0xF8, 0xD8))
+        result = start.cold_start(model, sleep=model.sleep, clock=model.clock)
+        self.assertIs(result["holder"], True)
+        self.assertEqual(model.sent.count(start.START), 1)
+        self.assertNotIn(self.STOP[0], model.sent)
+
+    def test_motor_running_after_the_registers(self):
+        # what the scanner did on 2026-12-07: status f1 after the first pass
+        model, why = self.run_model(status_after_init=0xF1)
+        self.assertIn("first register pass", why)
+        self.assertEqual(model.sent[-2:], start.emergency_stop(0x78))  # 78 from the base table
+        self.assertNotIn(start.START, model.sent)
+        self.assertEqual(len(model.sent), 20 + 2)  # the first pass, then only the stop
+
+    def test_motor_bit_never_comes_up(self):
+        model, why = self.run_model(after_start=(0xD8,))
+        self.assertIn("never came up", why)
+        self.assertEqual(model.sent[-3:], [start.START, *self.STOP])
+
+    def test_move_does_not_finish(self):
+        model, why = self.run_model(after_start=(0xD9,))
+        self.assertIn("did not finish", why)
+        self.assertEqual(model.sent[-3:], [start.START, *self.STOP])
+        self.assertLess(model.now, 4.0)
+
+    def test_motor_stops_short(self):
+        model, why = self.run_model(after_start=(0xD9, 0xD8))
+        self.assertIn("before the feed was finished", why)
+        self.assertEqual(model.sent[-3:], [start.START, *self.STOP])
+
+
+class ColdState(unittest.TestCase):
+    def test_power_on_states(self):
+        self.assertIsNone(start.cold_state_problem(0x00, 0x00, 0x8F, 0x48))  # holder at the slot
+        self.assertIsNone(start.cold_state_problem(0x00, 0x00, 0x8F, 0x40))  # no holder
+        self.assertIsNone(start.cold_state_problem(0x01, 0x00, 0x8F, 0x48))  # an interrupt byte waits
+        self.assertIn("power-on", start.cold_state_problem(0x02, 0x00, 0x8F, 0x48))
+
+    def test_initialised_states_are_refused(self):
+        for state in (
+            (0x01, 0x22, 0x00, 0xD0),  # 2026-12-07, after our init, holder pulled out
+            (0x00, 0x22, 0x00, 0xF0),  # after a vendor session, holder pulled out
+            (0x00, 0x22, 0x00, 0xF8),  # after a vendor session, holder in
+            (0x01, 0x22, 0x00, 0xD8),  # after our init
+        ):
+            self.assertIn("power-on", start.cold_state_problem(*state))
+
+    def test_running_motor_is_refused(self):
+        self.assertIn("motor is running", start.cold_state_problem(0x01, 0x22, 0x00, 0xF1))
+
+
+if __name__ == "__main__":
+    unittest.main()

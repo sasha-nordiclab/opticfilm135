@@ -1,0 +1,224 @@
+"""The vendor driver's front-end calibration, step for step: scan set-up and
+five single-line scans, with the gain and offset codes worked out from what
+the scans return (of135/afe.py).
+
+Written from the two recordings of a scan; tests/test_calibrate.py replays
+both, reads and pauses included. It follows the holder load (of135/load.py)
+and ends where the vendor switches the lamp off for its dark lines (`03 = 20`,
+sent here too, so the lamp is off afterwards).
+
+Each scan is one line with feed length 1 and reg 0x02 = 00: motor power is
+off, nothing moves. The status register still shows the motor bit while the
+chip counts its one step. A scan is refused unless this run itself wrote
+reg 0x02 = 00 last.
+
+Run on the scanner 2026-12-07 from the state the holder load leaves: levels
+and codes like those of the recordings (docs/protocol.md, "Whole session").
+It leaves reg 0x01 = 02, 0x02 = 00, 0x03 = 20, which is not the state `scan`
+or a second run starts from.
+"""
+
+from __future__ import annotations
+
+import struct
+import time
+
+from . import afe, init, session
+from .sequence import BUFEMPTY, LAMP, LOADER, PWRBIT, REG_STATUS, SCANFSH, START, Aborted, Sequence, Write
+
+STATUS_IDLE = PWRBIT | BUFEMPTY | SCANFSH | LOADER  # 0xd8; with the lamp on 0xdc
+REG31 = 0xF7
+REG32_TABLE, REG32_HOME = 0x9F, 0x9D
+DATA_READY_SECONDS = 1.0  # the vendor's limit for the first data of a scan
+SCAN_STOP_SECONDS = 5.0   # and for the end of it
+PAUSE_LAMP = 0.052        # after the lamp and standby writes
+PAUSE_SETTLE = 0.012      # before the status read that follows a scan or a block
+
+LINEGAIN = (0x14000, 0x14000, 0x14000)  # config, Positive and Negative alike
+
+# State the holder load leaves: (0x01, 0x02, 0x09, 0x31, 0x32, 0x33, 0x100),
+# read on the scanner 2026-12-07. Reg 0x03 and the lamp bit of 0x101 depend on
+# whether the load switched the lamp on.
+AFTER_LOAD_REGS = (0x01, 0x02, 0x09, 0x31, 0x32, 0x33, 0x100)
+AFTER_LOAD = (0x22, 0x1C, 0x00, REG31, REG32_HOME, 0x0E, 0xF0)
+
+
+def after_load_problem(state: tuple, reg03: int, status: int) -> str | None:
+    """Reason not to start, or None if the scanner is as the holder load
+    leaves it. `state` holds the values of AFTER_LOAD_REGS."""
+    lamp = {0x00: 0, 0x30: LAMP}.get(reg03)
+    if lamp is None:
+        return "reg 0x03 reads %02x, after the load it is 00 or 30" % reg03
+    if status != STATUS_IDLE | lamp:
+        return "reg 0x101 reads %02x, after the load it is %02x" % (status, STATUS_IDLE | lamp)
+    differ = ", ".join(
+        f"{reg:#05x} = {got:02x} (want {want:02x})"
+        for reg, got, want in zip(AFTER_LOAD_REGS, state, AFTER_LOAD)
+        if got != want
+    )
+    return "the scanner is not as the holder load leaves it: " + differ if differ else None
+
+
+def pixels(data: bytes) -> list[tuple[int, int, int]]:
+    """Image bytes -> (red, green, blue) per pixel."""
+    return list(struct.iter_unpack("<HHH", data))
+
+
+class FrontEnd(Sequence):
+    def __init__(self, io, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False):
+        """`lamp_on`: the lamp was switched on with the holder load."""
+        super().__init__(io, sleep, clock)
+        self.idle = STATUS_IDLE | (LAMP if lamp_on else 0)
+        self.lit = STATUS_IDLE | LAMP
+        self.reg02: int | None = None  # what this run last wrote to reg 0x02
+        self.lines: dict[str, bytes] = {}
+
+    # transfers
+
+    def send(self, ops) -> None:
+        for op in ops:
+            if op.value == 0x83:
+                for reg, value in zip(op.data[0::2], op.data[1::2]):
+                    if reg == 0x02:
+                        self.reg02 = value
+            self.io.control_out(op.value, op.index, op.data)
+
+    def text(self, *lines: str) -> None:
+        self.send([session._w(line) for line in lines])
+
+    def codes(self, first: int, values) -> None:
+        self.send(session._afe(first, values))
+
+    def start_scan(self, name: str, mode: int, motor_power: bool = False) -> float:
+        """Write the scan mode to reg 0x01 and start. Without `motor_power` the
+        start is refused unless this run wrote reg 0x02 = 00 last."""
+        self.where = name
+        if not motor_power and self.reg02 != 0x00:
+            raise Aborted(f"{name}: reg 0x02 was not written as 00 (motor power off) by this run")
+        self.io.control_out(0x83, 0, bytes([0x01, mode]), allow_scan_start=True)
+        t0 = self.clock()
+        self.io.control_out(START.value, START.index, START.data, allow_motor_start=True)
+        return t0
+
+    def wait_data(self, name: str, t0: float, least_words: int) -> None:
+        while self.read(REG_STATUS) & BUFEMPTY:
+            if self.clock() - t0 > DATA_READY_SECONDS:
+                raise Aborted(f"{name}: no data after {DATA_READY_SECONDS:.0f} s")
+        while self._valid_words() < least_words:
+            if self.clock() - t0 > DATA_READY_SECONDS:
+                raise Aborted(f"{name}: the buffer stays empty")
+
+    def wait_scan_stop(self, name: str, limit: float = SCAN_STOP_SECONDS) -> None:
+        t0 = self.clock()
+        while self.read(0x100) & 0x03:
+            if self.clock() - t0 > limit:
+                raise Aborted(f"{name}: the scan does not stop (reg 0x100)")
+
+    def scan_block(self, name: str, length: int, status_after: int) -> bytes:
+        """A scan with motor power off, read in one piece (the single lines and
+        the dark lines)."""
+        t0 = self.start_scan(name, 0x03)
+        try:
+            self.wait_data(name, t0, 3)
+            self.send(session._read(length)[:1])
+            data = self.io.bulk_in(length)
+            reply = self.io.control_in(0x8E, 0x0018, 1)
+            if reply != b"\x02":
+                raise Aborted(f"{name}: the read answered {reply.hex()}")
+        finally:
+            self.text("001=02")
+        self.wait_scan_stop(name)
+        self.read(0x100)
+        self.sleep(PAUSE_SETTLE)
+        self.expect(REG_STATUS, status_after)
+        return data
+
+    def scan_line(self, name: str, length: int) -> list[tuple[int, int, int]]:
+        """One single-line scan; returns its pixels."""
+        data = self.scan_block(name, length, self.lit)
+        self.lines[name] = data
+        return pixels(data)
+
+    def _valid_words(self) -> int:
+        return int.from_bytes(bytes(self.read(reg) for reg in (0x102, 0x103, 0x104, 0x105)), "big")
+
+    # the sequence
+
+    def steps(self) -> dict:
+        self._setup()
+        result = self._front_end()
+        self.where = "lamp off"
+        self.text("003=20")
+        return {**result, "lines": self.lines, "status": self.status}
+
+    def _setup(self) -> None:
+        self.expect(REG_STATUS, self.idle)
+        self.sleep(0.022)
+        self.expect(REG_STATUS, self.idle)
+        self.expect(REG_STATUS, self.idle)
+        self.buffer_state()
+        self.where = "scan set-up"
+        self.send(session._end_access(0x0D))
+        self.expect(REG_STATUS, self.idle)
+        self.text("003=30", "003=30")
+        self.write((0x31, self.expect(0x31, REG31) | 0x80))
+        self.sleep(PAUSE_LAMP)
+        self.send(session._end_access(0x0C))
+        self.text(*session.SCAN_MODE_TABLE)
+        self.send(Write(*init.write_afe(addr, value)) for addr, value in init.AFE_REGS)
+        self.expect(REG_STATUS, self.lit)
+        self.write((0x32, self.expect(0x32, REG32_TABLE) & ~0x02))
+        self.sleep(PAUSE_SETTLE)
+        for _ in range(3):
+            self.expect(REG_STATUS, self.lit)
+
+    def _black_pair(self, name: str, first: bool) -> tuple[list[int], list[int]]:
+        """Black level with all offsets at 0x80, then at 0xff."""
+        short = session.CAL_PIXELS * 6
+        self.codes(5, (afe.OFFSET_MIN_REF,) * 3)
+        if first:  # the first scan after the register table
+            self.sleep(0.011)
+            self.text("00d=05", "00d=05", "00d=07")
+        else:
+            self.text(*["00d=07"] * 3)
+        low = afe.black_level(self.scan_line(f"{name}, offsets 0x80", short))
+        self.codes(5, (afe.OFFSET_MAX_REF,) * 3)
+        self.text(*["00d=07"] * 3)
+        high = afe.black_level(self.scan_line(f"{name}, offsets 0xff", short))
+        if any(hi <= lo for lo, hi in zip(low, high)):
+            raise Aborted(f"{name}: black {low} at offset 0x80 and {high} at 0xff: the offset has no effect")
+        return low, high
+
+    def _front_end(self) -> dict:
+        self.where = "front end"
+        self.text(*session.CLOCK_BLOCK, *session.CAL_SHORT)
+        self.codes(2, (0, 0, 0))
+        black_unit = self._black_pair("black at unit gain", first=True)
+        pre_offsets, _ = afe.zero_offsets(*black_unit)
+        self.codes(5, map(afe.offset_register, pre_offsets))
+        self.expect(REG_STATUS, self.lit)
+        self.expect(REG_STATUS, self.lit)
+
+        self.text(*session.CLOCK_BLOCK, *session.CAL_LINE)
+        self.codes(2, (0, 0, 0))
+        self.text("00d=07", "00d=07")
+        white = afe.white_level(self.scan_line("white line", session.LINE_BYTES))
+        if min(white) < 0x1000:
+            raise Aborted(f"white line: level {white}, too dark for an open lamp")
+        gains = afe.gain_codes(white, LINEGAIN)
+        self.codes(2, gains)
+
+        self.text(session.CAL_SHORT_WINDOW)
+        black_gain = self._black_pair("black at the new gain", first=False)
+        offsets, dac_diff = afe.zero_offsets(*black_gain)
+        self.codes(5, map(afe.offset_register, offsets))
+        self.expect(REG_STATUS, self.lit)
+        self.expect(REG_STATUS, self.lit)
+        return {
+            "black_unit": black_unit, "pre_offsets": pre_offsets, "white": white, "gains": gains,
+            "black_gain": black_gain, "offsets": offsets, "dac_diff": dac_diff,
+        }
+
+
+def front_end(io, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False) -> dict:
+    return FrontEnd(io, sleep, clock, lamp_on).run()

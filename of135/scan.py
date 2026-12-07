@@ -1,0 +1,165 @@
+"""A whole scan as the vendor driver makes it, step for step: front-end
+calibration (of135/calibrate.py), 128 dark and 128 white lines with the two
+shading tables, the pass over the holder at 3600 dpi, the return of the holder.
+
+Written from the two recordings of a scan; tests/test_scan.py replays both,
+reads and pauses included, and of135/shading.py reproduces the vendor's tables
+from the lines of those recordings entry for entry. It follows the holder load
+(of135/load.py). The vendor's SPI flash write after the pass (a counter) is not
+sent.
+
+The dark and white lines are taken with motor power off. The pass runs the
+transport motor for about 200 s; the chip then brings the holder back by itself
+(reg 0x02 = 30 has AGOHOME), about 15 s. If the data stops coming or the holder
+is not back in time, the motor stop of of135/sequence.py is sent and the run
+ends; the holder then stays where it is.
+
+Not run on the scanner yet.
+"""
+
+from __future__ import annotations
+
+import time
+
+from . import afe, motor_tables, session, shading
+from .calibrate import PAUSE_SETTLE, STATUS_IDLE, FrontEnd
+from .sequence import FEEDFSH, REG_STATUS, Aborted, Write
+
+LINEDARK = 0x300   # config: black level asked for the dark lines
+PIXELDARK = 0x200  # and added for the white lines and the pass
+BLOCK = session.SHADING_LINES * session.LINE_BYTES
+PAUSE_LAMP_DARK = 0.3      # after the lamp is switched off
+PAUSE_AFTER_WHITE = 0.1    # before the scan bit is cleared
+RETURN_LIMIT_SECONDS = 25.0  # the holder was back 15.4 s after the last data in both recordings
+PAUSE_AFTER_RETURN = 0.52
+STATUS_BACK = STATUS_IDLE | FEEDFSH  # 0xf8
+
+
+def samples(data: bytes) -> list:
+    """Image bytes -> one sequence of samples per line."""
+    words = memoryview(data).cast("B").cast("H") if len(data) % 2 == 0 else None
+    n = session.LINE_PIXELS * 3
+    return [words[i : i + n] for i in range(0, len(words), n)]
+
+
+class Scan(FrontEnd):
+    def __init__(self, io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False):
+        """`sink(data)` takes the image data of the pass as it arrives."""
+        super().__init__(io, sleep, clock, lamp_on)
+        self.sink = sink
+        self.blocks: dict[str, bytes] = {}
+
+    def steps(self) -> dict:
+        self._setup()
+        result = self._front_end()
+        result.update(self._shading(result["offsets"], result["dac_diff"]))
+        result.update(self._pass())
+        result.update(self._return())
+        return {**result, "lines": self.lines, "blocks": self.blocks, "status": self.status}
+
+    def _upload_shading(self, entries) -> None:
+        wire, announced = shading.pack(entries)
+        split = len(wire) - 512  # the driver sends the last block on its own
+        self.send([session._setup(shading.ADDRESS, announced, True)])
+        self.io.bulk_out(wire[:split])
+        self.io.bulk_out(wire[split:])
+        reply = self.io.control_in(0x8E, 0x0018, 1)
+        if reply != b"\x02":
+            raise Aborted(f"{self.where}: table upload answered {reply.hex()}")
+
+    def _shading(self, offsets, dac_diff) -> dict:
+        dark_offsets = [afe.adjust_offset(o, LINEDARK, d) for o, d in zip(offsets, dac_diff)]
+        scan_offsets = [afe.adjust_offset(o, PIXELDARK, d) for o, d in zip(dark_offsets, dac_diff)]
+
+        self.where = "dark lines"
+        self.text("003=20")
+        self.sleep(PAUSE_LAMP_DARK)
+        self.text(*session.CLOCK_BLOCK, *session.CAL_DARK)
+        self.codes(5, map(afe.offset_register, dark_offsets))
+        data = self.blocks["dark lines"] = self.scan_block("dark lines", BLOCK, STATUS_IDLE)
+        dark = shading.level(samples(data))
+        self._upload_shading(shading.dark_entries(dark))
+
+        self.where = "white lines"
+        self.text("003=30")
+        self.codes(5, map(afe.offset_register, scan_offsets))
+        self.expect(REG_STATUS, self.lit)
+        self.sleep(PAUSE_SETTLE)
+        self.expect(REG_STATUS, self.lit)
+        self.text(*session.CLOCK_BLOCK, *session.CAL_WHITE)
+        t0 = self.start_scan("white lines", 0x23)
+        try:
+            self.wait_data("white lines", t0, 2)
+            self.send(session._read(BLOCK)[:1])
+            data = self.blocks["white lines"] = self.io.bulk_in(BLOCK)
+            reply = self.io.control_in(0x8E, 0x0018, 1)
+            if reply != b"\x02":
+                raise Aborted(f"white lines: the read answered {reply.hex()}")
+            self.sleep(PAUSE_AFTER_WHITE)
+        finally:
+            self.text("001=22")
+        self.expect(0x100, 0xF0)
+        self.expect(REG_STATUS, self.lit)
+        white = shading.level(samples(data))
+        self._upload_shading(shading.final_entries(dark, white))
+        return {"dark_offsets": dark_offsets, "scan_offsets": scan_offsets, "dark": dark, "white_lines": white}
+
+    def _pass(self) -> dict:
+        self.where = "pass, set-up"
+        self.expect(REG_STATUS, self.lit)
+        self.expect(0x100, 0xF0)
+        self.expect(REG_STATUS, self.lit)
+        self.text("00a=48", *session.CLOCK_BLOCK)
+        self.expect(REG_STATUS, self.lit)
+        fast, slow = motor_tables.pack(motor_tables.FAST_AT_SCAN), motor_tables.pack(motor_tables.SCAN)
+        for address in session.TABLE_FAST:
+            self.upload(address, fast)
+        self.expect(REG_STATUS, self.lit)
+        for address in session.TABLE_SCAN:
+            self.upload(address, slow)
+        self.sleep(0.014)
+        self.text("003=30", *session.PASS)
+        t0 = self.start_scan("pass", 0x23, motor_power=True)
+        try:
+            self.wait_data("pass", t0, 3)
+            left = session.SCAN_LINES * session.LINE_BYTES
+            while left:
+                n = min(left, session.READ_CHUNK)
+                self.send(session._read(n)[:1])
+                self.sink(self.io.bulk_in(n))
+                left -= n
+        except BaseException:
+            self.stop()
+            raise
+        seconds = self.clock() - t0
+        self.data_end = self.clock()
+        self.where = "pass, end"
+        self.send([Write(0x8D, 0, b"\x00")])
+        reply = self.io.control_in(0x8E, 0x0018, 1)
+        if reply != b"\x02":
+            raise Aborted(f"pass: the end of the read answered {reply.hex()}")
+        self.read(REG_STATUS)
+        self.text("003=20", "001=22")
+        return {"pass_seconds": seconds}
+
+    def _return(self) -> dict:
+        self.where = "holder coming back"
+        t0 = self.data_end  # the chip turns the holder round when the last line is taken
+        while self.read(0x100) & 0x03:
+            if self.clock() - t0 > RETURN_LIMIT_SECONDS:
+                self.stop()
+                raise Aborted("the holder is not back after %.0f s" % RETURN_LIMIT_SECONDS)
+        seconds = self.clock() - t0
+        self.read(0x100)
+        self.sleep(0.013)
+        self.expect(REG_STATUS, STATUS_BACK)
+        self.sleep(PAUSE_AFTER_RETURN)
+        self.read(0x06)
+        self.where = "after the pass"
+        self.text("002=30", *session.AFTER_MOVE)
+        self.expect(REG_STATUS, STATUS_BACK)
+        return {"return_seconds": seconds}
+
+
+def scan(io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False) -> dict:
+    return Scan(io, sink, sleep, clock, lamp_on).run()

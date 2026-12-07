@@ -1,0 +1,80 @@
+"""Frame cutting and the TIFF writer, on made-up data (no recording needed)."""
+
+import struct
+import tempfile
+import unittest
+from array import array
+from pathlib import Path
+
+from of135 import frames, tiff
+
+W = frames.WIDTH
+
+
+def made_up(lines: int) -> memoryview:
+    """Sample value = line * 100 + colour for pixel 7, pixel number elsewhere."""
+    data = array("H", bytes(lines * W * 6))
+    for line in range(lines):
+        for p in range(W):
+            base = (line * W + p) * 3
+            data[base : base + 3] = array("H", [p % 60000] * 3)
+        base = (line * W + 7) * 3
+        data[base : base + 3] = array("H", [line * 100, line * 100 + 1, line * 100 + 2])
+    return frames.words(data.tobytes())
+
+
+class Rows(unittest.TestCase):
+    def test_picture_is_the_pass_turned_with_colours_on_one_line(self):
+        s = made_up(30)
+        self.assertEqual(frames.line_count(s), 30)
+        got = [struct.unpack("<12H", r) for r in frames.rows(s, 2, 6, 6, 9)]
+        self.assertEqual(len(got), 3)                 # pixels 6, 7, 8
+        self.assertEqual(got[0], (6,) * 12)
+        self.assertEqual(got[2], (8,) * 12)
+        # pixel 7, lines 2..5: red from 24 lines on, green from 12, blue from the line itself
+        self.assertEqual(got[1], (2600, 1401, 202, 2700, 1501, 302, 2800, 1601, 402, 2900, 1701, 502))
+
+
+class Edges(unittest.TestCase):
+    def level(self, lit):
+        return lambda i: 9000 if i in lit else 620
+
+    def test_edges_are_taken_from_the_data(self):
+        self.assertEqual(frames._edges(self.level(range(1010, 1990)), 1000, 2000, 50), (1010, 1990))
+        self.assertEqual(frames._edges(self.level(range(980, 2030)), 1000, 2000, 50), (980, 2030))
+
+    def test_an_edge_that_is_not_found_keeps_its_place(self):
+        self.assertEqual(frames._edges(self.level(()), 1000, 2000, 50), (1000, 2000))           # dark film
+        self.assertEqual(frames._edges(self.level(range(0, 3000)), 1000, 2000, 50), (1000, 2000))  # no bars seen
+        self.assertEqual(frames._edges(self.level(range(1010, 3000)), 1000, 2000, 50), (1010, 2000))
+
+
+class Tiff(unittest.TestCase):
+    def test_file_layout(self):
+        rows = [struct.pack("<6H", 1, 2, 3, 4, 5, 6), struct.pack("<6H", 7, 8, 9, 10, 11, 12)]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "t.tif"
+            tiff.write(path, 2, 2, rows, 3600)
+            data = path.read_bytes()
+            with self.assertRaises(ValueError):
+                tiff.write(path, 2, 3, rows, 3600)
+            with self.assertRaises(ValueError):
+                tiff.write(path, 3, 2, rows, 3600)
+        order, magic, at = struct.unpack_from("<2sHL", data)
+        self.assertEqual((order, magic, at), (b"II", 42, 8))
+        (count,) = struct.unpack_from("<H", data, at)
+        tags = {}
+        for i in range(count):
+            tag, kind, n, value = struct.unpack_from("<HHLL", data, at + 2 + 12 * i)
+            tags[tag] = (kind, n, value & 0xFFFF if kind == 3 and n == 1 else value)
+        self.assertEqual(list(tags), sorted(tags))  # TIFF wants them in order
+        self.assertEqual([tags[t][2] for t in (256, 257, 259, 262, 277, 278, 279, 284, 296)], [2, 2, 1, 2, 3, 2, 24, 1, 2])
+        self.assertEqual(struct.unpack_from("<3H", data, tags[258][2]), (16, 16, 16))
+        self.assertEqual(struct.unpack_from("<2L", data, tags[282][2]), (3600, 1))
+        self.assertEqual(struct.unpack_from("<2L", data, tags[283][2]), (3600, 1))
+        self.assertEqual(data[tags[273][2] :], b"".join(rows))
+        self.assertEqual(struct.unpack_from("<L", data, at + 2 + 12 * count), (0,))
+
+
+if __name__ == "__main__":
+    unittest.main()

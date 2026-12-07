@@ -24,7 +24,19 @@
 #include <string.h>
 #include <unistd.h>
 
-#define BULK_IN_KEEP_LIMIT (64u * 1024u * 1024u)  // image data after this is not stored
+// Image data after this many bytes is not stored. 64 MB unless the environment
+// has OF135_TRACE_KEEP_MB (a full 3600 dpi pass is 1.1 GB: use 2048).
+#define BULK_IN_KEEP_DEFAULT_MB 64u
+
+static uint64_t bulk_in_keep_limit(void) {
+    static uint64_t limit;
+    if (!limit) {
+        const char *e = getenv("OF135_TRACE_KEEP_MB");
+        unsigned long mb = e ? strtoul(e, NULL, 10) : 0;
+        limit = (uint64_t)(mb ? mb : BULK_IN_KEEP_DEFAULT_MB) * 1024u * 1024u;
+    }
+    return limit;
+}
 
 static FILE *g_log, *g_bulk;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -59,7 +71,7 @@ static void log_bulk(int in, UInt8 pipe, const void *buf, UInt32 len, IOReturn r
     if (!g_log) return;
     pthread_mutex_lock(&g_lock);
     int keep = g_bulk && buf && len && ret == kIOReturnSuccess &&
-               (!in || g_bulk_in_kept + len <= BULK_IN_KEEP_LIMIT);
+               (!in || g_bulk_in_kept + len <= bulk_in_keep_limit());
     fprintf(g_log, "t=%.6f BULK %s pipe=%u len=%u ret=%x off=", now(), in ? "IN" : "OUT", pipe,
             len, ret);
     if (keep) {
@@ -104,6 +116,42 @@ static IOReturn dev_DeviceRequestTO(void *self, IOUSBDevRequestTO *r) {
     IOUSBDevRequest plain = {r->bmRequestType, r->bRequest, r->wValue, r->wIndex,
                              r->wLength, r->pData, r->wLenDone};
     log_ctl(&plain, ret, r->wLenDone);
+    return ret;
+}
+
+// Calls that carry no data but change the device's state: logged as NOTE lines.
+#define DEV_CALL0(name)                                         \
+    static IOReturn dev_##name(void *self) {                    \
+        IOReturn ret = g_dev_orig->name(self);                  \
+        log_note("NOTE device " #name " ret=%x", ret);          \
+        return ret;                                             \
+    }
+DEV_CALL0(USBDeviceOpen)
+DEV_CALL0(USBDeviceOpenSeize)
+DEV_CALL0(USBDeviceClose)
+DEV_CALL0(ResetDevice)
+
+static IOReturn dev_SetConfiguration(void *self, UInt8 config) {
+    IOReturn ret = g_dev_orig->SetConfiguration(self, config);
+    log_note("NOTE device SetConfiguration %u ret=%x", config, ret);
+    return ret;
+}
+
+static IOReturn dev_GetConfiguration(void *self, UInt8 *config) {
+    IOReturn ret = g_dev_orig->GetConfiguration(self, config);
+    log_note("NOTE device GetConfiguration -> %u ret=%x", config ? *config : 0, ret);
+    return ret;
+}
+
+static IOReturn dev_USBDeviceSuspend(void *self, Boolean suspend) {
+    IOReturn ret = g_dev_orig->USBDeviceSuspend(self, suspend);
+    log_note("NOTE device USBDeviceSuspend %u ret=%x", suspend, ret);
+    return ret;
+}
+
+static IOReturn dev_USBDeviceReEnumerate(void *self, UInt32 options) {
+    IOReturn ret = g_dev_orig->USBDeviceReEnumerate(self, options);
+    log_note("NOTE device USBDeviceReEnumerate %x ret=%x", (unsigned)options, ret);
     return ret;
 }
 
@@ -172,6 +220,27 @@ static IOReturn if_ReadPipeAsyncTO(void *self, UInt8 pipe, void *buf, UInt32 siz
 
 // ---- plug-in objects: catch QueryInterface ----------------------------------
 
+#define IF_CALL0(name)                                          \
+    static IOReturn if_##name(void *self) {                     \
+        IOReturn ret = g_if_orig->name(self);                   \
+        log_note("NOTE interface " #name " ret=%x", ret);       \
+        return ret;                                             \
+    }
+#define IF_CALL1(name)                                          \
+    static IOReturn if_##name(void *self, UInt8 arg) {          \
+        IOReturn ret = g_if_orig->name(self, arg);              \
+        log_note("NOTE interface " #name " %u ret=%x", arg, ret); \
+        return ret;                                             \
+    }
+IF_CALL0(USBInterfaceOpen)
+IF_CALL0(USBInterfaceOpenSeize)
+IF_CALL0(USBInterfaceClose)
+IF_CALL1(SetAlternateInterface)
+IF_CALL1(AbortPipe)
+IF_CALL1(ResetPipe)
+IF_CALL1(ClearPipeStall)
+IF_CALL1(ClearPipeStallBothEnds)
+
 enum { KIND_DEVICE, KIND_INTERFACE };
 static IOCFPlugInInterface *g_plug_orig[2];
 static IOCFPlugInInterface g_plug_vt[2];
@@ -185,6 +254,14 @@ static void wrap_usb_object(int kind, void *obj) {
             memcpy(&g_dev_vt, g_dev_orig, sizeof g_dev_vt);
             g_dev_vt.DeviceRequest = dev_DeviceRequest;
             g_dev_vt.DeviceRequestTO = dev_DeviceRequestTO;
+            g_dev_vt.USBDeviceOpen = dev_USBDeviceOpen;
+            g_dev_vt.USBDeviceOpenSeize = dev_USBDeviceOpenSeize;
+            g_dev_vt.USBDeviceClose = dev_USBDeviceClose;
+            g_dev_vt.ResetDevice = dev_ResetDevice;
+            g_dev_vt.SetConfiguration = dev_SetConfiguration;
+            g_dev_vt.GetConfiguration = dev_GetConfiguration;
+            g_dev_vt.USBDeviceSuspend = dev_USBDeviceSuspend;
+            g_dev_vt.USBDeviceReEnumerate = dev_USBDeviceReEnumerate;
         }
         if (*slot != g_dev_orig) { log_note("NOTE unexpected device table, not wrapped"); return; }
         *slot = &g_dev_vt;
@@ -203,6 +280,14 @@ static void wrap_usb_object(int kind, void *obj) {
             g_if_vt.ReadPipeAsync = if_ReadPipeAsync;
             g_if_vt.WritePipeAsync = if_WritePipeAsync;
             g_if_vt.ReadPipeAsyncTO = if_ReadPipeAsyncTO;
+            g_if_vt.USBInterfaceOpen = if_USBInterfaceOpen;
+            g_if_vt.USBInterfaceOpenSeize = if_USBInterfaceOpenSeize;
+            g_if_vt.USBInterfaceClose = if_USBInterfaceClose;
+            g_if_vt.SetAlternateInterface = if_SetAlternateInterface;
+            g_if_vt.AbortPipe = if_AbortPipe;
+            g_if_vt.ResetPipe = if_ResetPipe;
+            g_if_vt.ClearPipeStall = if_ClearPipeStall;
+            g_if_vt.ClearPipeStallBothEnds = if_ClearPipeStallBothEnds;
         }
         if (*slot != g_if_orig) { log_note("NOTE unexpected interface table, not wrapped"); return; }
         *slot = &g_if_vt;

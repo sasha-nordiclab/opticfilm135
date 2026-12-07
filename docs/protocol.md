@@ -41,9 +41,10 @@ sends `0x04` and `0x0C` **[135i]**, and on this scanner register reads with
 The register read has a second form in the driver (`wValue 0x8A`,
 `wIndex (reg << 8) | 0x0A`) that the normal path does not select. **[mac]**
 
-The GPIO read returns `0x00` on this scanner and on one other OpticFilm 135,
-`0x01` on the 135i. **[hw] [135i]** The 135i project calls this value "chip id";
-SANE's genesys backend names request `0x8A` `GPIO_READ`.
+The GPIO read returns `0x00` on this scanner after power-on and `0x01` after
+init, so it reflects state, not the model. **[hw]** The 135i project calls this
+value "chip id" and reports `0x01`; SANE's genesys backend names request `0x8A`
+`GPIO_READ`.
 
 Image and table data use bulk endpoints (`0x81` IN, `0x02` OUT), buttons and
 sensor events the interrupt endpoint `0x83`. **[135i]** Not verified here.
@@ -139,13 +140,472 @@ What the trace shows, by time:
 | 250 | Stop |
 | 634.5 | On quit: one move of 3090 steps |
 
-Every motor move in the trace has the same shape: write reg 0x02 and the feed
-registers 0x3d-0x3f, send two 512-byte tables over bulk OUT (each announced by a
-`0x82` descriptor), write `0x0f = 01`, then poll reg 0x101. What the bits of
-0x101 mean during a move is not worked out yet; values seen: d8, d9, d1, f9,
-f1, f8, f0, dc, cd, c9, ed, e9.
-
 The transfers match the wire format above, with `bRequest = 0xA0` throughout.
+
+## Register names
+
+The register map matches the GL124 map in SANE's genesys backend
+(`gl124_registers.h`, `low.cpp`), which also reads status at 0x101 for GL124 and
+GL128. Names below are SANE's; that they mean the same on this chip is inferred
+from the trace, bit by bit where noted. **[hw]**
+
+| Register | Bits |
+|---|---|
+| 0x01 | SCAN 0x01 |
+| 0x02 | ACDCDIS 0x40, AGOHOME 0x20, MTRPWR 0x10, FASTFED 0x08, MTRREV 0x04 |
+| 0x03 | XPASEL 0x20, LAMPPWR 0x10 |
+| 0x09 | BACKSCAN 0x08 |
+| 0x0f | write 01 to start a move or scan |
+| 0x3d-0x3f | FEEDL, number of steps, big-endian |
+| 0x100 | MOTMFLG 0x02, DATAENB 0x01 |
+| 0x101 | PWRBIT 0x80, BUFEMPTY 0x40, FEEDFSH 0x20, SCANFSH 0x10, HOMESNR 0x08, LAMPSTS 0x04, FEBUSY 0x02, MOTORENB 0x01 |
+
+Seen in the trace: MOTORENB is set exactly while a move runs; FEEDFSH appears
+about 0.14 s before a counted move ends and stays; LAMPSTS is set after
+`0x03 = 30`; PWRBIT is clear after power-on (0x101 = 40 or 48) and set after
+init (d8). HOMESNR is the bit the vendor config calls the loader sensor
+(`LoaderSensorReg = 0x101,0x08`).
+
+The loader sensor follows the holder at the slot. Read-only watch on
+2026-12-07, scanner just powered on, motor off, the owner pushing the holder in
+and pulling it out by hand several times: 0x101 switched between 40 and 48 six
+times each way, and with it reg 0x100 bit 7 (70 / f0) and reg 0x32 bit 2
+(82 / 86); gpio, 0x31 and 0x02 did not change. The watch began with the holder
+out and 0x101 = 40, so the bit set means a holder is at the slot. **[hw]**
+All earlier d8 / 48 readings (the vendor trace at start, our first init) were
+therefore taken with a holder inserted.
+
+## Holder moves
+
+The trace has four holder moves and eight short scan-type starts (calibration
+and the scan). Each holder move: write reg 0x02 and FEEDL (with `0xae = 00,
+0xaf = ff`), send the same 512-byte table twice (to 0x1000c000 and 0x10010000,
+each announced by a `0x82` descriptor, each followed by a read of `0x8e` index
+0x18 that returns 02), write `0x0f = 01`, poll 0x101 until MOTORENB clears.
+
+| t, s | When | 0x09 | 0x02 | Steps | 0x101 during the move | Duration |
+|---|---|---|---|---|---|---|
+| 1.05 | app start, holder at the slot | 08 | 18 | 6690 | d9, f9, ends f8 | 1.67 s |
+| 25.71 | after signal 0x08 | 00 | 18 | 6690 | d9, HOMESNR drops at 0.70 s (d1), f1, ends f0 | 1.68 s |
+| 27.39 | right after | 00 | 1c | 71490 | d1, HOMESNR returns at 1.01 s (d9), ends d8 | 1.12 s |
+| 634.50 | app quit | 08 | 18 | 3090 | d9, f9, ends f8 | 0.92 s |
+
+Reading of this, not yet tested by sending anything:
+
+- Load is two moves. The first runs its full 6690 steps and the loader sensor
+  changes on the way. The second has MTRREV set and a step count far larger
+  than it uses: it stops 0.12 s after the sensor comes back, without FEEDFSH.
+  So the second move ends on the sensor, not on the count.
+- The moves at start and at quit have BACKSCAN set and run their full count
+  with the sensor unchanged.
+- After the start-up move the driver writes `0x09 = 00` and
+  `0x02 = 58, FEEDL = 1`.
+
+The table is 256 little-endian 16-bit step periods, falling from 60606 to 833
+(an acceleration ramp). The three moves of the first minute use one table; the
+move at quit uses another (37878 down to 520), sent after the scan changed the
+clock settings. How the driver computes the table from `Motor/Curve =
+30,3000,180` is not worked out; the captured tables are in
+`captures/2026-12-06-usbtrace-3600/bulk-out/` (out-00 and out-15).
+
+Scan-type starts set SCAN in reg 0x01 before `0x0f = 01`, use FEEDL = 1, and
+are followed by polls of 0x100 and bulk reads; they are not analysed here.
+
+## Vendor start with no holder (2026-12-07)
+
+`captures/2026-12-07-no-holder-start/usb.log`: scanner just powered on, no
+holder, application started, left idle about ten seconds, quit. Quiet. **[hw]**
+
+- The two start-up passes are the same transfers as with a holder. After them
+  0x101 reads d0 (d8 with a holder) and 0x31 reads ff (f7 with a holder).
+- The standby and sensor block (see "Cold start, step by step") follows as
+  usual: `31 = 7f`, back to ff; `32 = 99`, and
+  with that 0x101 reads d8 and 0x32 reads 9d; `36 = fc`, `33 = 8e`; `32 = 9f`,
+  0x101 reads d0 again, 0x32 reads 9b and is written back as 9b.
+- **There is no start-up move.** No `09 = 08`, no table upload, no `0f = 01`:
+  the driver goes straight to the closing writes (`0x8c` twice, 0x0b/0x13/0x0b,
+  `03 = 00`, `31 = ff`). The start-up move is made only when the loader sensor
+  shows a holder.
+- Reg 0x02 stays at 78 from the base table; `02 = 58` is not written.
+- On quit: `03 = 00`, the sensor block once more, 0x31 left at 7f (standby), then three
+  standard requests on endpoints 0x81, 0x02, 0x83 (clear halt). The chip stays
+  initialised (gpio 01) after the application is gone.
+
+## Image data
+
+Worked out offline from the scan in `captures/2026-12-06-usbtrace-3600` (start at
+t = 40.668 s) and the bulk data stored with it. **[trace]**
+
+Geometry registers written before the start, names as in SANE's GL124:
+
+| Register | Value | Meaning |
+|---|---|---|
+| 0x82-0x84 STRPIXEL | 35 | first pixel |
+| 0x85-0x87 ENDPIXEL | 5219 | so 5184 pixels per line |
+| 0x25-0x27 LINCNT | 36219 | lines |
+| 0x2c-0x2d DPISET | 1200 | with 0x05 = 40 |
+| 0x7d-0x7f LPERIOD | 14000 | |
+| 0x04 | 42 | 16 bit |
+| 0x01 | 23 | scan, shading applied in the chip (DVDSET); the calibration scans use 03 |
+| 0x02 | 30 | motor power and AGOHOME |
+| 0x03 | 30 | lamp on |
+
+The data is read in requests of 497664 bytes (`0x82` descriptor, address
+0x10000000, then bulk IN on endpoint 0x81) about every 90 ms; 2263 full requests
+and one of 342144 bytes: 1 126 555 776 bytes = 36219 lines x 31104 bytes, to the
+byte.
+
+Line format:
+
+- 5184 pixels, each three samples, each a little-endian unsigned 16-bit number
+  (31104 bytes per line). The first 31 pixels are covered (dark).
+- The three samples of a pixel come from three sensor rows that see the film
+  12 lines apart: sample 0 sees a given place 24 lines after sample 2, sample 1
+  12 lines after. The vendor config has `LineSpace = -24` at `UnitDPI = 7200`.
+  Shifting the samples by 24, 12 and 0 lines removes the colour fringes
+  (`tools/scandata.py`, picture in `scan-head-preview.png`).
+- Sample 0 is red, sample 1 green, sample 2 blue (`PixelBGR = 0` in the config).
+  Checked on a full pass of a colour negative: the orange film base comes out
+  orange, and the vendor's pictures match channel for channel.
+
+One pass covers the whole holder. 36219 lines at 3600 per inch are 255 mm; the
+vendor application cut six pictures of 4926 x 3456 pixels (16 bit, 3600 dpi) out
+of that pass. Across, 5184 pixels are 36.6 mm, of which 3456 are kept.
+
+The first recording kept only the first 64 MB of image data (1888 lines, the
+leading edge of the holder). The second, `captures/2026-12-07-full-strip-3600`
+(`OF135_TRACE_KEEP_MB=2048`, colour negative scanned in the application's
+positive mode), has the whole pass; its 1.1 GB of bulk data is not in the
+repository. Same geometry: 5184 pixels, 36219 lines. **[trace]**
+
+Compared with the six TIFF files the application saved from that pass:
+
+- A saved picture is the raw pass transposed: picture x = line number, picture
+  y = pixel number, no mirroring. Picture 1 (4945 x 3468) starts at raw line
+  3625, pixel 936 (lines counted after the colour shift).
+- The six pictures start near lines 3624, 8992, 14352, 19720, 25080, 30456: a
+  step of about 5366 lines, the 38 mm frame pitch of 35 mm film. All start at
+  pixel 936-952 and are 3468 pixels high; widths vary by a few pixels (4932 to
+  4945), so the application finds the frames in the image.
+- Fine detail matches (correlation 0.96-0.995 per picture at 1/8 size, 0.99 at
+  full size for picture 1). The values are not the raw ones: the application
+  applies a separate tone curve to each channel, close to a power law (for
+  picture 1 about raw^0.71 for red, raw^1.05 for green, raw^1.5 for blue), and
+  a 3x3 matrix fits worse than those curves. With the curve taken out, 1-3 % of
+  the signal is left unexplained, about the size of the pixel noise. How the
+  curves are chosen is not worked out; that is the application's own processing
+  and not part of the scanner protocol.
+
+The holder itself shows in the data (green, middle of the line, same pass): its
+bars read about 620, film 3400 and more, open light before the first bar 65535.
+The six windows are lines 3545-8661, 8917-14025, 14293-19398, 19672-24764,
+25046-30130, 30408-35494 (after the colour shift) and pixels 942-4432: about
+5100 x 3490, with bars of about 260 lines between them. The vendor's pictures
+start 35-80 lines inside these windows. The leading edges of the holder (lines
+about 550, 950, 1810) lie within 9 lines of each other in the two recordings,
+so a loaded holder comes to rest at the same place. `of135/frames.py` cuts the
+windows, looking for each edge within 120 lines (60 pixels) of these places,
+and writes them as 16-bit TIFF with the raw values (`of135/tiff.py`); no tone
+curve, no inversion of negatives.
+
+## Calibration
+
+Before every scan the driver calibrates with the holder loaded; the sensor then
+looks past the leading edge of the holder at open light. Steps as seen in both
+scan traces (times of `captures/2026-12-07-full-strip-3600`), all with
+`0x0f = 01` and reg 0x01 = 03 unless noted. **[trace]**
+
+| t, s | Pixels x lines | Lamp (0x03) | Front end | What it gives |
+|---|---|---|---|---|
+| 34.89 | 512 x 1 | 30 on | gain codes 0, offsets +128 | level at one offset |
+| 34.96 | 512 x 1 | on | offsets +255 | level at another: slope of the offset DAC; coarse offsets set (here +3, -7, -4) |
+| 35.05 | 5184 x 1 | on | gain codes 0 | white level; gain codes set (here 47, 37, 43) |
+| 35.12 | 512 x 1 | on | offsets +128 | as the first pair, |
+| 35.19 | 512 x 1 | on | offsets +255 | now with the gains: offsets set again |
+| 35.57 | 5184 x 128 | 20 off, after 0.3 s | offsets 17, 22, 20 | dark lines |
+| 36.39 | 5184 x 128, 0x01 = 23 | 30 on | offsets 26, 34, 30 | white lines, taken with the dark table loaded |
+
+Front end: three gain registers (address 2, 3, 4, six bits) and three offset
+registers (5, 6, 7, nine bits, bit 8 = minus), written through 0x51/0x5d/0x5e.
+Gain code G gives 6 / (1 + 5 (63 - G) / 63): codes 47, 37, 43 are 2.64, 1.96,
+2.32, the numbers the driver stores as `Output - AnalogAutoGain_3600`. That
+formula is the one of Analog Devices' AD9826 family.
+
+### From levels to codes
+
+`of135/afe.py`, `tests/test_afe.py`. Read from the vendor driver decompiled
+with Ghidra (`tools/ghidra/DecompileByName.java`; the C output is in
+`local/ghidra/c/`, not in git) **[mac]**, and it reproduces every front-end
+code of both scan traces exactly **[trace]**. Not yet run on the scanner by our
+code.
+
+How a calibration line becomes a level:
+
+- Black, `CScan::ScanDark`: per channel the mean (integer) of the covered
+  pixels at the start of the line, config `OpticalBlack` = "5,17": 17 pixels
+  from the fifth. The lamp stays on; these pixels are dark anyway.
+- White, `CScan::ScanWhite(…, 4)`: per channel the largest mean (integer) of
+  four neighbouring pixels, blocks counted from pixel 0.
+
+Steps, in the order of the table above (`CScan::Calibration` calls
+`ZeroOffset`, `MaximizeGain`, `DarkShading`, `WhiteShading`):
+
+1. `ZeroOffset`: gain codes 0. Black at offset 0x80 (`MinRefDAC`) = b0, at
+   0xff (`MaxRefDAC`) = b1. `SetRefDAC` keeps diff = b1 - b0 (1 if zero).
+   `AdjustOffset(-b1)`: offset = 255 + (-b1 x 127) / diff, C integer division,
+   clamped to +-255; a negative offset is written as 0x100 + magnitude. Trace:
+   b0 2544, 2642, 2583, b1 5112, 5117, 5068 give +3, -7, -4.
+2. `MaximizeGain`, white line with these offsets and gain codes 0: gain =
+   `LINEGAIN` / white (0x14000 = 81920 for all three), code =
+   int(75.6 - 75.6 / gain) clamped to 0..63 (`CAfe::Gain(double&)`, type 1).
+   Trace: white 30990, 41294, 34843 give 2.643, 1.984, 2.351 and codes 47, 37,
+   43. The target is above full scale, as with the shading table.
+3. `MaximizeGain` goes on: the black pair of step 1 again, now at the new
+   gains; the same formula gives the offsets that bring black to zero (trace:
+   +3, +3, +4) and a new diff per channel (6827, 5060, 5990).
+4. `DarkShading`, before its dark lines: `AdjustOffset(LINEDARK)`, offset +=
+   0x300 x 127 / diff: +14, +19, +16, so 17, 22, 20. The lamp goes off, motor
+   power off, 0.3 s wait.
+5. `DarkShading`, after them: `AdjustOffset(PIXELDARK)`, offset += 0x200 x 127
+   / diff: +9, +12, +10, so 26, 34, 30. These stay for the white lines and the
+   scan. (For a CIS sensor the driver adds the largest dark entry to
+   `PIXELDARK`; for this scanner that term is zero.)
+
+Other things read on the way:
+
+- Front-end type: `CAfe::AfeIs` reads reg 0x0a; top bits 01 (start-up writes
+  0x0a = 48) select type 1, or 3 if the config sets `HT8236`. Type 3 differs
+  only in its top gain (5.85 instead of 6).
+- The config has no `ADInputRange`, so `AdjustOffset` uses the measured diff.
+  With it the step would be delta x range[1] / (gain x range[0] x 256).
+- `CAfe::MeasureOffset(level)` (level x (InputRng + 1) x 5.0 / (192.0 x gain))
+  is not what gives the steps of 4 and 5: its results are one count too high.
+- `WhiteShading` calls `CAfe::AdjustGain(percent)` with `POSTGAIN` (100, 100,
+  100): no change. It logs `PreLineAutoGain` / `PostLineAutoGain`.
+- `SetDarkShading` writes dark + config `AddDark` and gain 0x4000 (0x2000 if
+  the chip's GAIN4 bit is clear), then `SmoothDarkShading` if
+  `PixelDarkFilter` asks for it.
+- Each sample of the 128 dark or white lines is reduced by a trimmed mean
+  (config `PixelDarkFilter` and `PixelGainFilter`, both "128,16,16"): the 16
+  largest and the 16 smallest values are dropped, the other 96 averaged,
+  rounding down.
+- Not read: `CScan::NegativeCalibration`.
+
+Shading table (`of135/shading.py`, `tests/test_shading.py`): uploaded to
+0x10014000 after the dark lines and again after the white lines.
+
+- One entry per sample of the line, in line order: dark, gain, both
+  little-endian uint16; 15552 entries. The chip computes
+  (raw - dark) x gain / 0x4000.
+- On the wire, blocks of 512 bytes: 126 entries and 8 ignored bytes. The `0x82`
+  descriptor announces 0xf6d8 bytes (123 blocks and 54 entries); the driver
+  sends 124 whole blocks (62976 + 512 bytes).
+- First upload: dark = the trimmed mean of the 128 dark lines (above), every
+  gain 0x4000.
+- Second upload: same dark; gain = min(floor(0x4000 x target / white), 0xffff),
+  0xffff where white is 0; white = the trimmed mean of the 128 white lines
+  (which the chip has already corrected with the first table), target =
+  `PIXELGAIN` of the mode (0x14000 for red and green, 0x15000 for blue). The 31
+  covered pixels at the start of the line come out as 0xffff. Computed from the
+  lines of the two recordings, both tables of both come out equal to the
+  driver's, entry for entry (`shading.level`, `dark_entries`, `final_entries`).
+- The target is above full scale (1.25 and 1.31 times), so open light clips at
+  65535 and film, which is darker, uses the range.
+
+## Cold start, step by step
+
+`of135/start.py` is the vendor's start as code; `tests/test_start.py` runs it
+against four recordings of the vendor application (three with a holder, one
+without) with the recording standing in for the scanner. Every transfer the
+code makes is the next one in the recording, reads included, and every pause of
+the vendor's is there within 4 ms. Left out are the SPI flash requests and the
+interrupt endpoint. Not run on the scanner. **[trace]**
+
+Before its first transfer the vendor calls `USBDeviceOpen`, `SetConfiguration 1`,
+`USBInterfaceOpen`, waits 100 ms and calls `USBDeviceClose`.
+
+| Step | Transfers | Pause after |
+|---|---|---|
+| look | read GPIO (00), read 0x03 twice (8f) | |
+| registers, first pass | `0e = 00`, base table, 0x114/0x115, `0x8c` twice, 0x0b/0x13/0x0b; flash identification | 100 ms |
+| front end | `0a = 48`, eight front-end writes | 53 ms |
+| status | read 0x101: d8 with a holder, d0 without | 100 ms |
+| registers, second pass | base table, 0x114/0x115, `0x8c` twice, 0x0b/0x13/0x0b; flash identification, six flash blocks read | (13 ms of flash reads) |
+| lamp, front end | read 0x101 twice, `03 = 00`, eight front-end writes, read `0x8e` index 0 (00) | |
+| standby | read 0x31, write it with bit 7 clear; read, write with bit 7 set | 11 ms in between |
+| home sensor | read 0x32, write with bit 1 clear; read 0x101 (d8 in every recording) | |
+| lights | `36 = fc`, `33 = 8e` | |
+| loader sensor | read 0x32, write with bit 1 set; read 0x101: bit 3 = holder at the slot | |
+| start-up move, only with a holder | `09 = 08`; `02 = 18, ae = 00, af = ff`, FEEDL = 6690; table to 0x1000c000 and 0x10010000; `0f = 01`; read 0x101 until the motor bit clears (1.67 s) | 11 ms |
+| | `09 = 00` | |
+| interrupt select | read 0x32, write with bit 0 set (already set) | |
+| idle | read 0x03 (00); after a move `02 = 58`, FEEDL = 1, LPERIOD = 30000, `1c = 00`, 0x8a to 0x92 = 00 | |
+| | `0x8c` twice, 0x0b/0x13/0x0b, read `0x8e` index 0, read 0x101, `03 = 00` | |
+| standby | read 0x31, write with bit 7 set (already set); flash identification | |
+
+The bits are the ones the vendor config names (see "Status registers"): the
+driver functions that use them are `CAsic::HolderHomeSensorSel`,
+`HolderInterruptSel` and `IsLoaderOnHomeSensor`, which read the register and
+mask from `LoaderHomeSensorReg`, `LoaderInterruptReg` and `LoaderSensorReg`.
+Bit 1 of reg 0x32 chooses what bit 3 of reg 0x101 reports: with it clear the
+bit is set whether or not a holder is in (the home sensor of the transport, by
+the config name), with it set the bit follows the holder at the slot. Bit 2 of
+0x32 reads the same way (9d with bit 1 clear; 9f or 9b with it set). The 11 ms
+after the move is the config's `StopTime = 10`.
+
+Reads of 0x31 and 0x32 differ with the holder: f7 and 9f with one, ff and 9b
+without. `start.py` stops at the first reply that is not in the recordings and
+writes nothing more, except `0f = 00`, `02 = 48` if the motor bit is set (that
+stop is not verified on the scanner).
+
+The byte 0x08 on the interrupt endpoint (pipe 3) is read by a second thread of
+the driver (`CScan::InterruptEventDetectThread`), not by the start sequence. In
+the three recordings with a holder it arrives 7 to 10 ms after the first status
+read; without a holder it does not arrive.
+
+### On the scanner, no holder (2026-12-07)
+
+`python -m of135 start`, scanner just switched on, holder out
+(gpio 00, 0x01 = 00, 0x03 = 8f, 0x101 = 40). **[hw]**
+
+- The sequence ran to its end: every reply was one the recordings have. Reg
+  0x101 read d0 after the first pass, d8 with bit 1 of 0x32 clear, d0 again.
+- No move was started, as in the vendor's start without a holder.
+- After: gpio 00, 0x01 = 22, 0x02 = 78, 0x03 = 00, 0x09 = 00, 0x31 = ff,
+  0x32 = 9b, 0x100 = 70, 0x101 = d0, steady over 3 s (123 reads). These are the
+  values the vendor application leaves in the same case.
+
+The holder was then pushed in with the scanner left as it was and no
+application running: gpio 01, 0x31 = f7, 0x32 = 9f, 0x100 = f0, 0x101 = d8,
+steady, motor bit clear; 0x01, 0x02, 0x03 unchanged (22, 78, 00). Nothing was
+written in that state. The GPIO read was 00 without the holder and 01 with it.
+
+### On the scanner, with a holder (2026-12-07)
+
+Same command, scanner switched off and on with the holder in (gpio 00,
+0x01 = 00, 0x02 = 00, 0x03 = 8f, 0x31 = ff, 0x32 = 86, 0x101 = 48). **[hw]**
+
+- The sequence ran to its end, every reply as in the recordings.
+- The start-up move took 1.666 s (1.667 s in the vendor traces). Reg 0x101
+  went d8, d9, f9, f8 and back to d8. The owner watched: it looked normal.
+- After: gpio 01, 0x01 = 22, 0x02 = 58, 0x03 = 00, 0x09 = 00, 0x31 = f7,
+  0x32 = 9f, FEEDL = 1, 0x100 = f0, 0x101 = d8, steady over 3 s (122 reads):
+  the values the vendor application has after its own start.
+
+This is the first motor start (`0x0f = 01`) sent by this code.
+
+### On the scanner, holder left loaded (2026-12-07)
+
+Scanner switched off and on with the holder still at the depth the load of the
+night before left it. Power-on state: gpio **01**, 0x01 = 00, 0x02 = 00,
+0x03 = 8f, 0x31 = ff, 0x32 = 86, 0x100 = f0, 0x101 = 48; the owner had touched
+nothing and saw the eject button lit yellow. `start` was changed to accept
+gpio 01 with these registers and run. **[hw]**
+
+- The sequence ran to its end, every reply as in the recordings; the start-up
+  move took 1.666 s, reg 0x101 d8, d9, f9, f8, d8.
+- The owner watched: the holder came out. So the BACKSCAN move runs outwards,
+  and from the loaded depth it brings the holder back to the slot.
+- After: 0x01 = 22, 0x02 = 58, 0x03 = 00, 0x09 = 00, 0x31 = f7, 0x32 = 9f,
+  0x101 = d8.
+- One byte was waiting on the interrupt endpoint afterwards: **44**, not the 08
+  of a start with the holder at the slot. 0x44 is the fifth value of the
+  config's `ButtonID = 8,32,64,4,68`.
+
+The start-up move is `CAsic::HolderHomeCarriage` **[mac]**: BACKSCAN on, a
+counted move, `Position(0)` afterwards. The driver calls it on Register (start),
+Unregister (quit) and `SoftwareResetScanner`, with the loader sensor as the
+only condition, so it is the vendor's way to bring the holder to its origin
+from wherever it is.
+
+### Motor stop (tested 2026-12-07)
+
+`tools/stop_test.py`: cold start with a holder, and 0.5 s into the start-up
+move the stop this project had taken from SANE's genesys backend: `0f = 00`,
+then `02 = 48`. **[hw]**
+
+Reg 0x101 after the stop: d9 for another 1.02 s, f9 (the move ended at its
+usual 1.52 s + 0.14 s), then **d9 again** from +1.16 s to +2.69 s, f9, f8 at
++2.83 s. So the move was not cut short, and a second move of the same length
+followed it. After: 0x01 = 22, 0x02 = 48, 0x09 = 08, 0x0f = 00, 0x101 = f8,
+motor bit clear.
+
+The owner heard a short move and then silence. **[hw]** So the motor stopped
+at the stop: `02 = 48` takes motor power away. The status bits went on counting
+a move the motor no longer made, and then counted a second one, which the motor
+did not make either. MOTORENB and FEEDFSH in reg 0x101 show the step counter,
+not the motor: after motor power is cut they say nothing about motion. The
+holder is therefore about 0.5 s of the start-up move from where it started,
+not two moves. What makes the counter run a second time (most likely
+`0f = 00`) is not known.
+
+How the vendor driver ends a move early (`CAsic::MoveWithDetectSensor`,
+disassembled): on its event it clears only the motor power bit of reg 0x02
+(`_MTRPWR(0)`), writes feed length 1 (`_FEEDL(1)`), then waits up to 1.5 s for
+the motor bit (`WaitMotorStop(1500)`). It does not write reg 0x0F. None of the
+recordings has a write of `0f = 00`. **[mac]** The config's `RegStop = 0x3a,0`
+is used by the scan stop and status functions, not by this.
+
+`of135/sequence.py` now stops that way (reg 0x02 read, written back without
+bit 4; FEEDL = 1). Tested the same way on 2026-12-07, 0.5 s into the start-up
+move: reg 0x101 read f9 (feed finished) 1 ms after the stop and f8 (motor bit
+clear) after 0.14 s, steady for 3 s, no second count. After: 0x02 = 08,
+0x09 = 08, 0x101 = f8. The owner heard a short move and then silence. **[hw]**
+
+## Whole session
+
+`of135/session.py` holds every transfer of a vendor session after the holder
+load as functions: scan set-up, the seven calibration scans, the two shading
+uploads, the pass, the return of the holder, quit. `tests/test_session.py`
+builds the session from the start (`of135/start.py`), the holder load
+(`of135/load.py`) and the measured values of
+each trace (front-end codes, shading tables) and compares it with the trace: all control-OUT transfers, all
+bulk OUT payloads and the size of every image read are equal in both traces,
+4847 and 4851 items. None of it has been sent to the scanner by this code.
+**[trace]**
+
+What the two traces of a scan differ in:
+
+- the front-end codes and the two shading tables (measured values);
+- the lamp: the second trace switches it on with the holder load, the first
+  only at scan set-up (see "Holder load");
+- a two-byte SPI flash write after the scan (`0x8b`, index 0x0f): `fcff` in the
+  first, `f8ff` in the second, one more bit cleared each time. It looks like a
+  scan counter. This project does not send it.
+
+The offset codes for the dark lines are the second offset result plus 14, 19,
+16, and those for the white lines and the pass plus 9, 12, 10 on top of that:
+the config's `LINEDARK` and `PIXELDARK` levels turned into offset steps (see
+"From levels to codes").
+
+`of135/calibrate.py` and `of135/scan.py` run that session as sequences: they
+read what the vendor read, wait as it waited, and work the codes and tables
+out from the data they get (`of135/afe.py`, `of135/shading.py`).
+`tests/test_calibrate.py` and `tests/test_scan.py` play both recordings back
+to them: every transfer equals the recorded one, and the codes they compute
+from the recorded levels are the recorded codes.
+
+On the scanner (2026-12-07, `python -m of135 calibrate` after the holder load
+of the night before, lamp off until then): all five scans answered as in the
+recordings (reg 0x101 dc, cd, ed, fd/bd, dc around each). Black at unit gain
+2513, 2611, 2516 at offset 0x80 and 5119, 5117, 5094 at 0xff, offsets 6, -4,
+5; white 31091, 41131, 34662, gain codes 46, 37, 43; black at that gain 6660,
+5078, 5942 and 13156, 10126, 11918, offsets -2, 1, 2. The recordings had
+white 30990-31325, 41294-41796, 34843-35064 and gain codes 46/47, 37, 43.
+The author heard no motor; the lamp cannot be seen from outside, the button
+blinked as it does during a scan. Afterwards 0x01 = 02, 0x02 = 00, 0x03 = 20,
+0x101 = d8. The dark and white lines, the tables and the pass have not been
+run on the scanner.
+A scan with motor power off (the seven calibration scans) is refused unless
+the run itself wrote reg 0x02 = 00 last. If the image data stops during the
+pass or the holder is not back 25 s after the last data, the motor stop of
+"Motor stop" is sent. `of135/frames.py` cuts the stored pass into pictures
+(see "Image data").
+
+End of the pass: `0x8d` (index 0, data 00), `03 = 20`, `01 = 22`; the chip then
+brings the holder back by itself (reg 0x02 = 30 has AGOHOME) while the driver
+polls 0x100 and 0x101 for about 12 s; then `02 = 30` and the four writes that
+follow every move (`36 = fc`, `3a = 00`, `36 = fc`, `33 = 0e`).
 
 ## Holder load
 
@@ -153,9 +613,63 @@ The owner loads film by pushing the holder in until it stops; no button is
 pressed. In the trace the scanner then sends one byte, `0x08`, on the interrupt
 endpoint (the first value of the config key `ButtonID = 8,32,64,4,68`), and the
 vendor application answers with the two load moves (6690 and 71490 steps). The
-same byte also arrived once right after the application started. **[hw] [cfg]**
-Whether the scanner moves the holder on its own with no application running has
-not been checked.
+same byte also arrives once right after the application starts with a holder
+in, and no load follows that one. **[hw] [cfg]**
+
+Pushed in with the scanner initialised and no application running, the holder
+is not moved by the scanner itself (see "On the scanner, no holder"). **[hw]**
+
+`of135/load.py` is the load as code; `tests/test_load.py` runs it against the
+two recordings of a scan the same way as the start, reads and pauses included.
+**[trace]**
+
+Run on the scanner 2026-12-07 after `of135 start` (which found one byte 08 on
+the interrupt endpoint and read it): `of135 load` waited, the owner pushed the
+holder in, the byte 08 came, and both moves ran: forward 1.666 s (vendor
+1.666), back 1.165 s (vendor 1.11 and 1.12) with the sensor bit back after
+1.044 s (vendor 0.99 and 1.01). Reg 0x101 went d8, d9, d1, f1, f0, d1, d9, d8,
+as in the first recording. After: 0x01 = 22, 0x02 = 1c, 0x03 = 00, 0x09 = 00,
+0x31 = f7, 0x32 = 9d, 0x33 = 0e, 0x100 = f0, 0x101 = d8. **[hw]**
+
+Second run the same day, after the start with the holder left loaded: forward
+1.666 s, back 1.222 s, sensor bit back after 1.106 s, same replies and the same
+state afterwards. The back move was 0.06 s longer than in the first run; the
+limit in `load.py` is 1.25 s for the sensor bit. **[hw]**
+
+The GPIO read (0x8a, index 0x26fe) is 01 while a byte waits unread on the
+interrupt endpoint and 00 otherwise: 01 after a start with a holder before the
+byte was read, 00 after it was read, 00 in every state the vendor application
+leaves (its thread reads the bytes). **[hw]**
+
+| Step | Transfers | Pause after |
+|---|---|---|
+| signal | byte 0x08 on the interrupt endpoint | 500 ms (`LoaderDelayTime`) |
+| home sensor | read 0x101 (d8); read 0x32 (9f), write with bit 1 clear (9d); read 0x100 (f0), 0x101 (d8) | |
+| forward | `02 = 18, ae = 00, af = ff`, FEEDL = 6690; table to both addresses; `0f = 01`; read 0x101 until the motor bit clears: d9, d1 after 0.70 s (sensor bit drops), f1, f0; 1.67 s | 11 ms |
+| | read 0x101 (f0) | |
+| back | `02 = 1c`, FEEDL = 71490, LPERIOD = 30000, `1c = 00`, 0x8a to 0x92 = 00, `ae = 00, af = ff`; table to both addresses; `0f = 01`; read 0x101: d1, d9 after 1.00 s (sensor bit back), d8 after 1.12 s | 11 ms |
+| lights | `36 = fc`, `3a = 00`, `36 = fc`, `33 = 0e`; read 0x101 (d8), 0x31 twice (f7), 0x100 (f0), 0x101 (d8) | |
+
+The back move has MTRREV set and never reaches its step count: the chip stops
+the motor by itself 0.12 s after the sensor bit returns, with FEEDFSH clear. If
+the sensor did not answer, the motor would run on; `load.py` sends the motor
+stop if the bit is not back after 1.25 s or the motor is not off after 1.6 s.
+That stop is not verified on the scanner.
+
+In the second recording the forward move is preceded by the whole register
+table with `03 = 30` instead of the six registers: the vendor switched the lamp
+on with the load, and reg 0x101 carries the lamp bit from there on (dd, d5, f5,
+f4, dc). Why it did so in one session and not in the other is not known.
+`load.py` does the first variant unless asked for the second.
+
+The scanner keeps an unread byte: read on 2026-12-07 some minutes after a
+start with a holder (the holder taken out since, nothing listening in between),
+the interrupt endpoint returned 08 at once and then nothing for 3 s. **[hw]**
+Whether that byte was the one from the start or one from taking the holder out
+is not known. The vendor's listening thread reads the byte of the start right
+away; `of135 start` therefore empties the endpoint when it is done, so that
+`of135 load` does not take an old byte for a push. `load` also reads the
+scanner's state again after the signal and before its first write.
 
 ## Our init, first writes (2026-12-07)
 
@@ -182,5 +696,85 @@ The scanner reports no holder position; the driver counts motor steps from a
 known start. A wrong move can drive the holder against the end of its travel.
 **[135i]** This project sends register writes only through a guard
 (`of135/usbio.py`, `check_no_motion`) that refuses a motor start (reg 0x0F), a
-scan start (reg 0x01 bit 0) and the SPI flash and reset requests. No motor
-command has been sent by this code.
+scan start (reg 0x01 bit 0) and the SPI flash and reset requests unless the
+caller names the write as a start. The sequences that do: the start-up move of
+`of135/start.py`, the two moves of `of135/load.py`, and the scans of
+`of135/calibrate.py` and `of135/scan.py` (only the pass has motor power on).
+
+### Unwanted motor run, 2026-12-07
+
+`python -m of135 startup-move` (the command of that day, since replaced by
+`start`) was run with the holder out. State read before any
+write: gpio 01, 0x01 = 22, 0x31 = ff, 0x32 = 9b, **0x101 = d0** (initialised earlier
+by our own `init` with a holder in and not switched off since; loader sensor bit
+clear, where the earlier runs had d8).
+Sent: SET_CONFIGURATION, the init block, the base table a second time with
+0x114/0x115, two `0x8c`, 0x0b/0x13/0x0b. The next read of 0x101 gave **f1**
+(feed finished, motor running), the replay stopped there and wrote `09=00`,
+`31=f7`, `32=9f`, `03=00`, `02=58`. `0x0f = 01` was not sent and no motor table
+had been uploaded. The motor ran with a loud whine until the owner switched the
+scanner off. **[hw]**
+
+After the power cycle the scanner reads gpio 00, 0x01 = 00, 0x02 = 00,
+0x03 = 8f, 0x31 = ff, 0x32 = 82, 0x100 = 70, **0x101 = 40**: the loader sensor
+bit is clear in the cold state too (the first init started from 0x101 = 48).
+**[hw]**
+
+The sensor bit was clear because the holder was out (see "Status registers"):
+the run was made without the holder on the wrong belief that the bit reads the
+same with and without one. The vendor makes no start-up move without a holder,
+so the move attempted that day was not a vendor operation in that state anyway.
+
+### Cause: start-up block sent again after the holder was removed
+
+The vendor application does the same thing in the same situation
+(`captures/2026-12-07-relaunch/`, recorded with the device and interface calls
+of the tracer): **[trace]**
+
+1. `1-holder.log`: scanner just powered on, holder in. Normal start with the
+   start-up move, then quit. State left behind, read by us afterwards: gpio 00,
+   0x01 = 22, 0x02 = 18, 0x03 = 00, 0x31 = 77, 0x32 = 9f, 0x101 = f8.
+2. The holder was taken out with the scanner left on: 0x101 = f0, 0x31 = 7f,
+   0x32 = 9b, 0x02 still 18 (motor power on).
+3. `2-holder-removed.log`: the application was started again. It sent
+   `0e=00`, the base table, 0x114/0x115, two `0x8c`, 0x0b/0x13/0x0b, its SPI
+   flash requests, `0a=48` and eight front-end writes; its first read of 0x101,
+   at 0.83 s, gave **f1**. The motor whined until the owner switched the scanner
+   off 6 s later. There is no `0f=01` anywhere in the recording and no motor
+   table upload before the f1. (The 15038 transfers that failed after power-off
+   are left out of the saved log.)
+
+So the run of 2026-12-07 was not caused by anything our code does differently
+from the vendor. What the two cases share: the chip had been initialised with a
+holder at the slot and still had motor power on (0x02 = 58 after our `init`,
+18 after a vendor session), the holder was then removed, and the start-up block
+was written again without a power cycle. Ruled out as causes:
+
+- the missing holder alone: a vendor start from power-on with no holder is
+  quiet ("Vendor start with no holder");
+- SET_CONFIGURATION: the vendor calls `SetConfiguration 1` on every open,
+  right after `USBDeviceOpen`;
+- the requests we do not send (`0x8b`): they are SPI flash access only
+  (`CIOUSB::SPI_init`, `SFlash_RDID`, `SFlash_Read`), and the vendor run with
+  them whined too;
+- the pause between the two passes of the base table: the vendor's motor was
+  already running before its second pass.
+
+Not known: which write of the first pass starts the motor in that state. The
+base table sets AGOHOME, MTRPWR and FASTFED in reg 0x02 (0x78), which is the
+likely one, but from power-on with no holder the same write moves nothing, so
+something left by the earlier session takes part (motor power, the tables in
+chip memory or the step counters). Not tested: the same re-start with the
+holder still in.
+
+Rule since then: no register is written unless the scanner is in its power-on
+state (gpio 00, 0x01 = 00, 0x03 = 8f, 0x101 = 48 or 40). `start` checks this
+before its first write (`cold_state_problem` in `of135/start.py`), and the
+sequence itself stops before any write if reg 0x03 does not read 8f; run
+against the recording of the vendor's faulty restart it sends nothing. `init`
+also wants the loader sensor bit set (`why_not_writable`), the only state it
+has been sent in. A scanner
+that has been initialised by anyone, the vendor application included, is
+switched off and on before the next start. For users of the vendor application
+the same applies: after pulling the holder out, switch the scanner off and on
+before starting QuickScan Plus again.

@@ -1,25 +1,60 @@
-"""Command line: python -m of135 status | init
+"""Command line: python -m of135 status | init | start | load | calibrate | scan | frames
 
 `status` only reads. `init` writes the vendor's start-up register block and the
-idle values of reg 0x02/0x03; it starts neither the motor nor a scan. Both
-refuse to run while the vendor application has the scanner.
+idle values of reg 0x02/0x03; it starts neither the motor nor a scan. `start` is
+the vendor driver's whole cold start (of135/start.py): with a holder at the slot
+it runs the transport motor for about 1.7 s, without one nothing moves. `load`
+is the vendor's holder load (of135/load.py): it waits for the holder to be
+pushed in, then makes two moves of about 1.7 and 1.1 s. `calibrate` is the
+vendor's front-end calibration after the load (of135/calibrate.py): lamp on,
+five single-line scans with motor power off, lamp off; the lines it read are
+saved under local/captures/. `scan` is the vendor's whole scan after the load
+(of135/scan.py): that calibration, 128 dark and 128 white lines with motor
+power off, then the pass over the whole holder at 3600 dpi (the transport
+motor runs for about 200 s) and the return of the holder (about 15 s). The
+image data goes to pass.raw (1.1 GB) and the six windows of the holder to
+frame-1.tif ... frame-6.tif (of135/frames.py). `frames` cuts a stored pass
+again and does not touch the scanner.
+
+`init` and `start` write nothing unless the scanner was just powered on; `init`
+also needs a holder at the slot. `load` writes nothing unless the scanner is as
+`start` leaves it with a holder in, `calibrate` and `scan` unless it is as `load`
+leaves it. All but `frames` refuse to run while the vendor application has the
+scanner.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import mmap
 import subprocess
 import sys
 import time
 
+import usb.core
+
 from . import init as init_seq
+from pathlib import Path
+
+from . import calibrate, frames, load, scan, session, start
+from .sequence import Aborted
 from .tables import BASE_REGS, EXT_REGS
-from .usbio import ProtocolError, ScannerNotFound, UsbIo
+from .usbio import ProtocolError, ScannerNotFound, UsbIo, why_not_writable
 
 # Registers the vendor driver itself reads while idle (config keys in
 # ScanInfoVID_07B3_PID_1422.plist name the bits).
 STATUS_REGS = (0x01, 0x31, 0x32, 0x35, 0x101)
+STATUS_BITS = (
+    ("initialised (PWRBIT)", 0x80),
+    ("buffer empty (BUFEMPTY)", 0x40),
+    ("feed finished (FEEDFSH)", 0x20),
+    ("scan finished (SCANFSH)", 0x10),
+    ("loader sensor (HOMESNR)", 0x08),
+    ("lamp on (LAMPSTS)", 0x04),
+    ("front end busy (FEBUSY)", 0x02),
+    ("motor running (MOTORENB)", 0x01),
+)
 
 
 def _vendor_app_running() -> bool:
@@ -35,7 +70,7 @@ def _vendor_app_running() -> bool:
 def collect(io: UsbIo, brequest: int) -> dict:
     dev = io.dev
     regs = {f"0x{r:03x}": io.read_reg(r, brequest) for r in STATUS_REGS}
-    r32, r101, r31 = regs["0x032"], regs["0x101"], regs["0x031"]
+    r101 = regs["0x101"]
     return {
         "usb": {
             "id": f"{dev.idVendor:04x}:{dev.idProduct:04x}",
@@ -43,13 +78,8 @@ def collect(io: UsbIo, brequest: int) -> dict:
         },
         "gpio": io.read_gpio(),
         "regs": regs,
-        # Bit meanings as named by the vendor config, not verified by us yet.
-        "decoded": {
-            "holder_sensor (0x101 & 0x08)": bool(r101 & 0x08),
-            "loader_home_sensor (0x32 & 0x02, active low)": not (r32 & 0x02),
-            "loader_interrupt (0x32 & 0x01)": bool(r32 & 0x01),
-            "standby_bit (0x31 & 0x80)": bool(r31 & 0x80),
-        },
+        # Status bits of reg 0x101, named as in SANE's genesys backend (GL124).
+        "decoded": {name: bool(r101 & bit) for name, bit in STATUS_BITS},
     }
 
 
@@ -64,8 +94,12 @@ def run_init(io: UsbIo) -> dict:
         for reg, want in (*BASE_REGS, *EXT_REGS)
         if readback[reg] != want
     ]
-    for t in init_seq.idle_transfers():
-        io.control_out(t.value, t.index, t.data)
+    if io.read_reg(0x101) & start.MOTORENB:
+        for t in start.emergency_stop(io.read_reg(0x02)):
+            io.control_out(*t)
+    else:
+        for t in init_seq.idle_transfers():
+            io.control_out(t.value, t.index, t.data)
     # reg 0x101 must stay put: a changing value would mean something moves
     polls = []
     for _ in range(20):
@@ -81,6 +115,180 @@ def run_init(io: UsbIo) -> dict:
     }
 
 
+def run_start(io: UsbIo) -> int:
+    rq = start.BREQUEST
+    state = (io.read_gpio(rq), io.read_reg(0x01, rq), io.read_reg(0x03, rq), io.read_reg(0x101, rq))
+    reason = start.cold_state_problem(*state)
+    if reason:
+        print(f"nothing sent: {reason}", file=sys.stderr)
+        return 7
+    print("before: gpio=%02x 001=%02x 003=%02x 101=%02x" % state)
+    io.open_like_vendor()
+    time.sleep(start.PAUSE_AFTER_OPEN)
+    run = start.ColdStart(io)
+    try:
+        r = run.run()
+    except start.StartAborted as e:
+        print(f"stopped: {e}", file=sys.stderr)
+        print("reg 0x101: " + "  ".join(f"{v:02x} ({where})" for where, v in run.status), file=sys.stderr)
+        print("switch the scanner off and on before the next try", file=sys.stderr)
+        return 5
+    if r["holder"]:
+        print(
+            f"holder at the slot: start-up move took {r['move_seconds']:.3f} s "
+            f"(vendor traces: {start.VENDOR_MOVE_SECONDS} s)"
+        )
+    else:
+        print("no holder at the slot: no move, as the vendor driver")
+    print("reg 0x101: " + "  ".join(f"{v:02x} ({where})" for where, v in r["status"]))
+    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
+    print("after:  " + hx({reg: io.read_reg(reg, rq) for reg in (*STATUS_REGS, 0x02, 0x03, 0x09)}))
+    # The vendor's listening thread takes the byte the scanner sends at start;
+    # left unread it waits in the scanner and `load` would take it for a push.
+    waiting = []
+    while (byte := io.read_interrupt(300)) is not None and len(waiting) < 8:
+        waiting.append(byte)
+    print("interrupt endpoint: " + (" ".join(f"{b:02x}" for b in waiting) or "nothing waiting"))
+    return 0
+
+
+def _status_trail(status) -> str:
+    return "reg 0x101: " + "  ".join(f"{v:02x} ({where})" for where, v in status)
+
+
+def run_load(io: UsbIo, wait_seconds: float) -> int:
+    rq = start.BREQUEST
+    read_state = lambda: tuple(io.read_reg(reg, rq) for reg in load.AFTER_START_REGS)
+    reason = load.after_start_problem(read_state())
+    if reason:
+        print(f"nothing sent: {reason}", file=sys.stderr)
+        return 7
+    io.join()
+    run = None
+    print(f"push the holder in until it stops (waiting {wait_seconds:.0f} s for the scanner's signal)")
+    try:
+        if not load.wait_for_insert(io, wait_seconds):
+            print("nothing sent: no insert signal came", file=sys.stderr)
+            return 8
+        time.sleep(load.PAUSE_AFTER_SIGNAL)
+        reason = load.after_start_problem(read_state())
+        if reason:
+            print(f"nothing sent: {reason}", file=sys.stderr)
+            return 7
+        run = load.Load(io)
+        r = run.run()
+    except Aborted as e:
+        print(f"stopped: {e}", file=sys.stderr)
+        if run:
+            print(_status_trail(run.status), file=sys.stderr)
+        print("switch the scanner off and on before the next try", file=sys.stderr)
+        return 5
+    print(
+        "forward %.3f s (vendor %.3f), back %.3f s (vendor %.2f), sensor back after %.3f s"
+        % (r["forward_seconds"], load.FORWARD_SECONDS, r["back_seconds"], load.BACK_SECONDS,
+           r["sensor_back_seconds"])
+    )
+    print(_status_trail(r["status"]))
+    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
+    print("after:  " + hx({reg: io.read_reg(reg, rq) for reg in (*load.AFTER_START_REGS, 0x33)}))
+    return 0
+
+
+def run_calibrate(io: UsbIo, out: Path) -> int:
+    rq = start.BREQUEST
+    state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
+    reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
+    reason = calibrate.after_load_problem(state, reg03, status)
+    if reason:
+        print(f"nothing sent: {reason}", file=sys.stderr)
+        return 7
+    io.join()
+    run = calibrate.FrontEnd(io, lamp_on=reg03 == 0x30)
+    try:
+        r = run.run()
+    except Aborted as e:
+        print(f"stopped: {e}", file=sys.stderr)
+        print(_status_trail(run.status), file=sys.stderr)
+        r = None
+    out.mkdir(parents=True, exist_ok=True)
+    for name, data in run.lines.items():
+        (out / (name.replace(",", "").replace(" ", "-") + ".bin")).write_bytes(data)
+    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
+    print("after:  " + hx({reg: io.read_reg(reg, rq) for reg in (*calibrate.AFTER_LOAD_REGS, 0x03, 0x101)}))
+    print(f"{len(run.lines)} lines saved in {out}")
+    if r is None:
+        print("switch the scanner off and on before the next try", file=sys.stderr)
+        return 5
+    print("black at unit gain:  %s at offset 0x80, %s at 0xff -> offsets %s" % (*r["black_unit"], r["pre_offsets"]))
+    print("white line:          %s -> gain codes %s" % (r["white"], r["gains"]))
+    print("black at that gain:  %s at offset 0x80, %s at 0xff -> offsets %s" % (*r["black_gain"], r["offsets"]))
+    print(_status_trail(r["status"]))
+    return 0
+
+
+def run_frames(raw: Path, out: Path, offset: int = 0) -> int:
+    """Cut the windows of the holder out of a stored pass."""
+    size = raw.stat().st_size - offset
+    if size < session.LINE_BYTES:
+        print(f"{raw}: no image data", file=sys.stderr)
+        return 6
+    out.mkdir(parents=True, exist_ok=True)
+    with open(raw, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        view = memoryview(m)
+        samples = frames.words(view[offset : offset + session.SCAN_LINES * session.LINE_BYTES])
+        try:
+            print(f"{raw}: {frames.line_count(samples)} lines of {session.SCAN_LINES}")
+            saved = frames.save(samples, out)
+        finally:
+            samples.release()
+            view.release()
+    if not saved:
+        print("no whole window of the holder in this data", file=sys.stderr)
+        return 6
+    return 0
+
+
+def run_scan(io: UsbIo, out: Path) -> int:
+    rq = start.BREQUEST
+    state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
+    reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
+    reason = calibrate.after_load_problem(state, reg03, status)
+    if reason:
+        print(f"nothing sent: {reason}", file=sys.stderr)
+        return 7
+    io.join()
+    out.mkdir(parents=True, exist_ok=True)
+    raw = out / "pass.raw"
+    total = session.SCAN_LINES * session.LINE_BYTES
+    got = 0
+    r = None
+    with open(raw, "wb") as f:
+        def sink(data: bytes) -> None:
+            nonlocal got
+            f.write(data)
+            before, got = got, got + len(data)
+            if got * 20 // total != before * 20 // total:
+                print(f"pass: {got * 100 // total} %", flush=True)
+
+        run = scan.Scan(io, sink, lamp_on=reg03 == 0x30)
+        try:
+            r = run.run()
+        except Aborted as e:
+            print(f"stopped: {e}", file=sys.stderr)
+            print(_status_trail(run.status), file=sys.stderr)
+    for name, data in {**run.lines, **run.blocks}.items():
+        (out / (name.replace(",", "").replace(" ", "-") + ".bin")).write_bytes(data)
+    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
+    print("after:  " + hx({reg: io.read_reg(reg, rq) for reg in (*calibrate.AFTER_LOAD_REGS, 0x03, 0x101)}))
+    print(f"{raw}: {got // session.LINE_BYTES} lines of {session.SCAN_LINES}")
+    if r is None:
+        print("switch the scanner off and on before the next try", file=sys.stderr)
+        return 5
+    print("gain codes %s, offsets %s for the dark lines and %s for the pass" % (r["gains"], r["dark_offsets"], r["scan_offsets"]))
+    print("pass %.1f s, holder back %.1f s after the last data" % (r["pass_seconds"], r["return_seconds"]))
+    return run_frames(raw, out)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="of135")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -93,7 +301,20 @@ def main(argv: list[str] | None = None) -> int:
         help="bRequest for register reads (0x04 Windows driver, 0xA0 macOS driver)",
     )
     sub.add_parser("init", help="write the start-up registers (no motion)")
+    sub.add_parser("start", help="the vendor's cold start (moves the holder if one is in)")
+    ld = sub.add_parser("load", help="the vendor's holder load, after start (two moves)")
+    ld.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the holder")
+    sub.add_parser("calibrate", help="the vendor's front-end calibration, after load (no motion)")
+    sc = sub.add_parser("scan", help="the vendor's whole scan, after load (moves the holder through and back)")
+    sc.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
+    fr = sub.add_parser("frames", help="cut the pictures out of a stored pass (no scanner needed)")
+    fr.add_argument("raw", type=Path, help="pass.raw of a scan")
+    fr.add_argument("--out", type=Path, help="directory for the pictures (default: next to the pass)")
+    fr.add_argument("--offset", type=int, default=0, help="where the pass begins in the file, in bytes")
     args = parser.parse_args(argv)
+
+    if args.cmd == "frames":
+        return run_frames(args.raw, args.out or args.raw.parent, args.offset)
 
     if _vendor_app_running():
         print("QuickScan Plus is running; quit it first.", file=sys.stderr)
@@ -104,6 +325,20 @@ def main(argv: list[str] | None = None) -> int:
         print(e, file=sys.stderr)
         return 2
     try:
+        if args.cmd == "start":
+            return run_start(io)
+        if args.cmd == "load":
+            return run_load(io, args.wait)
+        if args.cmd == "calibrate":
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            return run_calibrate(io, Path("local/captures") / f"calibrate-{stamp}")
+        if args.cmd == "scan":
+            return run_scan(io, args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S"))
+        if args.cmd == "init":
+            reason = why_not_writable(io.read_gpio(), io.read_reg(0x01), io.read_reg(0x101))
+            if reason:
+                print(f"nothing sent: {reason}", file=sys.stderr)
+                return 7
         if args.cmd == "init":
             r = run_init(io)
             hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
@@ -117,6 +352,9 @@ def main(argv: list[str] | None = None) -> int:
         report = collect(io, args.brequest)
     except ProtocolError as e:
         print(f"protocol error: {e}", file=sys.stderr)
+        return 4
+    except usb.core.USBError as e:
+        print(f"usb error: {e}", file=sys.stderr)
         return 4
     finally:
         io.close()

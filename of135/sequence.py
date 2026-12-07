@@ -1,0 +1,184 @@
+"""What the vendor sequences in this driver share: transfers checked against
+the recordings, the motor start with its limits, the motor stop.
+
+`io` needs control_out, control_in, read_gpio and bulk_out as in
+of135.usbio.UsbIo; `sleep` and `clock` are replaceable for tests.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import NamedTuple
+
+from .init import write_afe, write_regs
+from .tables import AFE_REGS
+
+BREQUEST = 0xA0  # the vendor macOS driver's bRequest
+
+REG_STATUS = 0x101
+PWRBIT, BUFEMPTY, FEEDFSH, SCANFSH, LOADER, LAMP, MOTORENB = 0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x01
+
+# Register bits named in the vendor config (ScanInfoVID_07B3_PID_1422.plist).
+STANDBY = (0x31, 0x80)           # StandbyReg "0x31,0x80"
+HOME_SENSOR = (0x32, 0x02)       # LoaderHomeSensorReg "0x32,0x02,0"
+LOADER_INTERRUPT = (0x32, 0x01)  # LoaderInterruptReg "0x32,0x01,1"
+
+TABLE_ADDRESSES = (0x1000C000, 0x10010000)
+NO_START_SECONDS = 0.5   # the motor bit must show up within this time
+PAUSE_AFTER_STOP = 0.011  # StopTime "10"
+
+
+class Write(NamedTuple):
+    """One control-OUT transfer."""
+
+    value: int
+    index: int
+    data: bytes
+
+
+class Bulk(NamedTuple):
+    """One bulk OUT payload."""
+
+    data: bytes
+
+
+class Aborted(Exception):
+    pass
+
+
+START = Write(0x83, 0, bytes([0x0F, 0x01]))
+BEFORE_ANY_WRITE = "before any write"
+
+
+MTRPWR = 0x10  # reg 0x02: motor power
+
+
+def emergency_stop(reg02: int) -> list[Write]:
+    """The vendor driver's way to end a move early (CAsic::MoveWithDetectSensor,
+    disassembled): motor power bit of reg 0x02 off, the other bits as they are,
+    then feed length 1 so that the step counter finishes. No write to reg 0x0F.
+    Run on the scanner 2026-12-07: status shows the move ended within 0.15 s.
+
+    The stop used before, `0f = 00` then `02 = 48`, was tested on 2026-12-07:
+    the motor stopped at once (power off), but reg 0x101 went on showing the
+    move and then a second one (docs/protocol.md, "Motor stop")."""
+    return [
+        Write(*t)
+        for pairs in ([(0x02, reg02 & ~MTRPWR)], [(0x3D, 0x00), (0x3E, 0x00), (0x3F, 0x01)])
+        for t in write_regs(pairs)
+    ]
+
+
+class Sequence:
+    """One run of a sequence. Every reply is compared with what the scanner
+    answered in the recordings; on the first different one the run stops and
+    writes nothing more, except a motor stop if the motor bit is set."""
+
+    def __init__(self, io, sleep=time.sleep, clock=time.monotonic):
+        self.io, self.sleep, self.clock = io, sleep, clock
+        self.status: list[tuple[str, int]] = []  # (where, reg 0x101) on every change
+        self.where = BEFORE_ANY_WRITE
+        self.stop_sent = False
+
+    def steps(self) -> dict:
+        raise NotImplementedError
+
+    def run(self) -> dict:
+        try:
+            return self.steps()
+        except Aborted:
+            if self.where != BEFORE_ANY_WRITE and not self.stop_sent:
+                if self.read(REG_STATUS) & MOTORENB:
+                    self.stop()
+            raise
+
+    # transfers
+
+    def write(self, *pairs: tuple[int, int]) -> None:
+        for t in write_regs(pairs):
+            self.io.control_out(t.value, t.index, t.data)
+
+    def read(self, reg: int) -> int:
+        reply = self.io.control_in(
+            (reg & 0x100) | 0x8E, ((reg & 0xFF) << 8) | 0x22, 2, BREQUEST
+        )
+        if len(reply) != 2 or reply[1] != 0x55:
+            raise Aborted(f"reg {reg:#05x}: reply {reply.hex()}")
+        if reg == REG_STATUS and (not self.status or self.status[-1][1] != reply[0]):
+            self.status.append((self.where, reply[0]))
+        return reply[0]
+
+    def expect(self, reg: int, *known: int) -> int:
+        got = self.read(reg)
+        if got not in known:
+            raise Aborted(
+                "%s: reg %#05x reads %02x, the vendor traces have %s"
+                % (self.where, reg, got, " or ".join(f"{v:02x}" for v in known))
+            )
+        return got
+
+    def stop(self) -> None:
+        self.stop_sent = True
+        for t in emergency_stop(self.read(0x02)):
+            self.io.control_out(*t)
+
+    def end_access(self) -> None:
+        self.io.control_out(0x8C, 0x10, b"\x0d")
+        self.io.control_out(0x8C, 0x13, b"\x0d")
+        for pair in ((0x0B, 0x64), (0x13, 0x0F), (0x0B, 0x6C)):
+            self.write(pair)
+
+    def front_end(self) -> None:
+        for addr, value in AFE_REGS:
+            t = write_afe(addr, value)
+            self.io.control_out(t.value, t.index, t.data)
+
+    def buffer_state(self) -> None:
+        reply = self.io.control_in(0x8E, 0x0000, 1, BREQUEST)
+        if reply != b"\x00":
+            raise Aborted(f"{self.where}: read 0x8e/0x0000 gave {reply.hex()}")
+
+    def set_bit(self, reg_mask: tuple[int, int], on: bool, known: int) -> None:
+        reg, mask = reg_mask
+        value = self.expect(reg, known)
+        self.write((reg, value | mask if on else value & ~mask))
+
+    def upload(self, address: int, data: bytes) -> None:
+        setup = address.to_bytes(4, "little") + len(data).to_bytes(4, "little")
+        self.io.control_out(0x82, 0x0001, setup)
+        self.io.bulk_out(data)
+        reply = self.io.control_in(0x8E, 0x0018, 1, BREQUEST)
+        if reply != b"\x02":
+            raise Aborted(f"{self.where}: table upload answered {reply.hex()}")
+
+    def run_motor(self, time_limit: float, watch=None) -> tuple[int, float]:
+        """Start the motor and read reg 0x101 until the motor bit clears. Returns
+        the last status and the seconds it took. If the motor bit does not come
+        up, the time limit passes or `watch(status, seconds)` names a problem,
+        the motor stop is sent and the run aborts."""
+        t0 = self.clock()
+        problem = None
+        try:
+            self.io.control_out(START.value, START.index, START.data, allow_motor_start=True)
+            started = False
+            while True:
+                status = self.read(REG_STATUS)
+                elapsed = self.clock() - t0
+                started = started or bool(status & MOTORENB)
+                if started and not status & MOTORENB:
+                    break
+                if not started and elapsed > NO_START_SECONDS:
+                    problem = "the motor bit never came up"
+                elif elapsed > time_limit:
+                    problem = "the move did not finish in %.1f s" % time_limit
+                elif watch:
+                    problem = watch(status, elapsed)
+                if problem:
+                    break
+        except BaseException:
+            self.stop()
+            raise
+        if problem:
+            self.stop()
+            raise Aborted(f"{self.where}: {problem}")
+        return status, self.clock() - t0

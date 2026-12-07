@@ -41,5 +41,11 @@ t=<seconds> ASYNC OUT|IN pipe=<n> len=<bytes>
 t=<seconds> NOTE <text>
 ```
 
+`NOTE` lines also record the device and interface calls that carry no data:
+`USBDeviceOpen`, `SetConfiguration`, `ResetDevice`, `USBInterfaceOpen`,
+`SetAlternateInterface`, `AbortPipe`, `ResetPipe`, `ClearPipeStall` and the
+matching close calls, each with its result.
+
 All bulk OUT payloads are kept. Bulk IN payloads are kept until 64 MiB in total
-(enough for calibration reads), after that only their lengths are logged.
+(enough for calibration reads), after that only their lengths are logged. Set
+`OF135_TRACE_KEEP_MB`, e.g. 2048, to keep a whole 3600 dpi pass of 1.1 GB.

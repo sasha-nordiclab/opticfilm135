@@ -1,0 +1,187 @@
+"""The vendor driver's holder load, step for step.
+
+When the holder is pushed in until it stops, the scanner sends one byte, 0x08,
+on its interrupt endpoint. The vendor waits 500 ms (config LoaderDelayTime) and
+then makes two moves with the home sensor selected (reg 0x32 bit 1 low):
+
+1. forward 6690 steps; the home sensor bit of reg 0x101 drops after 0.70 s
+2. back with a step count far larger than needed (71490); the chip stops the
+   motor by itself 0.12 s after the sensor bit returns, about 1.1 s in all
+
+Written from the two recordings of a scan (captures/2026-12-06-usbtrace-3600
+and 2026-12-07-full-strip-3600); tests/test_load.py replays both. In the second
+the vendor switched the lamp on with the load and rewrote the whole register
+table for it; `lamp_on` reproduces that, the default is the first recording.
+
+Limits on the moves: the first must end within 3 s with the feed finished and
+the sensor bit clear; in the second the sensor bit must be back within 1.25 s
+and the motor off within 1.6 s. Past a limit the motor stop is sent, which is
+not verified on this scanner.
+
+Run on the scanner once (2026-12-07), with the times of the recordings. It is
+only for a scanner left by the cold start
+with a holder (of135/start.py); `after_start_problem` checks that.
+"""
+
+from __future__ import annotations
+
+import time
+
+from . import motor_tables
+from .sequence import (
+    BREQUEST, BUFEMPTY, FEEDFSH, HOME_SENSOR, LAMP, LOADER, MOTORENB, PAUSE_AFTER_STOP,
+    PWRBIT, REG_STATUS, SCANFSH, TABLE_ADDRESSES, Aborted, Sequence,
+)
+from .tables import BASE_REGS, EXT_REGS
+
+INSERT_SIGNAL = 0x08       # first value of the config's ButtonID
+PAUSE_AFTER_SIGNAL = 0.500  # LoaderDelayTime "500"
+
+FORWARD_STEPS = 6690
+BACK_STEPS = 71490
+FORWARD_SECONDS, BACK_SECONDS = 1.666, 1.12  # in the recordings
+FORWARD_LIMIT_SECONDS = 3.0
+SENSOR_BACK_LIMIT_SECONDS = 1.25  # the sensor bit returned after 0.99 and 1.01 s
+BACK_LIMIT_SECONDS = 1.6
+
+STATUS_IDLE = PWRBIT | BUFEMPTY | SCANFSH | LOADER  # 0xd8
+REG31, REG32, REG100 = 0xF7, 0x9F, 0xF0             # what these read with a holder in
+
+# State the cold start leaves with a holder in: (0x01, 0x02, 0x03, 0x09, 0x31,
+# 0x32, 0x100, 0x101), read on the scanner 2026-12-07. The GPIO read is not part
+# of it: it is 01 while a byte waits unread on the interrupt endpoint, else 00.
+AFTER_START = (0x22, 0x58, 0x00, 0x00, REG31, REG32, REG100, STATUS_IDLE)
+AFTER_START_REGS = (0x01, 0x02, 0x03, 0x09, 0x31, 0x32, 0x100, 0x101)
+
+
+def _steps(n: int) -> tuple:
+    return ((0x3D, n >> 16), (0x3E, (n >> 8) & 0xFF), (0x3F, n & 0xFF))
+
+
+def after_start_problem(state: tuple) -> str | None:
+    """Reason not to send the load, or None if `state` (the values of
+    AFTER_START_REGS) is what the cold start leaves with a holder in."""
+    if state[-1] & MOTORENB:
+        return "the motor is running (reg 0x101 bit 0)"
+    if tuple(state) != AFTER_START:
+        names = [f"{reg:#05x}" for reg in AFTER_START_REGS]
+        differ = ", ".join(
+            f"{name} = {got:02x} (want {want:02x})"
+            for name, got, want in zip(names, state, AFTER_START)
+            if got != want
+        )
+        return "the scanner is not as the cold start with a holder leaves it: " + differ
+    return None
+
+
+def wait_for_insert(io, seconds: float, clock=time.monotonic) -> bool:
+    """Wait for the insert signal on the interrupt endpoint. `io.read_interrupt`
+    returns one byte, or None when nothing came in its timeout."""
+    end = clock() + seconds
+    while clock() < end:
+        got = io.read_interrupt(500)
+        if got is None:
+            continue
+        if got != INSERT_SIGNAL:
+            raise Aborted(f"interrupt endpoint sent {got:02x}, the recordings have 08")
+        return True
+    return False
+
+
+class Load(Sequence):
+    def __init__(self, io, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False):
+        super().__init__(io, sleep, clock)
+        self.lamp_on = lamp_on
+        self.forward_seconds: float | None = None
+        self.back_seconds: float | None = None
+        self.sensor_back_seconds: float | None = None
+
+    def steps(self) -> dict:
+        self.expect(REG_STATUS, STATUS_IDLE)
+        self.set_bit(HOME_SENSOR, False, REG32)
+        self.where = "load"
+        self.expect(0x100, REG100)
+        self.expect(REG_STATUS, STATUS_IDLE)
+        self._forward()
+        self._back()
+        self._lights()
+        return {
+            "forward_seconds": self.forward_seconds,
+            "back_seconds": self.back_seconds,
+            "sensor_back_seconds": self.sensor_back_seconds,
+            "status": self.status,
+        }
+
+    def _registers(self) -> None:
+        feed = ((0x02, 0x18), (0xAE, 0x00), (0xAF, 0xFF), *_steps(FORWARD_STEPS))
+        if not self.lamp_on:
+            self.write(*feed)
+            return
+        # the whole table as the driver holds it by now: lamp on, the feed
+        # values in place, reg 0x32 left out, 0xae/0xaf at the end
+        changed = {0x03: 0x30, **dict(feed)}
+        table = [(reg, changed.get(reg, value)) for reg, value in BASE_REGS if reg != 0x32]
+        self.write(*table, (0xAE, 0x00), (0xAF, 0xFF), *EXT_REGS)
+
+    def _upload_tables(self) -> None:
+        table = motor_tables.pack(motor_tables.STARTUP_MOVE)
+        for address in TABLE_ADDRESSES:
+            self.upload(address, table)
+
+    def _forward(self) -> None:
+        self.where = "load, forward"
+        lamp = LAMP if self.lamp_on else 0
+        self._registers()
+        self._upload_tables()
+        status, self.forward_seconds = self.run_motor(FORWARD_LIMIT_SECONDS)
+        left_sensor = PWRBIT | BUFEMPTY | FEEDFSH | SCANFSH | lamp  # 0xf0: feed finished, sensor bit clear
+        if status != left_sensor:
+            self.stop()
+            raise Aborted(
+                "load, forward: reg 0x101 is %02x after the move, the vendor traces have %02x"
+                % (status, left_sensor)
+            )
+        self.sleep(PAUSE_AFTER_STOP)
+        self.expect(REG_STATUS, left_sensor)
+
+    def _back(self) -> None:
+        self.where = "load, back to the home sensor"
+        lamp = LAMP if self.lamp_on else 0
+        self.write(
+            (0x02, 0x1C), *_steps(BACK_STEPS), (0x7D, 0x00), (0x7E, 0x75), (0x7F, 0x30),
+            (0x1C, 0x00), (0x8A, 0x00), (0x8B, 0x00), (0x8C, 0x00), (0x8D, 0x00), (0x8E, 0x00),
+            (0x8F, 0x00), (0x90, 0x00), (0x91, 0x00), (0x92, 0x00), (0xAE, 0x00), (0xAF, 0xFF),
+        )
+        self._upload_tables()
+
+        def watch(status: int, seconds: float) -> str | None:
+            if status & LOADER:
+                if self.sensor_back_seconds is None:
+                    self.sensor_back_seconds = seconds
+            elif seconds > SENSOR_BACK_LIMIT_SECONDS:
+                return "the home sensor bit is not back after %.2f s" % SENSOR_BACK_LIMIT_SECONDS
+            return None
+
+        status, self.back_seconds = self.run_motor(BACK_LIMIT_SECONDS, watch)
+        self.idle_status = STATUS_IDLE | lamp
+        if status != self.idle_status:
+            self.stop()
+            raise Aborted(
+                "load, back: reg 0x101 is %02x after the move, the vendor traces have %02x"
+                % (status, self.idle_status)
+            )
+        self.sleep(PAUSE_AFTER_STOP)
+
+    def _lights(self) -> None:
+        self.where = "after the load"
+        for pair in ((0x36, 0xFC), (0x3A, 0x00), (0x36, 0xFC), (0x33, 0x0E)):
+            self.write(pair)
+        self.expect(REG_STATUS, self.idle_status)
+        self.expect(0x31, REG31)
+        self.expect(0x31, REG31)
+        self.expect(0x100, REG100)
+        self.expect(REG_STATUS, self.idle_status)
+
+
+def load(io, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False) -> dict:
+    return Load(io, sleep, clock, lamp_on).run()
