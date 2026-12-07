@@ -1231,7 +1231,7 @@ What it says:
   minutes and a sensor not linear on film would both do it; the trial does
   not tell them apart.
 
-### Sharpness from a blade (written 2026-12-07, not run)
+### Sharpness from a blade (written 2026-12-07, run once that day)
 
 What the passes of 2026-12-07 say already (`local/scans/`, measured offline).
 **[hw]**
@@ -1264,6 +1264,56 @@ window by window and for both halves of the line (focus over the holder).
 Checked on a drawn pass only: blurs of 1.2 and 1.5 pixels come back as MTF50
 0.158 and 0.126 for 0.156 and 0.125. The blade must not stand above the
 holder or be able to slide: the holder is drawn in by the motor.
+
+#### The blade on the scanner (2026-12-07 20:13)
+
+A double-edged razor blade in the film channel under window 1, its long
+edges 10 to 15 degrees off the direction of the holder, its lower end past
+the bar into window 2; nothing held it but the holder. `scan --open-light
+--exposure 1` after `start` and `load`: 36219 lines, the pass 202.8 s, the
+holder back after 15.4 s, gain codes 27, 12, 22, then the quit move, 0.919 s.
+`local/scans/20261207-201306`; `tools/edge.py` on its `pass.raw`. **[hw]**
+
+Edge along the holder, sharpness across (lens and sensor), 64 stretches of
+256 lines, all in window 1:
+
+| | rise 10-90 % | MTF at 1/8, 1/4, 3/8, 1/2 cycle a pixel | MTF50 | MTF10 |
+|---|---|---|---|---|
+| red | 3.25 px | 0.67, 0.38, 0.20, 0.10 | 0.189 (1359 dpi) | 0.508 (3656 dpi) |
+| green | 2.25 px | 0.78, 0.54, 0.34, 0.18 | 0.272 (1960 dpi) | 0.597 (4302 dpi) |
+| blue | 2.50 px | 0.74, 0.47, 0.28, 0.15 | 0.235 (1692 dpi) | 0.572 (4117 dpi) |
+
+MTF50 of green in the two halves of the line: 0.279 (34 stretches) and 0.262
+(30).
+
+Edge across the holder, sharpness along (lens, sensor, the move during a
+line), 2 stretches only, from an end of the blade: MTF at 1/2 cycle a pixel
+0.04, 0.08, 0.09, MTF10 at 0.405, 0.473, 0.484 (2913, 3405, 3488 dpi), MTF50
+0.168, 0.229, 0.207.
+
+Light under the blade over the level far under it, per cent of open light,
+at 4 to 8, 8 to 16 and 16 to 26 pixels from the edge: 1.34, 0.49, 0.13 red;
+0.99, 0.38, 0.11 green; 0.97, 0.35, 0.10 blue. Far under the blade 286, 236,
+239 counts with open light at 48692, 48797, 48995.
+
+What follows:
+
+- Across, 10 to 18 % of the contrast is left at the limit of a pass at 3600,
+  and a tenth lasts to about 4100 to 4300 per inch in green and blue, 3650
+  in red. Reading the sensor's second row ("Sensor speed 1 on the scanner")
+  leaves lens and pixel as they are, so 7200 across can add about a sixth to
+  the resolution of green and blue and next to nothing in red, and take
+  away aliasing; it cannot double anything.
+- Along, the scanner is softer than across and does not reach the limit of
+  3600 lines per inch, which agrees with the pass at 7200 lines per inch
+  holding noise only above it. Two stretches: the numbers are rough.
+- Red is the softest channel in both directions.
+- The film of the passes above lost its grain at 0.42 cycles a pixel, where
+  the scanner still passes a quarter to a third of the contrast across in
+  green: there the film sets the limit, not the scanner.
+- The blade does not lie exactly in the plane of the film, and whether it
+  moved in the holder during the load was not checked; the true figures may
+  be somewhat better.
 
 ### Dust without infrared (written 2026-12-07)
 
