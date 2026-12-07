@@ -1,4 +1,4 @@
-"""Command line: python -m of135 status | init | start | load | calibrate | scan | frames
+"""Command line: python -m of135 status | init | start | load | calibrate | scan | quit | session | frames
 
 `status` only reads. `init` writes the vendor's start-up register block and the
 idle values of reg 0x02/0x03; it starts neither the motor nor a scan. `start` is
@@ -13,8 +13,13 @@ saved under local/captures/. `scan` is the vendor's whole scan after the load
 power off, then the pass over the whole holder at 3600 dpi (the transport
 motor runs for about 200 s) and the return of the holder (about 15 s). The
 image data goes to pass.raw (1.1 GB) and the six windows of the holder to
-frame-1.tif ... frame-6.tif (of135/frames.py). `frames` cuts a stored pass
-again and does not touch the scanner.
+frame-1.tif ... frame-6.tif (of135/frames.py). The pass is made in quarter
+steps, which the vendor does not do (quieter motor, same frames; of135/scan.py);
+`--half-steps` gives the vendor's pass. After a scan that ended well
+`scan` goes on with `quit` (of135/quit.py): one move of about 0.9 s brings the
+holder out and the scanner goes to standby; `scan --keep` leaves that out.
+`session` is `start`, `load`, `scan` and `quit` in one go. `frames` cuts a
+stored pass again and does not touch the scanner.
 
 `init` and `start` write nothing unless the scanner was just powered on; `init`
 also needs a holder at the slot. `load` writes nothing unless the scanner is as
@@ -37,7 +42,7 @@ import usb.core
 from . import init as init_seq
 from pathlib import Path
 
-from . import calibrate, frames, load, quit, scan, session, start
+from . import calibrate, frames, load, quit, scan, session, start, steptest
 from .sequence import Aborted
 from .tables import BASE_REGS, EXT_REGS
 from .usbio import ProtocolError, ScannerNotFound, UsbIo, why_not_writable
@@ -248,7 +253,7 @@ def run_frames(raw: Path, out: Path, offset: int = 0) -> int:
     return 0
 
 
-def run_scan(io: UsbIo, out: Path) -> int:
+def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER) -> int:
     rq = start.BREQUEST
     state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
     reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
@@ -270,7 +275,7 @@ def run_scan(io: UsbIo, out: Path) -> int:
             if got * 20 // total != before * 20 // total:
                 print(f"pass: {got * 100 // total} %", flush=True)
 
-        run = scan.Scan(io, sink, lamp_on=reg03 == 0x30)
+        run = scan.Scan(io, sink, lamp_on=reg03 == 0x30, step_select=step_select)
         try:
             r = run.run()
         except Aborted as e:
@@ -313,6 +318,62 @@ def run_quit(io: UsbIo) -> int:
     return 0
 
 
+def run_steptest(io: UsbIo, step_select: int) -> int:
+    """The trial move of of135/steptest.py; not a vendor sequence."""
+    rq = start.BREQUEST
+    read_state = lambda: tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
+    reason = steptest.after_load_problem(read_state(), io.read_reg(0x03, rq), io.read_reg(0x101, rq))
+    if reason is None and io.read_reg(0xA0, rq) != steptest.REG_A0[steptest.HALF]:
+        reason = "reg 0x0a0 is not 09"
+    if reason:
+        print(f"nothing sent: {reason}", file=sys.stderr)
+        return 7
+    io.join()
+    run = steptest.StepTest(io, step_select)
+    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
+    after = lambda: hx({**dict(zip(calibrate.AFTER_LOAD_REGS, read_state())), 0xA0: io.read_reg(0xA0, rq), 0x101: io.read_reg(0x101, rq)})
+    try:
+        r = run.run()
+    except Aborted as e:
+        print(f"stopped: {e}", file=sys.stderr)
+        print(_status_trail(run.status), file=sys.stderr)
+        print("after:  " + after(), file=sys.stderr)
+        print("switch the scanner off and on before the next try", file=sys.stderr)
+        return 5
+    print(
+        "forward %.3f s (planned %.2f), back %.3f s, sensor back after %.3f s"
+        % (r["forward_seconds"], steptest.MOVE_SECONDS, r["back_seconds"], r["sensor_back_seconds"])
+    )
+    print(_status_trail(r["status"]))
+    print("after:  " + after())
+    return 0
+
+
+def run_scan_and_eject(io: UsbIo, out: Path, step_select: int = scan.QUARTER) -> int:
+    """The scan, then the quit move that brings the holder out. After a scan
+    that did not end well nothing more is sent."""
+    return run_scan(io, out, step_select) or run_quit(io)
+
+
+def run_session(io: UsbIo, out: Path, wait_seconds: float, steps=None, step_select: int = scan.QUARTER) -> int:
+    """start, load, scan and quit one after the other; the first step that
+    does not end well ends the session. Each step checks the scanner's state
+    itself before it sends anything."""
+    steps = steps or (
+        ("start", lambda: run_start(io)),
+        ("load", lambda: run_load(io, wait_seconds)),
+        ("scan", lambda: run_scan(io, out, step_select)),
+        ("quit", lambda: run_quit(io)),
+    )
+    for name, step in steps:
+        print(f"--- {name}", flush=True)
+        code = step()
+        if code:
+            print(f"session ended at {name}", file=sys.stderr)
+            return code
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="of135")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -329,9 +390,17 @@ def main(argv: list[str] | None = None) -> int:
     ld = sub.add_parser("load", help="the vendor's holder load, after start (two moves)")
     ld.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the holder")
     sub.add_parser("calibrate", help="the vendor's front-end calibration, after load (no motion)")
-    sc = sub.add_parser("scan", help="the vendor's whole scan, after load (moves the holder through and back)")
+    sc = sub.add_parser("scan", help="the vendor's whole scan, after load (moves the holder through and back), then the holder comes out")
     sc.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
+    sc.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: quarter steps, a quieter motor)")
+    sc.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move after the scan")
+    se = sub.add_parser("session", help="start, load, scan and quit in one go (scanner just switched on)")
+    se.add_argument("--wait", type=float, default=120.0, help="seconds to wait for the holder")
+    se.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
+    se.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: quarter steps, a quieter motor)")
     sub.add_parser("quit", help="the vendor's quit after a scan (one holder move, standby)")
+    stp = sub.add_parser("steptest", help="trial, not a vendor move: 6 mm at the speed of the pass and back, after load")
+    stp.add_argument("steps", choices=("half", "quarter"))
     fr = sub.add_parser("frames", help="cut the pictures out of a stored pass (no scanner needed)")
     fr.add_argument("raw", type=Path, help="pass.raw of a scan")
     fr.add_argument("--out", type=Path, help="directory for the pictures (default: next to the pass)")
@@ -358,9 +427,16 @@ def main(argv: list[str] | None = None) -> int:
             stamp = time.strftime("%Y%m%d-%H%M%S")
             return run_calibrate(io, Path("local/captures") / f"calibrate-{stamp}")
         if args.cmd == "scan":
-            return run_scan(io, args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S"))
+            out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
+            select = scan.HALF if args.half_steps else scan.QUARTER
+            return run_scan(io, out, select) if args.keep else run_scan_and_eject(io, out, select)
+        if args.cmd == "session":
+            out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
+            return run_session(io, out, args.wait, step_select=scan.HALF if args.half_steps else scan.QUARTER)
         if args.cmd == "quit":
             return run_quit(io)
+        if args.cmd == "steptest":
+            return run_steptest(io, steptest.QUARTER if args.steps == "quarter" else steptest.HALF)
         if args.cmd == "init":
             reason = why_not_writable(io.read_gpio(), io.read_reg(0x01), io.read_reg(0x101))
             if reason:

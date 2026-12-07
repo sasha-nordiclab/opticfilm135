@@ -5,7 +5,7 @@ import struct
 import unittest
 from pathlib import Path
 
-from of135 import load, scan, sequence, session, shading, start
+from of135 import load, motor_tables, scan, sequence, session, shading, start
 from test_afe import TRACES
 from test_calibrate import RECORDINGS, image_data
 from test_session import flatten
@@ -19,10 +19,20 @@ def block(level) -> bytes:
     return struct.pack("<HHH", *level) * session.LINE_PIXELS * session.SHADING_LINES
 
 
-def run(name: str):
+class QuarterIo(TraceIo):
+    """The recording, with writes to reg 0xa0 let through: the vendor has none."""
+
+    def control_out(self, value, index, data, allow_motor_start=False, allow_scan_start=False):
+        if value == 0x83 and len(data) == 2 and data[0] == 0xA0:
+            self.sent.append(("OUT", value, index, bytes(data)))
+        else:
+            super().control_out(value, index, data, allow_motor_start, allow_scan_start)
+
+
+def run(name: str, step_select: int = scan.HALF):
     log, lamp_on = RECORDINGS[name]
     path = CAPTURES / log
-    io = TraceIo(path)
+    io = (TraceIo if step_select == scan.HALF else QuarterIo)(path)
     start.cold_start(io, sleep=io.sleep, clock=io.clock)
     io.seek(interrupts(path)[1])
     io.sleep(load.PAUSE_AFTER_SIGNAL)
@@ -36,8 +46,36 @@ def run(name: str):
     def sink(data):
         got[0] += len(data)
 
-    result = scan.scan(io, sink, sleep=io.sleep, clock=io.clock, lamp_on=lamp_on)
+    result = scan.scan(io, sink, sleep=io.sleep, clock=io.clock, lamp_on=lamp_on, step_select=step_select)
     return io, result, io.sent[before:], got[0]
+
+
+class QuarterSteps(unittest.TestCase):
+    """The quarter-step pass is the vendor's scan but for reg 0xa0 and the
+    scan table."""
+
+    def test_differs_only_in_step_select_and_scan_table(self):
+        name = next(iter(TRACES))
+        _, _, half, _ = run(name)
+        _, _, quarter, got = run(name, scan.QUARTER)
+        self.assertEqual(got, 36219 * 31104)
+        a0 = [item for item in quarter if item[0] == "OUT" and item[1] == 0x83 and item[3][:1] == b"\xa0"]
+        self.assertEqual([item[3] for item in a0], [b"\xa0\x0a", b"\xa0\x09"])
+        self.assertIs(quarter[-1], a0[1])  # half steps again once the holder is back
+        rest = [item for item in quarter if item not in a0]
+        self.assertEqual(len(rest), len(half))
+        differ = [(h, q) for h, q in zip(half, rest) if h != q]
+        vendor, ours = motor_tables.pack(motor_tables.SCAN), motor_tables.pack(scan.scan_table(scan.QUARTER))
+        self.assertEqual(differ, [(("BULKOUT", vendor), ("BULKOUT", ours))] * len(session.TABLE_SCAN))
+        # the step select is written before any table goes out for the pass
+        first_table = next(i for i, item in enumerate(quarter) if item == ("BULKOUT", motor_tables.pack(motor_tables.FAST_AT_SCAN)))
+        self.assertLess(quarter.index(a0[0]), first_table)
+
+    def test_scan_table(self):
+        self.assertEqual(scan.scan_table(scan.HALF), motor_tables.SCAN)
+        quarter = scan.scan_table(scan.QUARTER)
+        self.assertEqual(set(quarter[2:]), {3500})  # 1.4 ms: four steps in a line of 14000 ticks
+        self.assertEqual(quarter.index(3500), motor_tables.SCAN.index(7000))  # so STEPNO stays 3
 
 
 class MatchesRecordings(unittest.TestCase):

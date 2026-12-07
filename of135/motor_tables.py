@@ -3,9 +3,12 @@
 Generated from captures/2026-12-06-usbtrace-3600/bulk-out (see tests/test_start.py).
 Each table is 256 step periods, sent to the scanner as little-endian uint16; the
 motor accelerates along the table from the first (slowest) entry to the last.
-How the vendor driver computes them is not known yet.
+`curve_table` computes them the way the vendor driver does (docs/protocol.md,
+"Motor tables"); tests/test_motor_tables.py checks it against the captured
+ones entry for entry. The sequences send the captured tables.
 """
 
+import math
 import struct
 
 # Start-up move and both holder-load moves (bulk-out/out-00 ... out-05).
@@ -89,3 +92,33 @@ SCAN = (
 
 def pack(table) -> bytes:
     return struct.pack(f"<{len(table)}H", *table)
+
+
+CURVE = (30, 3000, 180)  # config Motor/Curve: start %, top speed in full steps/s, shape
+BACK_RATIO = 80          # config MotorBackRatio: % of the top speed for fast moves
+STEP_SELECT = 1          # reg 0xa0 = 09: half steps, for fast moves and the scan alike
+SCAN_PERIOD = 7000       # LPERIOD 14000 * 3600 dpi / (MotorDPI 3600 << 1): two half steps per line
+
+
+def curve_table(tick_ns: int, fast: bool, curve=CURVE, back_ratio=BACK_RATIO,
+                step_select=STEP_SELECT, slowest_period: int | None = None) -> tuple:
+    """The vendor's CAsic::GetMotorTable: 256 step periods in counter ticks.
+
+    `tick_ns` is the tick length: 250 with the start-up clock (system clock
+    48 MHz, pixel clock 12), 400 once a scan is set up (40 MHz, 16).
+    `slowest_period` is the scan table's clamp: from the first entry at or
+    below it on, every entry is that period."""
+    start_percent, top, shape = curve
+    top <<= step_select
+    if fast:
+        top = back_ratio * top // 100
+    rate = [0] * 256  # steps per second
+    for i in range(255, 0, -1):
+        rate[i] = int(top * math.exp(math.log(i / 255) * 100.0 / shape))
+    rate[0] = rate[1] * start_percent // 100 or 1
+    ticks_per_second = 10**9 // tick_ns
+    table = [ticks_per_second // r for r in rate]
+    if slowest_period is not None:
+        first = next((i for i, period in enumerate(table) if period <= slowest_period), 255)
+        table[first:] = [slowest_period] * (256 - first)
+    return tuple(table)

@@ -16,6 +16,15 @@ ends; the holder then stays where it is.
 
 Run on the scanner once, 2026-12-07: 36219 lines in 202.8 s, the holder back
 15.4 s after the last data (docs/protocol.md, "Whole session").
+
+`step_select=2`, the default of the `scan` command, is not the vendor's scan: the pass is made in quarter steps to
+make the motor quieter (docs/protocol.md, "Motor tables"). Reg 0xa0 goes from
+09 to 0a before the tables are sent and back to 09 when the holder is back,
+and the scan table is the one the driver's own arithmetic gives for that step
+select: half the step period, four steps per line. Nothing else differs. The
+holder must then be back within 17 s instead of 25, in case the chip counts
+the way back in steps of the pass. Run on the scanner once, 2026-12-07:
+36219 lines in 202.8 s, the holder back after 15.4 s, as with half steps.
 """
 
 from __future__ import annotations
@@ -32,6 +41,17 @@ BLOCK = session.SHADING_LINES * session.LINE_BYTES
 PAUSE_LAMP_DARK = 0.3      # after the lamp is switched off
 PAUSE_AFTER_WHITE = 0.1    # before the scan bit is cleared
 RETURN_LIMIT_SECONDS = 25.0  # the holder was back 15.4 s after the last data in both recordings
+RETURN_LIMIT_QUARTER_SECONDS = 17.0
+HALF, QUARTER = 1, 2         # step select of the pass (reg 0xa0 bits 0-2)
+REG_A0 = {HALF: 0x09, QUARTER: 0x0A}  # bits 3-5, the step select of fast moves, stay 1
+TICK_NS = 400                # motor counter tick once a scan is set up
+
+
+def scan_table(step_select: int) -> tuple:
+    return motor_tables.curve_table(
+        TICK_NS, fast=False, step_select=step_select,
+        slowest_period=motor_tables.SCAN_PERIOD >> (step_select - HALF),
+    )
 PAUSE_AFTER_RETURN = 0.52
 STATUS_BACK = STATUS_IDLE | FEEDFSH  # 0xf8
 
@@ -44,9 +64,13 @@ def samples(data: bytes) -> list:
 
 
 class Scan(FrontEnd):
-    def __init__(self, io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False):
+    def __init__(self, io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
+                 step_select: int = HALF):
         """`sink(data)` takes the image data of the pass as it arrives."""
+        if step_select not in REG_A0:
+            raise ValueError("step select must be 1 (half) or 2 (quarter)")
         super().__init__(io, sleep, clock, lamp_on)
+        self.step_select = step_select
         self.sink = sink
         self.blocks: dict[str, bytes] = {}
 
@@ -113,6 +137,9 @@ class Scan(FrontEnd):
         self.text("00a=48", *session.CLOCK_BLOCK)
         self.expect(REG_STATUS, self.lit)
         fast, slow = motor_tables.pack(motor_tables.FAST_AT_SCAN), motor_tables.pack(motor_tables.SCAN)
+        if self.step_select != HALF:
+            self.write((0xA0, REG_A0[self.step_select]))
+            slow = motor_tables.pack(scan_table(self.step_select))
         for address in session.TABLE_FAST:
             self.upload(address, fast)
         self.expect(REG_STATUS, self.lit)
@@ -146,10 +173,11 @@ class Scan(FrontEnd):
     def _return(self) -> dict:
         self.where = "holder coming back"
         t0 = self.data_end  # the chip turns the holder round when the last line is taken
+        limit = RETURN_LIMIT_SECONDS if self.step_select == HALF else RETURN_LIMIT_QUARTER_SECONDS
         while self.read(0x100) & 0x03:
-            if self.clock() - t0 > RETURN_LIMIT_SECONDS:
+            if self.clock() - t0 > limit:
                 self.stop()
-                raise Aborted("the holder is not back after %.0f s" % RETURN_LIMIT_SECONDS)
+                raise Aborted("the holder is not back after %.0f s" % limit)
         seconds = self.clock() - t0
         self.read(0x100)
         self.sleep(0.013)
@@ -159,8 +187,11 @@ class Scan(FrontEnd):
         self.where = "after the pass"
         self.text("002=30", *session.AFTER_MOVE)
         self.expect(REG_STATUS, STATUS_BACK)
+        if self.step_select != HALF:
+            self.write((0xA0, REG_A0[HALF]))
         return {"return_seconds": seconds}
 
 
-def scan(io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False) -> dict:
-    return Scan(io, sink, sleep, clock, lamp_on).run()
+def scan(io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
+         step_select: int = HALF) -> dict:
+    return Scan(io, sink, sleep, clock, lamp_on, step_select).run()

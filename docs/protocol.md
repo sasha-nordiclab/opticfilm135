@@ -204,9 +204,85 @@ Reading of this, not yet tested by sending anything:
 The table is 256 little-endian 16-bit step periods, falling from 60606 to 833
 (an acceleration ramp). The three moves of the first minute use one table; the
 move at quit uses another (37878 down to 520), sent after the scan changed the
-clock settings. How the driver computes the table from `Motor/Curve =
-30,3000,180` is not worked out; the captured tables are in
-`captures/2026-12-06-usbtrace-3600/bulk-out/` (out-00 and out-15).
+clock settings. The captured tables are in
+`captures/2026-12-06-usbtrace-3600/bulk-out/` (out-00 and out-15); how the
+driver computes them is in "Motor tables" below.
+
+### Motor tables
+
+`CAsic::GetMotorTable` (with `GammaCurve`, `ConvertPPS`, `MotorUnitTime`,
+`PixelClock`; the scan clamp in `SetSTEPNO`) builds every table from
+`Motor/Curve = 30,3000,180`. `of135/motor_tables.py` has it as `curve_table`;
+it gives the three captured tables entry for entry. **[mac]**, checked against
+**[trace]**.
+
+- The curve is in steps per second: top speed 3000 full steps/s, shifted by
+  the step select (reg 0xa0 = 09: half steps for fast moves and the scan), so
+  6000 half steps/s; for fast moves times `MotorBackRatio = 80` %, 4800.
+  Entry i is `top * (i/255) ** (100/180)`, entry 0 is 30 % of entry 1.
+- A table entry is a step period in counter ticks. A tick is
+  `PixelClock * 1000 / SystemClock` ns: 250 ns at start (48 MHz, pixel clock
+  12), 400 ns once a scan is set up (40 MHz, 16). So the start-up table
+  (60606..833) and the fast table of the scan (37878..520) are one physical
+  ramp, 82 to 4800 half steps/s.
+- The scan table is the same curve without the 80 %, cut off at
+  `LPERIOD * ydpi / (MotorDPI << step select)` = 14000 * 3600 / 7200 = 7000
+  ticks: from the third entry on every period is 2.8 ms. The pass is a
+  constant 357 half steps/s, two half steps per line.
+- The chip's own return of the holder after the pass takes the fast table:
+  72438 half steps at 4800/s is 15.1 s, the 15.4 s measured. (That it is this
+  table is read from the timing, not from the driver.)
+- Motor current: reg 0x3b = ff (two bits each for move and scan among
+  others); which end of the scale is more current is not known. The config
+  of the 135i (`07b3:1436`) has the same curve with `MotorBackRatio = 50`.
+
+Step select and motor current in the driver (`CGL126::STEPSEL`, `FSTPSEL`,
+`VRSCAN`, `VRMOVE`; `CAsic::GetMotorTable`, `GetVref`, `SetSTEPNO`,
+`Unit2Step`) **[mac]**:
+
+- Reg 0xa0 bits 0-2 are the step select of the scan (STEPSEL), bits 3-5 that
+  of fast moves (FSTPSEL). 0x09 is 1 and 1. The driver takes any value as a
+  shift: the curve's top speed is `<< step select`, a distance is
+  `units * (MotorDPI << step select) / UnitDpi` steps, the period of the scan
+  table is `LPERIOD * ydpi / (MotorDPI << step select)`. For this model
+  nothing but the start-up table sets the field (the only writer in the code
+  is for a sheet feeder), so the vendor never runs it with another value and
+  no recording can show one.
+- With STEPSEL = 2 the driver's own arithmetic would give a scan table cut
+  off at 3500 ticks (1.4 ms) and four steps per line: the same holder speed in
+  steps half the size.
+- The scanner does quarter steps. Trial of `of135/steptest.py` on 2026-12-07
+  (not a vendor move): from the state after the load, a feed move of 6.35 mm
+  at the speed of the pass, then the second load move back to the home
+  sensor. With 0xa0 = 09, 1800 half steps of 2.8 ms: 5.082 s, sensor back
+  after 0.442 s. With 0xa0 = 11, 3600 steps of 1.4 ms: 5.061 s, sensor back
+  after 0.444 s. Same distance, so a step was half the size. This is FSTPSEL
+  on a feed move; STEPSEL in a scan has not been tried. **[hw]**
+- For the pass of this model the step select enters the driver's arithmetic
+  in two places only: the scan table (`GetMotorTable`, cut off in
+  `SetSTEPNO`) and the step count of the ramp, which stays 3 (regs 0xa4/0xa5
+  and 0xaa/0xab). Every other use is in the sheet-feeder code or converts a
+  feed distance, and the pass has FEEDL = 1. `scan` (`of135/scan.py`; the
+  vendor's pass with `--half-steps`) is the vendor's scan with 0xa0 = 0a and that table.
+- Run on the scanner 2026-12-07 with the same strip as the half-step scan of
+  that day: 36219 lines in 202.8 s, the holder back 15.4 s after the last
+  data, both as with half steps, so the chip's own return does not run twice
+  as far. The six windows of the holder start and end within 15 lines of the
+  half-step scan (the first at lines 3528-8651 against 3527-8651, the last
+  at 30387-35474 against 30392-35487) and are equally wide. **[hw]**
+- Reg 0x3b bits 6-7 are the reference voltage of the scan (VRSCAN), bits 2-3
+  that of fast moves (VRMOVE); 0xff is 3 and 3. `GetVref` masks them with the
+  mode and enable bits of GPIO 11 and 12, so the value goes out on those two
+  pins. The driver uses it only as a key for per-current curves in the config
+  (this model has one curve for all). Which value is more current is still
+  not known.
+
+Step counts: `CAsic::MoveCarriage` takes a distance in 1/7200 inch, which with
+half steps is the number of steps; 255 ramp steps at each end come off the
+feed length written to the chip. 7200 (one inch) gives the 6690 of the
+start-up move and the first load move, 72000 the 71490 of the second,
+`LoaderEjectStep = 500` (thousandths of an inch, so 3600) the 3090 of the
+eject and the quit. **[mac]**
 
 Scan-type starts set SCAN in reg 0x01 before `0x0f = 01`, use FEEDL = 1, and
 are followed by polls of 0x100 and bulk reads; they are not analysed here.
@@ -512,11 +588,42 @@ gpio 01 with these registers and run. **[hw]**
   of a start with the holder at the slot. 0x44 is the fifth value of the
   config's `ButtonID = 8,32,64,4,68`.
 
-The start-up move is `CAsic::HolderHomeCarriage` **[mac]**: BACKSCAN on, a
-counted move, `Position(0)` afterwards. The driver calls it on Register (start),
-Unregister (quit) and `SoftwareResetScanner`, with the loader sensor as the
-only condition, so it is the vendor's way to bring the holder to its origin
-from wherever it is.
+The start-up move is made in `CScanApi::Register` itself **[mac]**: BACKSCAN
+on, `CAsic::MoveCarriage` by one inch, BACKSCAN off, with the loader sensor as
+the only condition. `Unregister` (quit) and the eject button make the same
+move by half an inch (see "Interrupt bytes and the eject"). An earlier version
+of these notes named `CAsic::HolderHomeCarriage` for it; that function is
+called too, but takes its distance from config keys this model does not have.
+
+### Interrupt bytes and the eject
+
+`CScan::WaitInterruptEvent` reads one byte from the interrupt endpoint every
+50 ms and compares it with each value of `ButtonID = 8,32,64,4,68`; the entry
+of `ButtonIDMask = 0x20,0x10,0x10,0x10,0x100` at the same place says what to
+do. Bytes that come during a scan are dropped. **[mac]**
+
+| Byte | Mask | What the driver does |
+|---|---|---|
+| 08 | 0x20 | holder pushed in: the load ("Holder load") |
+| 20, 40, 04 | 0x10 | nothing in the scanner; the application is told button 2, 3 or 4 (Positive, Negative, Custom; which is which is the application's business) |
+| 44 | 0x100 | eject |
+
+The eject, as the driver has it (not recorded, not sent by this project):
+wait 500 ms; only if a load was made in this session: home sensor selected
+(reg 0x32 bit 1 low); if the home sensor bit of reg 0x101 is clear, the second
+load move again (back to the sensor); holder light off; reg 0x32 bit 1 high;
+if the loader sensor bit is set: BACKSCAN on, half an inch out (`02 = 18`,
+3090 steps), BACKSCAN off. Nothing is initialised again afterwards: the
+driver goes on waiting for byte 08 and loads the next holder the same way.
+The quit of "Quit after a scan" ends with the same move.
+
+So byte 44 is the eject button. Why one waited after the power-on with the
+holder left inside (above) is not explained by the driver.
+
+Limits in the vendor's load: after each move it waits up to 1.5 s for the
+motor bit to clear and then goes on whatever the result; it sends no stop.
+If the loader sensor bit is still set after the first move, it pushes the
+holder back out instead of making the second.
 
 ### Motor stop (tested 2026-12-07)
 

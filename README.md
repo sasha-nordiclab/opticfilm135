@@ -6,7 +6,8 @@ Work towards an open driver for the Plustek OpticFilm 135 film scanner
 **State: experimental.** One whole session (start, holder load, scan, eject)
 has been run on one scanner, once, on 2026-12-07, and gave six pictures of a
 strip of negatives. Every step repeats what Plustek's own driver sends, transfer
-for transfer, and is tested against recordings of the vendor application.
+for transfer, and is tested against recordings of the vendor application; the
+one exception is the step size of the motor during the pass (see "A session").
 
 This is not a finished scanning program. It runs the scanner's motor without
 the maker's software; a fault could leave the holder stuck or strain the
@@ -48,8 +49,21 @@ from.
 .venv/bin/python -m of135 status   # read-only, any time
 .venv/bin/python -m of135 start    # scanner just switched on; brings the holder to the slot if one is in
 .venv/bin/python -m of135 load     # waits for the holder to be pushed in, then draws it in
-.venv/bin/python -m of135 scan     # calibration, pass, holder back; writes local/scans/<time>/
-.venv/bin/python -m of135 quit     # the holder comes out; the scanner goes to standby
+.venv/bin/python -m of135 scan     # calibration, pass, holder back; writes local/scans/<time>/; then the holder comes out and the scanner goes to standby
+```
+
+`scan` makes the pass in quarter steps instead of the vendor's half steps: the
+motor is quieter. Plustek's driver does not do this; it has been run on the
+scanner once and gave the same frames at the same places. `scan --half-steps`
+makes the pass as the vendor does.
+
+`scan` ends with the `quit` step when the scan went well. `scan --keep` leaves
+the holder inside; `quit` then brings it out.
+
+Or all of it in one go, with the scanner just switched on:
+
+```bash
+.venv/bin/python -m of135 session  # start, load (push the holder in when asked), scan, quit
 ```
 
 Switch the scanner off and on before the next `start`: the start-up registers
