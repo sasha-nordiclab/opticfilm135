@@ -563,7 +563,9 @@ From `CScan::StartScan1`, `CAsic::AdjustTG` and `CAsic::SetSTEPNO`. **[mac]**
 
 - The exposure of a line is the line period, `LPERIOD` (14000 in the pass).
   The chip class of this scanner has no `TGTIME` (its accessor always answers
-  0), and the exposure registers 0x8a to 0x92 are for CIS sensors.
+  0). The exposure registers 0x8a to 0x92 are used for CIS sensors, and for a
+  CCD only with `TGMODE` other than 0, which the vendor leaves at 0 for this
+  model ("Exposure per colour" below).
 - After the calibration, before the pass, `StartScan1` can lengthen it in two
   ways. Config `POSTTG` (per cent, here 100, 100, 100): `LPERIOD` x the
   smallest of the three / 100. Or, if config `MultiExposure` is not 0 (here it
@@ -658,6 +660,226 @@ average 3600 / N pixels across to make the pixels square (which also takes the
 noise down). The three sensor rows lie N / 300 lines apart. With the line
 period unchanged a pass takes N / 3600 of the time: 17 s at 300 dpi and
 exposure 1, 34 s at the default exposure. Not run on the scanner yet.
+
+### Prescan and a second scan (written 2026-12-07, not run)
+
+`of135/meter.py`, `python -m of135 prescan | meter`. Nothing of this has been
+sent to the scanner.
+
+What a pass can be given, from what is known so far:
+
+- one exposure for the three colours (the line period; one lamp). The chip
+  can expose each colour for its own time, but the vendor does not switch
+  that on here, and whether the sensor has it is not known ("Exposure per
+  colour" below);
+- gain codes, which do not change the noise: the dark noise grows with the
+  gain (44, 35, 41 counts at codes 27, 12, 22; 73, 58, 70 at 47, 37, 43: 1.66
+  times, the gains differ by 1.70). They only decide where the converter runs
+  out;
+- the level of the shading table, which is arithmetic in the chip.
+
+So a prescan can settle one number, the exposure. `prescan` is `scan --dpi 300
+--exposure 1 --keep` with the default levels, then the measure: per window and
+colour the 99.9th percentile (the thinnest place), the median and the 0.1th
+(the densest), 4 % of the window left out at each end and every sixth pixel
+taken. A sample is the share of the open light times the level of the table,
+so at exposure N the converter sees sample / level x N x the level of the gain
+codes (3/4 of full scale up to 2, half above); the longest N that keeps the
+thinnest place below 0.9 of full scale is named.
+
+On the stored passes of 2026-12-07 (3600 dpi, same strip): thinnest place
+47600 to 50500, 21600 to 22800, 12600 to 13100 in the six windows, so 0.70 to
+0.74 of the converter's range in red at exposure 2 and 3, 0.93 to 0.99 at 4,
+with green at 0.33 and blue at 0.19 of what red takes: the strip takes 3, and
+every frame the same, because the thinnest place of each window is the clear
+film at the edge of the frame, not the picture. On this film red decides and
+blue gets a quarter of the light red gets; only a bluer light would change
+that. Where the sensor itself runs out is not known: it is linear at 2.
+
+A second scan without a new load: the state a pass leaves differs from the one
+the load leaves in reg 0x02 (30 for 1c), reg 0x03 (20 for 00 or 30) and the
+feed-finished bit of reg 0x101 (f8 for d8). The scan set-up writes 0x02 and
+0x03 first. `scan --after-pass` and `prescan --after-pass` send the transfers
+of a first scan from that state and accept reg 0x101 with the feed-finished
+bit set or clear wherever a first scan reads it clear (which transfer clears
+it is not known; the load's back move ends with it clear, the pass's return
+with it set). The calibration that comes first runs with motor power off.
+
+The vendor driver calibrates before every scan, a second one too **[mac]**:
+`CScan::Calibration` has a short cut ("direct scan": lamp type 1, same source,
+resolution, width and depth as the scan before) that would leave the
+calibration out, but in this build the flag is cleared right before it is
+looked at, so the whole calibration always runs. So a second scan of the
+vendor's would send what `--after-pass` sends; no recording shows one.
+
+### Frame by frame (written 2026-12-07, not run)
+
+`of135/framescan.py`, `scan --plan`; `of135/preview.py`. Nothing of this has
+been sent to the scanner; `tests/test_framescan.py` runs it against a model of
+the scanner, which shows that the sequence hangs together and no more.
+
+What the prescan gives, tried on a stand-in made from the stored pass of
+2026-12-07 13:25 (every twelfth line, averaged): `preview.png` (the six frames
+turned positive roughly, 2582 x 290, in 2 s), `prescan.json` with the levels
+and the plan, and the table on the terminal.
+
+What the numbers of that strip say about an exposure for each frame:
+
+- The thinnest place of every picture is clear film, as thin as the gaps
+  between the frames: the deep shadows of the scenes. 10 to 14 % of frames 1,
+  3 and 4 and about 1 % of frames 2, 5 and 6 lie within 10 % of the film base.
+  So the longest exposure that cuts nothing off is the same for every frame,
+  3 (red at 0.70 to 0.74 of the converter's range with the gain codes at half
+  scale; 0.93 to 0.99 at 4), and it is the film base that sets it, not the
+  frame.
+- A frame gains from a longer exposure only where it is dense, and only if
+  its thin places are let go or taken from a second, shorter pass of the same
+  frame. At exposure 6 the share of the picture past the converter's range
+  would be 52, 13, 32, 52, 7, 13 % in the six frames, at 8 it is 70, 33, 54,
+  66, 18, 49 %. Putting two passes of a frame together is not written.
+- The meter leaves out lines that are clear film from side to side (a gap
+  between two frames inside the window); on this strip it found none.
+
+The sequence: scan set-up and the whole calibration once, gain codes aiming at
+half of full scale; then per frame the shading table again if the exposure
+changed (its level divided by the exposure), lamp on, a fast move, the pass,
+the chip's own return.
+
+- The move is the forward move of the holder load with the fast table of a
+  scan (the quit move's): `02 = 18`, `ae = 00`, `af = ff`, FEEDL, the table to
+  both addresses, `0f = 01`. FEEDL = first line x 2 - 510: `CAsic::MoveCarriage`
+  counts 1/7200 inch, which is a half step, and takes the 255 ramp steps of
+  each end off (one inch gives the recorded 6690). `CScan::StartMove` moves the
+  holder so before a scan that does not begin at the start **[mac]**; no
+  recording has it. A frame's pass begins 200 lines before its window and ends
+  200 after it, plus the 24 lines of the colour rows.
+- The pass is the pass of `scan` in quarter steps with LINCNT of the frame.
+- Not known: what reg 0x101 reads away from the home sensor with a scan set
+  up (the load's forward move ends with f0, lamp off; the run expects f4 and
+  then accepts the feed-finished bit either way), what reg 0x100 reads there
+  (not compared), and whether the chip's return (AGOHOME) from the middle of
+  the holder ends at the home sensor as it does from the far end. If reg 0x101
+  is not f8 after the return, the run ends with the motor stopped and says
+  whether the holder is at the sensor.
+- Exposures 6 and 8 are there for dense frames (line period 84000 and 112000
+  ticks, a quarter step every 8.4 and 11.2 ms): by the arithmetic of 2 to 4,
+  never run.
+
+### Exposure per colour (read 2026-12-07, not tried)
+
+With one exposure for the three colours a colour negative fills the
+converter unevenly: the film base lets through about 0.48, 0.22, 0.12 of open
+light (red, green, blue; strip of 2026-12-07), red sets the exposure, and
+blue gets a quarter of the light it could take. Gain codes do not help (the
+noise grows with them). The chip has a way to expose each colour for its own
+time. From `CAsic::AdjustTG`, `CScan::StartScan1`, `CAsic::MinTG`,
+`CGL126::TGMODE`, `CGL126::EXPR`, `CGL126::EXPDMY`. **[mac]**
+
+- `TGMODE` is bits 6 and 7 of reg 0x17 (the vendor's value of the register is
+  0c: `TGMODE` 0). `EXPR`, `EXPG`, `EXPB` are three bytes each at 0x8a, 0x8d,
+  0x90; `EXPDMY` is two bytes at 0x88 (the vendor's tables write 0005).
+- `AdjustTG` with `TGMODE` 0 scales `LPERIOD` alone (the branch this model
+  takes). With `TGMODE` other than 0 and a CCD: exposure of a colour = its
+  present exposure (`LPERIOD` - its register) x per cent / 100; new `LPERIOD`
+  = `MinTG` + the longest of the three; each register = `LPERIOD` - the
+  colour's exposure. So a colour is exposed for the line period less its
+  register, and no register is below `MinTG` = (0x1580 << `DPIHW`) / sensor
+  speed = 5504 here. With `TGMODE` 2 it also writes `EXPDMY` = `MinTG` / 256.
+- `StartScan1` goes this way when config `MULTITG` is above 2 (or above 0
+  with a flag of the scan): `LPERIOD` += the largest of the three registers,
+  `TGMODE` = `MULTITG` % 2. Here `MULTITG` is 0 and `POSTTG` 100, 100, 100.
+- The driver's `_TGMODE` does nothing for chips whose number is below 0x607.
+  This scanner's is not below: the same test in `StartScan1` picks between a
+  16-bit and a 24-bit `LPERIOD`, and the recordings write three bytes.
+
+Not known: whether this sensor has a shutter per colour at all and whether
+the board wires it. That the vendor's config leaves it off says nothing
+either way. The trial that tells, `calibrate --channel-exposure R,G,B`
+(`of135/calibrate.py`, written, not run): right after the vendor's white line
+(unit gain, motor power off) the registers are set for the given per cent
+with the line period left at 14000, so that nothing can run past full scale,
+`17 = 4c`, one more white line, then `17 = 0c` and the registers back to 0.
+With a shutter the line comes out at 0.607 x per cent / 100 of the first in
+each colour, without one at 1. `of135 meter` and `prescan` print the per cent
+that would bring the film base of the three colours to one level (24, 54, 100
+for that strip: blue would get 4.1 times the light, green 2.2 times).
+
+If the sensor has none, what is left with this lamp is a pass per colour,
+each with its own line period, one channel taken from each.
+
+### Planned (2026-12-07, not written)
+
+Colour and noise by what the scanner itself can do:
+
+1. Dark lines of the calibration at the line period of the pass. They are
+   taken at the vendor's period (`CAL_DARK` does not write `LPERIOD`), while
+   the pass runs at 2 to 8 times that, and the dark current of a sensor grows
+   with the exposure. How large the error is has not been measured.
+2. Lamp drift over a pass, measured from stored passes: the clear film
+   between the frames should read the same from the first frame to the last.
+   If it does not, warm the lamp up before the calibration.
+3. Two passes of a frame, a short and a long exposure, joined: the long one
+   wherever it stays inside the converter's range. Waits for the trial of the
+   exposure per colour and for a check on the scanner that two passes of a
+   frame fall on the same pixels.
+
+### Sensor settings the vendor does not use (read 2026-12-07, not tried)
+
+`ScanInfoVID_07B3_PID_1422.plist` **[cfg]** and the driver **[mac]**; nothing
+of it has been sent to the scanner.
+
+- `HWDPI` 7200 and a register set `Speed1` (`SENSORSPEED` 1) beside the
+  `Speed2` (`SENSORSPEED` 2) that every mode of this model includes. The two
+  differ in regs 0x18 (10 for 00), 0x5a/0x5b (2a6a for 6222), 0x52 to 0x57
+  (the same six values in another order), 0x70 to 0x73 (0a0b0b0c for
+  00010102) and bit 7 of 0x32 (clear for set). `AreaPage` is 10368 units wide
+  at 7200 per inch, twice the 5184 pixels of a line. With `StaggeredLine` -4
+  this reads like a sensor of two rows of 3600 per inch set half a pixel
+  apart, 7200 per inch across when both are read. Whether this scanner's
+  sensor is one is not known.
+- `SoftwareAverage` 1, `MULTITG` 0, `MultiExposure` 1 (see "Longer exposure").
+- The driver has the code for such a sensor. `CAsic::SensorDpi` is `HWDPI`
+  (7200); the resolution across is that divided by the sensor speed.
+  `CScan::SetScanBuf`: when the resolution asked equals the sensor's, the odd
+  and the even pixels of a line are taken from lines `StaggeredLine` apart (4
+  at 7200 per inch, the sign from the parity of STRPIXEL - TGW - 2 x TGSHLD),
+  and `GetStaggeredColorLine` puts a line together from six rows, two per
+  colour. With this model's config that branch is never reached: every mode
+  includes `Speed2`, and `PhysicalDpi` is 3600.
+- What a line at speed 1 would be, by `CScan::MaximizeGain` (the white line of
+  the calibration): STRPIXEL = TGW + 2 x TGSHLD + dummy = 35 as now (regs 0x21
+  to 0x24 are the same in both sets), pixels = `AreaPage` 10368 x 7200 /
+  (sensor speed x `UnitDPI` 7200) = 10368, so ENDPIXEL 10403, DPISET 1200 as
+  now; 62208 bytes. `CAsic::SetMAXWD` (regs 0x28 to 0x2a): pixels / 2 + 10871,
+  which gives the recorded 0x2b77 for 512 pixels and 0x3497 for 5184, and
+  0x3eb7 for 10368 (10871 = 2718 x 4 - 1, 2718 being the step of the addresses
+  in regs 0xe0 to 0xf7; those look like memory regions, not sensor clocks, and
+  are the same for the short and the whole line). Reg 0x2b for one such line:
+  08. The line period stays 14000 ticks of 400 ns; `CAsic::PixelTime` gives
+  300 ns a pixel, so 10438 pixels take 3.1 ms of the 5.6.
+
+`calibrate --sensor-speed 1` (`of135/calibrate.py`, `session.SPEED1`) is the
+trial for this: the front-end calibration with the `Speed1` values in the
+register table and the white line read with 10368 pixels; motor power off as
+in every calibration scan, the short black scans unchanged. Reg 0x32 then
+reads 1f after the table instead of 9f: bit 7 is an output the two sets
+differ in, and what it switches on this board is not known.
+`tools/sensorline.py` says of the stored line whether neighbouring pixels are
+each their own or repeat in pairs. If they are their own, a pass needs the
+shading table at twice the length (where the chip keeps it has not been read)
+and the two rows brought together 4 lines apart.
+
+Along the holder: `scan --dpi 7200` (`session.PASS_DPIS`). The motor's quarter
+steps are 1/14400 inch, so two a line give 7200 lines per inch with the
+arithmetic of "Other resolutions": step period 14000 x 7200 / (3600 << 2) =
+7000 ticks, the scan table of the pass with twice the exposure in quarter
+steps, which has been run; the line period stays the vendor's 14000, STEPNO 2,
+reg 0x2b 08, LINCNT 72437 (72000 + 48 + 1 + 388), 2.25 GB, twice the time of
+the vendor's pass. The sensor rows lie 48 and 24 lines apart. A line is as
+wide and as long exposed as at 3600 and the holder moves half as far during
+it; `of135/frames.py` averages two lines to a pixel, which gives the light of
+the pass with twice the exposure without any place running out sooner. Quarter
+steps only. Not the vendor's (`PhysicalDpi` 3600), not run.
 
 ## Cold start, step by step
 

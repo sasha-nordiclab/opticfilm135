@@ -86,6 +86,41 @@ to three quarters of full scale instead of above it (Plustek's levels cut it
 off), which shows the light and every pixel of the sensor as they are. Run
 once.
 
+`prescan` is a quick look before the pass that counts: a pass at 300 dpi and
+Plustek's exposure (17 s and the way back), the holder left inside, and then
+for every frame the thinnest and the densest place and the longest exposure
+the film can take before its thinnest place runs out of the converter's range
+(`of135/meter.py`; `meter <pass.raw>` does the same for a stored pass). The
+exposure is the one thing a pass can be given: there is one lamp and one line
+period for the three colours, and the gains of the front end do not change the
+noise. It also writes `preview.png`, the frames turned positive roughly, to
+look at. `scan --after-pass --exposure N` is then the pass itself, started from
+the state the prescan leaves; `scan --after-pass --plan <prescan directory>`
+scans frame by frame instead, each frame with the exposure of the plan
+(`--exposures 3,3,6,3,3,8` to give them by hand): one calibration, then for
+every frame a fast move to it, a pass over it alone and the return of the
+holder (`of135/framescan.py`; not a sequence of Plustek's). On the one strip
+measured so far the exposure that cuts nothing off is the same for every
+frame, because the deep shadows of every picture are clear film. Neither `prescan` nor a second scan without a
+new load has been run on the scanner yet, and no recording has a second scan.
+
+Two trials beyond what Plustek's program does, both written from its driver
+and its config and not yet run:
+
+- `scan --dpi 7200`: twice the lines along the holder (the holder moves half a
+  line of the sensor per line, with the motor table of the pass with twice the
+  exposure). The pictures average two lines; `pass.raw` is 2.25 GB.
+- `calibrate --sensor-speed 1`: the calibration with the register set the
+  config holds for a sensor read at 7200 per inch across, which no mode of this
+  model uses. Nothing moves; it stores one white line of 10368 pixels, and
+  `python3 tools/sensorline.py <white-line.bin>` says whether the sensor gave
+  10368 different pixels. Whether this scanner's sensor can is not known.
+- `calibrate --channel-exposure 100,50,100`: one more white line with the
+  chip's exposure per colour switched on (per cent for red, green, blue), to
+  see whether the sensor has a shutter per colour. Nothing moves. If it has,
+  the three colours of a negative can each be given the light they can take
+  (`meter` and `prescan` print the per cent); the vendor leaves this off.
+
 `scan` ends with the `quit` step when the scan went well. `scan --keep` leaves
 the holder inside; `quit` then brings it out.
 
@@ -105,6 +140,7 @@ Other commands:
 .venv/bin/python -m of135 init       # start-up registers only, no motion
 .venv/bin/python -m of135 calibrate  # after load: front-end calibration only, nothing moves; no scan can follow it
 .venv/bin/python -m of135 frames local/scans/<time>/pass.raw   # cut a stored pass again, no scanner
+.venv/bin/python -m of135 meter local/scans/<time>/pass.raw    # frames of a stored pass and the exposure they can take, no scanner
 .venv/bin/python -m unittest discover -s tests
 ```
 
@@ -129,6 +165,11 @@ scanner off and on before trying again.
   scanner's answers: calibration, shading, pass, return of the holder
 - `of135/quit.py`: what the vendor does on quit after a scan (one holder move,
   standby)
+- `of135/meter.py`: the frames of a prescan measured, and the exposure the
+  film can take
+- `of135/preview.py`: a small positive picture of a prescan
+- `of135/framescan.py`: a scan frame by frame, each frame with its own
+  exposure
 - `of135/frames.py`, `of135/tiff.py`: the windows of the holder cut out of a
   pass and written as 16-bit TIFF
 - `of135/__main__.py`: the commands
