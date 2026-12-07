@@ -9,8 +9,9 @@ Not the vendor's sequence and not run on the scanner. Its parts:
   aiming at half of full scale (the level scan.Scan takes for exposures above
   2), so that one calibration serves every exposure;
 - before a frame whose exposure differs from the one before, the shading
-  table again with its level divided by the exposure (the dark and the white
-  lines are those of the one calibration);
+  table again with its level divided by the exposure (the white lines are
+  those of the one calibration; the dark lines are taken in it once for every
+  exposure of the plan, scan.Scan._dark_lines);
 - the move: the forward move of the holder load (of135/load.py) with the fast
   table of a scan, as the quit move has it (of135/quit.py), and the feed
   length CAsic::MoveCarriage gives for the distance: two half steps per line
@@ -60,6 +61,8 @@ def feed_steps(first_line: int) -> int:
 
 
 class FramePasses(Scan):
+    exposures = EXPOSURES
+
     def __init__(self, io, sink, passes, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
                  after_pass: bool = False):
         """`passes`: one dict per pass with "first_line" and "lines" (of a
@@ -73,8 +76,9 @@ class FramePasses(Scan):
             feed_steps(p["first_line"])
             if p["lines"] < 1 or p["first_line"] + p["lines"] > end:
                 raise ValueError("a frame's pass must lie within the whole pass of %d lines" % end)
-            if p["exposure"] not in EXPOSURES:
-                raise ValueError(f"exposure must be one of {EXPOSURES}")
+            if p["exposure"] not in self.exposures:
+                raise ValueError(f"exposure must be one of {self.exposures}")
+        self.dark_exposures = {p["exposure"] for p in self.passes} - {1}
         self.frame_sink = sink
         self.away = False
 
@@ -96,7 +100,7 @@ class FramePasses(Scan):
             if p["exposure"] != loaded:
                 self.where = "shading table for exposure %d" % p["exposure"]
                 level = tuple(g // p["exposure"] for g in FLAT[1])
-                self._upload_shading(shading.final_entries(result["dark"], result["white_lines"], level))
+                self._upload_shading(shading.final_entries(result["dark_by_exposure"][p["exposure"]], result["white_lines"], level))
                 loaded = p["exposure"]
             moved = self._move(p["first_line"])
             self.exposure, self.pass_lines = p["exposure"], p["lines"]

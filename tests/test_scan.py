@@ -59,8 +59,10 @@ def run(name: str, step_select: int = scan.HALF, levels=None, exposure: int = 1)
     def sink(data):
         got[0] += len(data)
 
-    result = scan.scan(io, sink, sleep=io.sleep, clock=io.clock, lamp_on=lamp_on, step_select=step_select,
-                       levels=levels, exposure=exposure)
+    run = scan.Scan(io, sink, sleep=io.sleep, clock=io.clock, lamp_on=lamp_on, step_select=step_select,
+                    levels=levels, exposure=exposure)
+    run.dark_exposures = set()  # the recordings have the vendor's dark lines only; test_framescan has the others
+    result = run.run()
     return io, result, io.sent[before:], got[0]
 
 

@@ -97,7 +97,7 @@ class TraceIo:
         self._next("BULKOUT", len(data))
         self.sent.append(("BULKOUT", bytes(data)))
 
-    def bulk_in(self, length):
+    def bulk_in(self, length, timeout_ms=None):
         """One image read of the driver: the recording has it in several pieces."""
         left = length
         while left:

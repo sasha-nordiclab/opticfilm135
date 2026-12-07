@@ -151,6 +151,7 @@ class FrontEnd(Sequence):
         self.reg02: int | None = None  # what this run last wrote to reg 0x02
         self.lines: dict[str, bytes] = {}
         self.line_gain = LINEGAIN  # white level the gain codes aim at
+        self.fixed_gains = None    # a trial: gain codes used whatever the white line reads
 
     # transfers
 
@@ -198,14 +199,15 @@ class FrontEnd(Sequence):
             if self.clock() - t0 > limit:
                 raise Aborted(f"{name}: the scan does not stop (reg 0x100)")
 
-    def scan_block(self, name: str, length: int, status_after: int) -> bytes:
+    def scan_block(self, name: str, length: int, status_after: int, read_ms: int | None = None) -> bytes:
         """A scan with motor power off, read in one piece (the single lines and
-        the dark lines)."""
+        the dark lines). `read_ms`: time allowed for the data when the lines
+        take longer than the vendor's."""
         t0 = self.start_scan(name, 0x03)
         try:
             self.wait_data(name, t0, 3)
             self.send(session._read(length)[:1])
-            data = self.io.bulk_in(length)
+            data = self.io.bulk_in(length) if read_ms is None else self.io.bulk_in(length, read_ms)
             reply = self.io.control_in(0x8E, 0x0018, 1)
             if reply != b"\x02":
                 raise Aborted(f"{name}: the read answered {reply.hex()}")
@@ -309,7 +311,7 @@ class FrontEnd(Sequence):
                 "exposure_ratio": tuple(round(a / b, 4) for a, b in zip(shut, white)),
             }
             self.where = "front end"
-        gains = afe.gain_codes(white, self.line_gain)
+        gains = afe.gain_codes(white, self.line_gain) if self.fixed_gains is None else list(self.fixed_gains)
         self.codes(2, gains)
 
         self.text(session.CAL_SHORT_WINDOW)

@@ -70,6 +70,11 @@ EXPOSURE = 2  # what the commands use unless told otherwise; the class below kee
 _HALF_SCALE = (0x8000, 0x8000, 0x8000)  # level of the gain codes for exposure 3 and 4
 
 
+def line_period(ticks: int) -> str:
+    """Register line that sets LPERIOD."""
+    return "07d=%02x 07e=%02x 07f=%02x" % tuple(ticks.to_bytes(3, "big"))
+
+
 def step_count(table) -> int:
     """STEPNO and FASTNO for a scan table: steps up to the first of its
     constant period (CAsic::SetSTEPNO)."""
@@ -154,7 +159,9 @@ class Scan(FrontEnd):
         `exposure`: line period of the pass in units of the vendor's; above 1
         only with `levels`, whose table level is divided by it, so that the
         pictures stay as bright (1 to 4, 6, 8; above 2 not run). For film only: what lets through more than
-        about 1 / exposure of the open light is cut off."""
+        about 1 / exposure of the open light is cut off. Above 1 the dark
+        lines are taken a second time at the line period of the pass
+        (_dark_lines; not the vendor's, not run)."""
         if step_select not in REG_A0:
             raise ValueError("step select must be 1 (half) or 2 (quarter)")
         super().__init__(io, sleep, clock, lamp_on, after_pass)
@@ -165,6 +172,9 @@ class Scan(FrontEnd):
         if exposure > 1 and levels is None:
             raise ValueError("a longer exposure needs levels that keep the white lines below full scale")
         self.exposure = exposure
+        # Not the vendor's: line periods, in units of the vendor's, at which
+        # dark lines are taken besides the vendor's own (_dark_lines).
+        self.dark_exposures = {exposure} - {1}
         self.pass_lines = session.pass_lines(dpi)
         if dpi < 3600 and step_select != HALF:
             raise ValueError("below 3600 dpi the pass is made in half steps")
@@ -205,6 +215,33 @@ class Scan(FrontEnd):
         if reply != b"\x02":
             raise Aborted(f"{self.where}: table upload answered {reply.hex()}")
 
+    def _dark_lines(self, exposure: int, offsets) -> tuple[list[int], float]:
+        """Not the vendor's and not run: the dark lines once more with the
+        line period of a pass of `exposure`, because the dark current of the
+        sensor grows with the exposure. The vendor's dark scan again, set-up
+        and all, with LPERIOD written after its registers and put back after
+        the scan; nothing moves (reg 0x02 = 00). Returns the level and the
+        seconds the scan took: 0.72 x exposure if LPERIOD times these lines."""
+        data, seconds = self._still_lines("dark lines, exposure %d" % exposure, LPERIOD * exposure, offsets, STATUS_IDLE)
+        return shading.level(samples(data)), seconds
+
+    def _still_lines(self, name: str, ticks: int, offsets, status_after: int) -> tuple[bytes, float]:
+        """128 lines with motor power off and no shading at a line period of
+        `ticks`: the vendor's dark scan with LPERIOD written after its
+        registers and put back after the scan. With the lamp off these are
+        dark lines; with it on, open light as the sensor gives it."""
+        self.where = name
+        self.text(*session.CLOCK_BLOCK, *session.CAL_DARK)
+        self.codes(5, map(afe.offset_register, offsets))
+        self.text(line_period(ticks))
+        t0 = self.clock()
+        try:
+            read_ms = 5000 + session.SHADING_LINES * ticks * TICK_NS // 1_000_000
+            data = self.blocks[name] = self.scan_block(name, BLOCK, status_after, read_ms)
+        finally:
+            self.text(line_period(LPERIOD))
+        return data, self.clock() - t0
+
     def _shading(self, offsets, dac_diff) -> dict:
         dark_offsets = [afe.adjust_offset(o, LINEDARK, d) for o, d in zip(offsets, dac_diff)]
         scan_offsets = [afe.adjust_offset(o, self.pixel_dark, d) for o, d in zip(dark_offsets, dac_diff)]
@@ -217,6 +254,12 @@ class Scan(FrontEnd):
         data = self.blocks["dark lines"] = self.scan_block("dark lines", BLOCK, STATUS_IDLE)
         dark = shading.level(samples(data))
         self._upload_shading(shading.dark_entries(dark))
+        # The white lines are taken at the vendor's line period and come back
+        # with the table above applied; the darks below go into the tables of
+        # the passes only.
+        darks, seconds = {1: dark}, {}
+        for n in sorted(self.dark_exposures):
+            darks[n], seconds[n] = self._dark_lines(n, dark_offsets)
 
         self.where = "white lines"
         self.text("003=30")
@@ -239,8 +282,9 @@ class Scan(FrontEnd):
         self.expect(0x100, 0xF0)
         self.expect(REG_STATUS, self.lit)
         white = shading.level(samples(data))
-        self._upload_shading(shading.final_entries(dark, white, self.pixel_gain))
-        return {"dark_offsets": dark_offsets, "scan_offsets": scan_offsets, "dark": dark, "white_lines": white}
+        self._upload_shading(shading.final_entries(darks.get(self.exposure, dark), white, self.pixel_gain))
+        return {"dark_offsets": dark_offsets, "scan_offsets": scan_offsets, "dark": dark, "white_lines": white,
+                "dark_by_exposure": darks, "dark_seconds": seconds}
 
     def _pass(self) -> dict:
         self.where = "pass, set-up"

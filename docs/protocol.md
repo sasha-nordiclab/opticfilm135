@@ -811,17 +811,175 @@ each with its own line period, one channel taken from each.
 
 Colour and noise by what the scanner itself can do:
 
-1. Dark lines of the calibration at the line period of the pass. They are
-   taken at the vendor's period (`CAL_DARK` does not write `LPERIOD`), while
-   the pass runs at 2 to 8 times that, and the dark current of a sensor grows
-   with the exposure. How large the error is has not been measured.
-2. Lamp drift over a pass, measured from stored passes: the clear film
-   between the frames should read the same from the first frame to the last.
-   If it does not, warm the lamp up before the calibration.
+1. Dark lines of the calibration at the line period of the pass: written,
+   see "Dark lines at the line period of the pass" below.
+2. Lamp drift over a pass, measured from stored passes: dropped
+   (2026-12-07). In the pass over an empty holder the lamp was steady.
 3. Two passes of a frame, a short and a long exposure, joined: the long one
    wherever it stays inside the converter's range. Waits for the trial of the
    exposure per colour and for a check on the scanner that two passes of a
    frame fall on the same pixels.
+
+### Trials on the scanner, in order (planned 2026-12-07, none run)
+
+The aim: for each channel the shortest exposure that still buys noise, with
+the gain code that suits it, in place of one exposure and one calibration for
+all three. Every run needs the owner's consent for that step, QuickScan Plus
+closed, and the state the command checks for itself. Each trial says what the
+next one is worth.
+
+1. `sweep --gains 0,0,0 --gains 27,12,22 --gains 50,50,50`, after `start` and
+   `load`; no motor, no film needed, half a minute. Then
+   `python3 tools/sweep.py <directory>`. Read from it:
+   - the time of a block against 0.72 s x period / 100: does `LPERIOD` hold
+     with motor power off. If not, the dark lines of trial 2 are taken at the
+     vendor's period whatever is written, and that code has to go;
+   - level per unit at codes 0, 0, 0: where it leaves 1.00. At 65535 it is
+     the converter's end and unit gain gives all the range there is; below
+     65535 with the noise falling a pixel is full, and the longest exposure
+     of a channel is set by that level, not by the range;
+   - S/N at the same period for codes 0, 0, 0 and 27, 12, 22: the same if the
+     gain code does not matter at that light;
+   - dark noise / gain (1, then 1.56, 1.19, 1.41, then 3.0 for code 50): the
+     same in all three rounds if the converter adds no noise of its own. If
+     it is higher at code 0, a weak channel gains from a higher code;
+   - e/count: the electrons at each level.
+   The lit blocks at code 50 are cut off and say nothing.
+   Afterwards the scanner is switched off and on.
+2. `scan` with film at the default exposure 2, after `start` and `load`: the
+   dark lines at the line period of the pass. Read: the rise of the dark
+   level the command prints and the time of the second dark scan (1.43 s if
+   the period held), the pass as before (405.6 s, six windows), covered
+   pixels and the bars of the holder nearer to zero than in the scan of
+   2026-12-07 13:25.
+3. `calibrate --channel-exposure 24,54,100`, after `start` and `load`; no
+   motor. Read the ratio it prints: 0.146, 0.328, 0.607 with a shutter per
+   colour, 1 without. With a shutter, all three channels get their exposure
+   in one pass; without, a pass per channel.
+4. `frametest`, after `start` and `load`, film in the holder, about 9
+   minutes; only if trial 1 found the sensor linear well past the level a
+   film base reaches at exposure 4. Then `python3 tools/frametest.py
+   <directory>`. Read from it:
+   - cut per pass: the longest exposure of each channel with nothing cut off
+     (expected 4, 6, 12);
+   - level against pass 1: 1.000 while the sensor is linear on film;
+   - shift of the pairs: (0, 0) and equally alike moved or not, if two passes
+     fall on the same pixels. That decides whether passes can be joined (one
+     per channel, or a short and a long one);
+   - the last table: per channel the shortest exposure within 10 % of the
+     lowest noise. That is the exposure to use; a longer one costs time and
+     gives little (where "x sqrt" falls below 1 the grain of the film is
+     what is seen).
+   First time on the scanner for the move to a frame, a pass over part of
+   the holder, the chip's return from there and exposures above 2: listen to
+   the motor, above all at exposure 12 (a quarter step every 16.8 ms). If
+   trial 1 shows that the converter adds noise, once more with
+   `--gains` that bring the film base of each channel under the top of the
+   range at its exposure.
+5. `calibrate --sensor-speed 1` and `python3 tools/sensorline.py`: 7200 per
+   inch across or not ("Sensor settings the vendor does not use").
+6. `scan --dpi 7200`: twice the lines along the holder.
+
+What is written once 1, 3 and 4 are known: the scan that gives each channel
+its exposure and gain code (one pass with the chip's exposure per colour, or
+a pass per channel joined), and a prescan that picks them for the film in
+the holder.
+
+### Dark lines at the line period of the pass (written 2026-12-07, not run)
+
+The vendor's dark lines are taken at its own line period (`CAL_DARK` does not
+write `LPERIOD`, which the scan set-up leaves at 14000), while our passes run
+at 2 to 8 times that, and the dark current of a sensor grows with the
+exposure. All that is measured so far: in the pass at exposure 2 the covered
+pixels read 24 counts (before the table) more than at exposure 1 **[hw]**.
+
+`Scan._dark_lines` in `of135/scan.py`, not a vendor sequence. For an exposure
+above 1 the calibration goes:
+
+- lamp off, the vendor's dark lines and the dark table, as always;
+- for the exposure of the pass (frame by frame: for every exposure of the
+  plan, shortest first) the dark scan again from its set-up: the clock block,
+  `CAL_DARK`, the same offsets, then `7d 7e 7f` = 14000 x exposure, 128 lines
+  with motor power off (`02 = 00`, `01 = 03`), read in one piece with the time
+  limit raised by the length of the scan, then `7d 7e 7f` = 14000 again;
+- lamp on, the white lines at the vendor's period, as always. The chip
+  returns them less the vendor's dark table, so the gains of the table are
+  what they were;
+- the table for a pass: dark of its exposure, gain from those white lines.
+
+At exposure 1 nothing is added and the transfers are the vendor's. Tested
+against the model of the scanner in `tests/test_framescan.py` only.
+
+What a run will show: the commands print what the dark lines of each exposure
+read above the vendor's per channel, and how long each dark scan took. 128
+lines take 0.72 s x exposure if `LPERIOD` sets the line period of a scan with
+motor power off, which is not known: `CAsic::SetSTEPNO` ties the step period
+to it for the pass alone. The blocks are stored as `dark-lines-exposure-N.bin`
+beside `dark-lines.bin`.
+
+### Gain codes against exposure: two trials (written 2026-12-07, not run)
+
+The gain codes do not change the ratio of signal to noise at a given light
+("What the vendor's levels leave uncorrected": the dark noise goes with the
+gain), but they set how long a line can be exposed before the converter's
+range ends. At code 0 open light at the vendor's line period reads about
+0.48, 0.63, 0.53 of the range (red, green, blue; from the codes 27, 12, 22
+that bring it to 0xc000), and a colour negative lets through about 0.48,
+0.22, 0.12 of that, so at unit gain the film base would fill the range at an
+exposure of about 4, 6 and 12 to 14 times the vendor's: 2, 3 and 6 to 7 times
+the light of the present pass (exposure 2 for all three). Worked out, not
+measured. Not known: whether a pixel of the sensor runs full before the
+converter does (the sensor is known to be linear up to 0.45 of the range at
+unit gain, no further), and whether a channel far past the range disturbs
+the others.
+
+`of135 sweep` (`of135/sweep.py`), motor power off, no film needed, after the
+holder load: for every set of gain codes (default 0, 0, 0 and 27, 12, 22) the
+vendor's front-end calibration with those codes in place of its own, then 128
+dark lines and 128 lit lines of open light at every line period (default 100,
+125, 150, 175, 200, 250 per cent of the vendor's), read without the shading
+table. About half a minute. `python3 tools/sweep.py <directory>` gives per
+block the level, the level per unit of line period (1.00 while everything is
+linear), the noise of a pixel from line to line, lit and dark, and the
+electrons a count stands for. It shows where the sensor or the converter
+ends, whether `LPERIOD` holds with motor power off (the time of a block), and
+whether the gain codes change the ratio of signal to noise at the same light.
+Like `calibrate` it ends with reg 0x01 = 02, 0x02 = 00, 0x03 = 20.
+
+`of135 frametest` (`of135/frametest.py`), on film: the scan frame by frame
+with every pass over the same lines (default 1600 lines from line 3338, the
+start of the first window) at gain codes 0, 0, 0, one pass per exposure of
+`--exposures` (default 2, 2, 4, 4, 6, 6, 12, 12; 1 to 4, 6, 8, 12, 16 are
+there), then the quit move. The passes take 7 minutes with the defaults,
+moves and returns apart. `python3 tools/frametest.py <directory>` gives for
+every pass the share of each channel past the converter's range and the
+level against the first pass, and for two passes with the same exposure the
+shift between them and the noise in thin, middle and dense places of the
+film. It rests on everything "Frame by frame" lists as not known, and on
+exposures 12 and 16 (a quarter step every 16.8 and 22.4 ms), never run.
+
+Both are tested against the model of the scanner only
+(`tests/test_experiments.py`); the two tools were tried on made-up data with
+a known noise, a known full pixel and a pass moved by one line.
+
+### Lamp brightness (read 2026-12-07)
+
+From `CAsic::LampOn`, `CAsic::LampLowPowerSel`, `CGL126::XPASEL`,
+`CGL126::MTLLAMP`, `CGL126::LEDCNT` and the symbol list. **[mac]**, **[cfg]**
+
+- The driver switches the lamp with one bit, `LAMPPWR` (reg 0x03 bit 4);
+  `XPASEL` (bit 5) picks the source. `LampOn` writes nothing else.
+- It has one more setting, `LampLowPowerSel`: config `LampWarm` names a
+  register and a mask, set for low power and cleared for full (`DarkShading`
+  clears it). This model's config has no `LampWarm`, so nothing is ever
+  dimmed: the lamp runs at what the board gives.
+- No register for the lamp's current or duty cycle among the chip's
+  accessors: `FASTPWM` and `MTRPWM` belong to the motor, `MTLLAMP` (reg 0x05
+  bits 4, 5) and `LAMPTIM` to the lamp's time-out. `LEDCNT` is the low four
+  bits of reg 0x5f (07 in the scan set-up); what it drives on this board has
+  not been read.
+
+So more light per pixel comes from the line period alone.
 
 ### Sensor settings the vendor does not use (read 2026-12-07, not tried)
 

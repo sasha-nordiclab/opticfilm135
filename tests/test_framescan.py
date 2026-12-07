@@ -22,11 +22,14 @@ from test_scan import DARK, WHITE, block
 PWR, EMPTY, FEED, SCANFSH, LOADER, LAMP, MOTOR = 0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x01
 
 
+DARK3, DARK8 = (512, 613, 622), (540, 641, 655)  # dark lines at the line periods of exposure 3 and 8
+
+
 class Model:
     """Registers, the holder's place in half steps from the home sensor, and
     what reg 0x101 shows."""
 
-    def __init__(self, comes_home: bool = True):
+    def __init__(self, comes_home: bool = True, long_darks=(DARK3, DARK8)):
         self.regs = {0x01: 0x22, 0x02: 0x1C, 0x03: 0x00, 0x31: 0xF7, 0x32: 0x9D, 0x100: 0xF0}
         self.place = 0
         self.feed_done = False
@@ -34,8 +37,9 @@ class Model:
         self.data = 0          # bytes of a scan not yet read
         self.returning = 0
         self.comes_home = comes_home
-        self.image_data = image_data(next(iter(TRACES.values()))) + [block(DARK), block(WHITE)]
+        self.image_data = image_data(next(iter(TRACES.values()))) + [block(DARK), *map(block, long_darks), block(WHITE)]
         self.moves, self.passes, self.tables = [], [], 0
+        self.still, self.shading, self.to_table = [], [], False  # scans with motor power off; shading tables sent
         self.now = 0.0
 
     def clock(self):
@@ -51,6 +55,9 @@ class Model:
     def control_out(self, value, index, data, allow_motor_start=False, allow_scan_start=False):
         if value == 0x82 and index == 1 and int.from_bytes(data[:4], "little") == shading.ADDRESS:
             self.tables += 1
+            self.shading.append(b"")
+        if value == 0x82:
+            self.to_table = index == 1 and int.from_bytes(data[:4], "little") == shading.ADDRESS
         if value & 0xFF != 0x83:
             return
         for reg, v in zip(data[0::2], data[1::2]):
@@ -69,6 +76,9 @@ class Model:
                 self.passes.append({"place": self.place, "lines": lines, "lperiod": self.three(0x7D)})
                 self.place += lines * 2
                 self.feed_done = False
+            else:
+                self.still.append({"lines": lines, "width": width, "lperiod": self.three(0x7D), "lamp": self.regs[0x03],
+                                   "shading": bool(self.regs[0x01] & 0x20)})
         else:                                           # a fast move
             assert self.regs[0x02] == 0x18 and self.regs.get(0x09, 0) == 0
             self.moves.append(self.three(0x3D))
@@ -105,9 +115,11 @@ class Model:
         return bytes([self.regs.get(reg, 0), 0x55])
 
     def bulk_out(self, data):
-        pass
+        if self.to_table:
+            self.shading[-1] += bytes(data)
 
-    def bulk_in(self, length):
+    def bulk_in(self, length, timeout_ms=None):
+        self.read_ms = timeout_ms
         self.data -= length
         if self.data == 0 and self.regs[0x02] & 0x10 and self.regs[0x01] & 0x01:
             self.returning = 3                          # AGOHOME
@@ -156,6 +168,38 @@ class FrameByFrame(unittest.TestCase):
         self.assertEqual((io.place, io.status()), (0, 0xF8))  # as a whole scan leaves it: quit can follow
         self.assertEqual(io.regs[0xA0], 0x09)
         self.assertEqual(result["gains"], scan.afe.gain_codes(result["white"], (0x8000,) * 3))
+
+    def test_dark_lines_at_the_line_period_of_every_exposure(self):
+        io, result, _ = run()
+        full = [s for s in io.still if s["lines"] == session.SHADING_LINES]
+        self.assertEqual([(s["lperiod"], s["lamp"], s["shading"]) for s in full],
+                         [(14000, 0x20, False), (42000, 0x20, False), (112000, 0x20, False), (14000, 0x30, True)])
+        self.assertEqual(sorted(result["dark_seconds"]), [3, 8])
+        self.assertEqual(sorted(result["blocks"]), ["dark lines", "dark lines, exposure 3", "dark lines, exposure 8",
+                                                    "white lines"])
+        # the white lines come back with the vendor's dark table applied; each pass gets the dark of its exposure
+        tables = [shading.unpack(t) for t in io.shading]
+        self.assertEqual([t[300:303] for t in tables[:2]],
+                         [[(d, 0x4000) for d in DARK], [(d, g * 0x4000 // w) for d, g, w in zip(DARK, scan.FLAT[1], WHITE)]])
+        for table, dark, exposure in zip(tables[2:], (DARK3, DARK8), (3, 8)):
+            self.assertEqual(table[300:303],
+                             [(d, g // exposure * 0x4000 // w) for d, g, w in zip(dark, scan.FLAT[1], WHITE)])
+
+    def test_a_whole_scan_takes_the_dark_lines_of_its_exposure(self):
+        io = Model(long_darks=(DARK3,))
+        result = scan.scan(io, lambda data: None, sleep=io.sleep, clock=io.clock, step_select=scan.QUARTER,
+                           levels=scan.FLAT, exposure=3)
+        self.assertEqual([s["lperiod"] for s in io.still if s["lines"] == session.SHADING_LINES], [14000, 42000, 14000])
+        self.assertEqual(shading.unpack(io.shading[-1])[300:303],
+                         [(d, g // 3 * 0x4000 // w) for d, g, w in zip(DARK3, scan.FLAT[1], WHITE)])
+        self.assertEqual(io.passes[0]["lperiod"], 42000)
+        self.assertEqual(result["dark"][300:303], list(DARK))
+
+    def test_a_scan_at_the_vendors_exposure_takes_no_other_dark_lines(self):
+        io = Model(long_darks=())
+        result = scan.scan(io, lambda data: None, sleep=io.sleep, clock=io.clock, levels=scan.FLAT)
+        self.assertEqual(result["dark_seconds"], {})
+        self.assertEqual(len([s for s in io.still if s["lines"] == session.SHADING_LINES]), 2)
 
     def test_a_holder_that_does_not_come_home_ends_the_run(self):
         with self.assertRaises(Aborted) as e:
