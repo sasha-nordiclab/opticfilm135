@@ -1356,6 +1356,14 @@ bit clear (feed-finished either way); else it stops the motor and ends.
 
 Not known: see the end of "There and back on the scanner".
 
+`--pause SECONDS` (written 2026-12-07 at the author's suggestion that a pause
+before reversing might remove the offset; run once, see "There and back with a pause before each reversal"): with
+`--sweeps`, each pass that starts where the last one stopped waits that long,
+with the motor stopped and nothing written, before its `003=30`; the pause is
+recorded as "pause_seconds" in the pass result. The first backward trial
+already had a fast move of about a second or more between the passes and
+still showed 75 lines.
+
 #### There and back on the scanner (2026-12-07 21:10)
 
 **[hw]** `of135 backtest --sweeps 2,2,2,2` after start and load, film in the
@@ -1411,7 +1419,7 @@ attempt. Gain codes 3, 0, 0; dark lines at exposure 2: +1.8, +2.0, +1.6 counts.
 
 Not known: the cause of the 91 / 75 lines and of the change along the strip;
 whether 91 repeats in another run and at other exposures and lengths; passes of
-different exposures there and back (only 2,2,2,2 run); more than 1600 lines;
+different exposures there and back (only 2,2,2,2 run; tried since, see below); more than 1600 lines (tried since, see below);
 whether reg 0x02 = 10 left for long heats the motor (MTRPWR stays on between
 the passes).
 
@@ -1436,6 +1444,181 @@ pair:
 If the holder stays inside (the run ends with the motor stopped, or reg 0x101
 reads something unexpected): switch the scanner off and on, then `eject`.
 
+
+#### There and back over a whole frame with two exposures (2026-12-07 21:23)
+
+Command `backtest --sweeps 2,6 --lines 5500`, run once, output
+`local/scans/20261207-212350-backtest`. Film in the holder. The first `load` of
+that session failed in the known way (reg 0x101 d9, f9, f8 on the forward move;
+see "Two loads that failed"); after a power cycle, with `load` started before
+the holder was pushed in, it passed.
+
+- Calibration: gain codes [4, 0, 0], offsets [37, 40, 41]. Dark lines at
+  exposure 2: +2.4, +2.2, +1.8 counts against exposure 1 (R, G, B), scan
+  1.51 s; at exposure 6: +11.1, +10.0, +8.2 counts, scan 4.39 s.
+- Pass 1: exposure 2, forward, reg 0x02 = 10, lines 3338..8837, fast move
+  1.6 s, pass 61.6 s, motor stopped at once, reg 0x101 = d0.
+- Pass 2: exposure 6, backward from where pass 1 stopped, reg 0x02 = 34, pass
+  184.8 s, holder back at the home sensor 2.1 s after the last data. State
+  after: 002=30 003=20 101=f8, then `quit` (move 0.915 s).
+- So a pass of 5500 lines works there and back, and the two directions may
+  have different exposures (first time both were tried).
+- `tools/backtest.py`: the backward pass turned round against the forward one:
+  shift (-87 lines, -1 pixel) in all three channels, correlation red 0.404,
+  green 0.461, blue 0.339 (different exposures, so lower than with equal
+  ones); unflipped correlation 0.01-0.02; verdict: ran backwards.
+- Green shift per 200-line block along the frame (first line: lines, pixels):
+  300: -88, -1; 500: -87, -1; 700: -87, -1; 900: -86, -1; 1100: -88, -1;
+  1300: -86, -1; 1500: -87, -1; 1700: -86, -1; 1900: -85, -2; 2100: -84, -2;
+  2300: -83, -2; 2500: -84, -2; 2700: -84, -2; 2900: -83, -2; 3100: -84, -2;
+  3300: -83, -2; 3500: -82, -1; 3700: -85, -1; 3900: -88, -1; 4100: -89, -1;
+  4300: -91, -1; 4500: -93, -1; 4700: -91, -1; 4900: -87, 0; 5100: -86, 0;
+  5300: -84, 0 (the block at 100 found no match, correlation 0.11). Along the
+  frame the shift wanders between -82 and -93 lines, not monotonically (so not
+  a plain scale error), and across it is 0 to -2 pixels: the first time a
+  shift across was seen (earlier trials over 1600 lines: 0).
+- Edge of the largest step, centre strip, turned round: forward red 5320.3
+  green 5308.0 blue 5296.5 (red-green +12.3, blue-green -11.5); backward red
+  5235.9 green 5223.6 blue 5211.8 (red-green +12.3, blue-green -11.8). The
+  channel offsets are again the same after turning round.
+- For the join of two exposures: the shift must be found locally in both
+  directions (lines and pixels), in blocks of a few hundred lines; blocks with
+  too little picture give no match and need the value of their neighbours.
+
+Not known: the cause of the offset and of its wander; whether it repeats from
+run to run. What the author heard and saw: not asked.
+
+
+#### There and back with a pause before each reversal (2026-12-07 21:33)
+
+Command `backtest --sweeps 2,2,2 --pause 5`, run once, output
+`local/scans/20261207-213349-backtest`. Film in the holder, 1600 lines from
+3338.
+
+- Calibration: gain codes [3, 0, 0], offsets [38, 41, 41]. Dark lines at
+  exposure 2: +2.6, +2.1, +1.8 counts, scan 1.49 s.
+- Pass 1 forward (move 1.6 s, pass 18.0 s, motor stopped at once, reg 0x101 =
+  d0); 5 s pause with nothing written; pass 2 backward (18.0 s, stopped at
+  once, d0); 5 s pause; pass 3 forward (17.9 s), holder back at the home
+  sensor 2.4 s after the last data. State after: 002=30 003=20 101=f8, then
+  `quit` (move 0.915 s).
+- Pass 2 turned round against pass 1: red (-86, 0) correlation 0.608, green
+  (-86, 0) 0.532, blue (-85, 0) 0.391 (lines, pixels). Green blocks (first
+  line: lines): 300: -86, 500: -89, 700: -87, 900: -87, 1100: -85, 1300: -84,
+  all 0 pixels across (block 100 found no match, correlation 0.12).
+- Pass 3 against pass 1: (-1, 0) in all channels, correlation 0.694, 0.661,
+  0.463; blocks 0, -2, -2, -1, -1, -1, -1.
+- Edge of the largest step: pass 1 red 212.5, green 200.5, blue 189.2; pass 2
+  turned round 127.8, 115.8, 103.8; pass 3 211.6, 199.6, 188.2. The edge moved
+  84.7 lines between the directions and 0.9 between the two forward passes.
+- A 5 s standstill before reversing does not remove the offset between the
+  directions: 86 lines against 91 without a pause (21:10 run) and 87 over the
+  whole frame (21:23 run). The 5 lines of difference are within the wander
+  seen along a frame, so no effect of the pause is shown. The offset is
+  therefore not the holder still settling; the cause is still unknown
+  (untested guesses: backlash in the drive, or lines beginning after the
+  motor's acceleration, which would shift each direction its own way).
+
+
+### Joining a short and a long exposure (written 2026-12-07)
+
+`python3 tools/merge.py <backtest dir> [--out DIR] [--short N --long N] [--force]`
+joins two stored passes of one stretch, one with a short and one with a long
+line exposure, into `merged.raw` (format of `frame-1.raw`, on the short pass's
+lines) and `merged.json`. Nothing here talks to the scanner. Method: the
+backward pass is turned round; a shift map from green in blocks of 200 lines
+(the search of `tools/backtest.py`, the line shift refined by a parabola
+through the correlation, bad blocks filled from good neighbours, median of
+three, linear in between; the pixel shift rounded); the long pass resampled
+onto the short one's lines; per channel long = a * short + b fitted on 8 x 8
+block means (the scale is measured, not assumed); weight of the long pass 1
+below 0.85 and 0 above 0.95 of the level at which the long pass clips, by the
+largest long value within 2 lines and 2 pixels; merged = w * (long - b) / a +
+(1 - w) * short. **Checked only on one pair of passes**
+(`local/scans/20261207-212350-backtest`, 5500 lines, exposures 2 and 6; 8 s)
+and, for the alignment only, on the equal-exposure pair 1 and 2 of
+`20261207-213349-backtest` with `--force` (a 0.9992-1.0017, b +1, as it
+should be).
+
+Numbers of the real run:
+
+- Shift: 26 of 27 blocks match (the first block, corr 0.11, does not); lines
+  -92.9 to -82.5, pixels -2 to 0; 89 lines of the short pass have no long data.
+- The levels of the two passes are about the same, not 3 times apart: a
+  1.035 (red), 1.039 (green), 1.045 (blue), b -17, -9, -13 counts, spread of
+  the block means 10, 7, 9 counts. (The calibration is made at each exposure,
+  so the exposure number does not scale the raw values.)
+- **The design assumed the long pass clips near full scale; it does not.** At
+  exposure 6 the red of the long pass piles up at about 33500-34000 (a
+  plateau of most pixels, median 33135, maximum 37568) while the short red
+  goes up to 52435; green (maximum 23763) and blue (13697) of the long pass do
+  not clip. The tool therefore finds the clip level per channel from the
+  blocks (red 36212 by its measure) and puts the weights against that.
+- Shares taken from long / mixed / short: red 59.9 / 9.7 / 30.5 %, green and
+  blue 99.9 / 0 / 0.1 % (the 0.1 % are the lines without long data).
+- Long (in the short scale) minus short where both are unclipped, by quartile
+  of the short level: medians within +-30 counts (red +-40) in every band,
+  spread (one pixel, noise of both passes) 30-45 counts in the darkest bands
+  and 110-600 in the brighter ones.
+- Noise (pixel-to-pixel difference over sqrt 2, in the darkest tenth of the
+  blocks where the long pass is used, 32 x 32 pixels): short against merged
+  red 353 -> 293 (x0.83, at level 13330), green 354 -> 338 (x0.95, level
+  8642), blue 202 -> 167 (x0.82, level 4678). Less than the root of the light
+  (x0.58); the equal-exposure pair gives x0.88-0.92 by the same measure, so
+  part of that figure is the grain of the film, which both passes see, not
+  noise.
+  The measured split between scanner noise and film grain is in
+  "Scanner noise against film grain from two repeated passes" below.
+
+
+### Scanner noise against film grain from two repeated passes (2026-12-07)
+
+Data: passes 2 and 4 of `local/scans/20261207-211026-backtest` (both
+backward, exposure 2, same 1600 lines, shift between them 0 lines and 0
+pixels). Lines 200-1480, centre 2048 pixels, blocks of 32x32. Per block and
+channel: noise in one pass = std of the pixel-to-pixel difference across /
+sqrt 2; scanner noise = std of the pixel-to-pixel difference of (pass 2 -
+pass 4) / 2 (grain and picture are the same in both and cancel); film part =
+root of the difference of the squares. Medians over blocks by quartile of
+level. Computed by a one-off script, not a tool in the repo.
+
+| channel | level | noise in one pass | scanner | film part | scanner share of variance | level / scanner noise |
+|---|---|---|---|---|---|---|
+| red | 17137 | 382.7 | 288.2 | 251.9 | 57 % | 59 |
+| red | 27640 | 684.1 | 371.4 | 574.4 | 29 % | 74 |
+| red | 37230 | 718.1 | 437.0 | 569.8 | 37 % | 85 |
+| red | 46438 | 728.8 | 510.2 | 520.4 | 49 % | 91 |
+| green | 8798 | 321.5 | 191.5 | 258.2 | 36 % | 46 |
+| green | 14097 | 462.1 | 237.2 | 396.5 | 26 % | 59 |
+| green | 17904 | 427.0 | 265.8 | 334.2 | 39 % | 67 |
+| green | 20668 | 468.6 | 312.3 | 349.3 | 44 % | 66 |
+| blue | 4844 | 211.2 | 152.8 | 145.8 | 52 % | 32 |
+| blue | 8700 | 272.2 | 195.3 | 189.6 | 51 % | 45 |
+| blue | 10613 | 247.4 | 214.6 | 123.1 | 75 % | 49 |
+| blue | 11674 | 282.7 | 230.7 | 163.5 | 67 % | 51 |
+
+- The plain std of the pass difference (not pixel-differenced) is 5-25 %
+  higher (red 322.5 at 17137, blue 177.8 at 4844): some of the difference
+  between passes is not white.
+- Scanner noise is uncorrelated between channels: correlation of the pass
+  difference red-green -0.001, green-blue 0.001, red-blue 0.003. Film detail
+  (pixel difference of the mean of the two passes) correlates between
+  channels 0.59 (red-green at a line offset of -12, blue-green at +12, the
+  known offsets between the channel rows). So the colour speckle of a scan is
+  scanner noise; grain is mostly common to the channels.
+- Scanner noise grows about as the root of the level (red 288 at 17137 to 510
+  at 46438: x1.77 for a level x2.71, root 1.65): it is noise of the light, in
+  agreement with the sweep (the converter adds none). Blue is worst: least
+  light through the orange mask.
+- Agreement with the join: scanner part divided by root 3 (exposure 6 against
+  2), film part kept, predicts x0.81 blue, x0.79 red, x0.87 green in dense
+  film; the join measured x0.82, x0.83, x0.95.
+- Consequence: only more light per channel lowers the colour noise: longer
+  exposure for green and blue (red clips at exposure 6, green at 12, blue
+  nowhere in the frame test), i.e. exposure per colour in the pass or a join
+  with a longer second exposure.
+- Limits: one pair of passes, one stretch of one frame; "film part" also
+  holds fine picture texture.
 
 ### The frame test on the scanner (2026-12-07 19:15)
 
@@ -2175,6 +2358,21 @@ Two loads that failed, 2026-12-07 about 19:00, cause not found. **[hw]**
 - The motor stop of `load.py` has now been sent twice after a forward move
   that had already ended; the registers afterwards read idle. What it does to
   a motor still running is still not verified.
+
+Further notes, 2026-12-07 evening. **[hw]**
+
+- A third failed load of the same kind at about 21:20: reg 0x101 d9, f9, f8 on
+  the forward move, the holder pushed in before or while `load` waited. The
+  next try after a power cycle passed.
+- `load` refuses, before any write, after a `start` made with no holder at the
+  slot (0x02 = 78, 0x31 = ff, 0x32 = 9b, 0x100 = 70, 0x101 = d0; it wants 58,
+  f7, 9f, f0, d8). What the vendor does when a holder is inserted after such a
+  start is not implemented.
+- Once the owner switched the scanner off and on and it re-attached to USB, but
+  the chip kept its registers (0x01 = 22, 0x35 = 7b, PWRBIT set); after being
+  left off for about ten seconds it came up clean (0x01 = 00, 0x35 = 00,
+  0x101 = 48). So a short power-off may not reset the chip: always read
+  `status` after a power cycle.
 
 The GPIO read (0x8a, index 0x26fe) is 01 while a byte waits unread on the
 interrupt endpoint and 00 otherwise: 01 after a start with a holder before the

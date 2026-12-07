@@ -432,10 +432,10 @@ def run_frametest(io: UsbIo, out: Path, exposures, first_line: int, lines: int, 
 
 
 def run_backtest(io: UsbIo, out: Path, first_line: int, lines: int, exposure: int, after_pass: bool = False,
-                 sweeps=None) -> int:
+                 sweeps=None, pause: float = 0.0) -> int:
     """The trial of of135/backtest.py: frame-1.raw is the forward pass, frame-2.raw the backward one;
     with `sweeps` (exposures) frame-N.raw is pass N, forward and backward in turn."""
-    make = lambda io, sink, **more: backtest.BackTest(io, sink, first_line, lines, exposure, exposures=sweeps, **more)
+    make = lambda io, sink, **more: backtest.BackTest(io, sink, first_line, lines, exposure, exposures=sweeps, pause=pause, **more)
     plan = backtest.passes(first_line, lines, exposure) if sweeps is None else backtest.sweeps(sweeps, first_line, lines)
     code = run_scan_frames(io, out, plan, after_pass, make)
     if code == 0:
@@ -718,6 +718,7 @@ def main(argv: list[str] | None = None) -> int:
     bt.add_argument("--lines", type=int, default=backtest.LINES, help="lines of each pass (default %d; first line + 2 x lines must stay within a whole pass)" % backtest.LINES)
     bt.add_argument("--exposure", type=int, default=backtest.EXPOSURE, help="exposure of both passes in units of the vendor's (default %d)" % backtest.EXPOSURE)
     bt.add_argument("--sweeps", type=_numbers, metavar="E1,E2,...", help="instead: one pass per exposure over the same lines, forward and backward in turn, without the return and the fast move in between (at least two, each one of %s; run once on the scanner with 2,2,2,2)" % (framescan.FramePasses.exposures,))
+    bt.add_argument("--pause", type=float, default=0.0, metavar="SECONDS", help="with --sweeps: wait this long with the motor stopped before each pass that starts where the last one stopped (not yet run on the scanner)")
     bt.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move")
     bt.add_argument("--after-pass", action="store_true", help="start from the state a pass leaves instead of after load (not yet run on the scanner)")
     bt.add_argument("--out", type=Path, help="directory for the passes (default local/scans/<time>-backtest)")
@@ -727,6 +728,8 @@ def main(argv: list[str] | None = None) -> int:
     fr.add_argument("--offset", type=int, default=0, help="where the pass begins in the file, in bytes")
     fr.add_argument("--dpi", type=int, choices=session.PASS_DPIS, help="resolution of the pass along the holder (default: told from the number of lines)")
     args = parser.parse_args(argv)
+    if args.cmd == "backtest" and args.pause and args.sweeps is None:
+        parser.error("--pause goes with --sweeps")
     if args.cmd in ("scan", "session"):
         other_levels = args.vendor_levels or getattr(args, "open_light", False)
         if other_levels and (args.exposure or 1) > 1:
@@ -782,7 +785,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "backtest":
             out = args.out or Path("local/scans") / (time.strftime("%Y%m%d-%H%M%S") + "-backtest")
             code = run_backtest(io, out, args.first_line, args.lines, args.exposure, args.after_pass,
-                               *(() if args.sweeps is None else (args.sweeps,)))
+                               *(() if args.sweeps is None else (args.sweeps,)),
+                               **({"pause": args.pause} if args.pause else {}))
             return code if code or args.keep else run_quit(io)
         if args.cmd == "prescan":
             out = args.out or Path("local/scans") / (time.strftime("%Y%m%d-%H%M%S") + "-prescan")

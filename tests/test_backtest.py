@@ -188,6 +188,42 @@ class Checks(unittest.TestCase):
             backtest.BackTest(None, None, 100, 20000, exposures=(2, 2))
 
 
+class Pause(unittest.TestCase):
+    def test_once_per_here_pass_and_no_writes_during_it(self):
+        model = Logged()
+        run_ = backtest.BackTest(model, lambda n, d: None, exposures=(2, 2, 2, 2), sleep=model.sleep, clock=model.clock, pause=5.0)
+        slept, log_at = [], []
+        sleep = model.sleep
+        def watch(seconds):
+            if seconds == 5.0:
+                slept.append(seconds)
+                log_at.append(len(model.log))
+            sleep(seconds)
+            if seconds == 5.0:
+                log_at.append(len(model.log))
+        run_.sleep = watch
+        result = run_.run()
+        self.assertEqual(len(slept), 3)
+        self.assertEqual(log_at[0::2], log_at[1::2])
+        self.assertEqual(["pause_seconds" in d for d in result["passes"]], [False, True, True, True])
+
+    def test_no_pause_by_default(self):
+        _, result, _ = run_sweeps()
+        self.assertFalse(any("pause_seconds" in d for d in result["passes"]))
+
+    def test_bad_values(self):
+        for bad in (-1, 61):
+            with self.assertRaises(ValueError):
+                backtest.BackTest(None, None, exposures=(2, 2), pause=bad)
+
+    def test_the_command(self):
+        c = Command()
+        calls = c.asked("backtest", "--sweeps", "2,2", "--pause", "3", "--keep")
+        self.assertEqual(calls[0][-1], ("pause", 3.0))
+        with self.assertRaises(SystemExit):
+            c.asked("backtest", "--pause", "3")
+
+
 class Command(unittest.TestCase):
     def asked(self, *argv):
         class Io:
@@ -197,7 +233,7 @@ class Command(unittest.TestCase):
         calls, names = [], ("_vendor_app_running", "UsbIo", "run_backtest", "run_quit")
         saved = {name: getattr(cli, name) for name in names}
         cli._vendor_app_running, cli.UsbIo = (lambda: False), Io
-        cli.run_backtest = lambda io, out, *a: calls.append(("backtest", *a)) or 0
+        cli.run_backtest = lambda io, out, *a, **k: calls.append(("backtest", *a, *k.items())) or 0
         cli.run_quit = lambda io: calls.append(("quit",)) or 0
         try:
             with contextlib.redirect_stderr(io.StringIO()):

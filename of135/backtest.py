@@ -95,14 +95,18 @@ def sweeps(exposures, first_line: int = FIRST_LINE, lines: int = LINES) -> list:
 
 class BackTest(FramePasses):
     def __init__(self, io, sink, first_line: int = FIRST_LINE, lines: int = LINES, exposure: int = EXPOSURE,
-                 sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False, after_pass: bool = False, exposures=None):
+                 sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False, after_pass: bool = False, exposures=None,
+                 pause: float = 0.0):
         """`sink(number, data)` takes the image data of pass `number`: 0
         forward, 1 backward. `exposures` (at least two) selects the sweeps
         instead of the two-pass trial."""
         if lines < 1 or first_line + 2 * lines > session.pass_lines(3600):
             raise ValueError("the two passes must lie within the whole pass of %d lines: first line + 2 x lines"
                              % session.pass_lines(3600))
+        if not 0 <= pause <= 60:
+            raise ValueError("the pause is 0 to 60 seconds")
         if exposures is not None and len(exposures) < 2:
             raise ValueError("the sweeps need at least two exposures")
         plan = passes(first_line, lines, exposure) if exposures is None else sweeps(exposures, first_line, lines)
         super().__init__(io, sink, plan, sleep, clock, lamp_on, after_pass)
+        self.pause_seconds = pause

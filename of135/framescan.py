@@ -73,6 +73,7 @@ def feed_steps(first_line: int) -> int:
 
 class FramePasses(Scan):
     exposures = EXPOSURES
+    pause_seconds = 0.0  # wait with the motor stopped before a "here" pass; nothing is written
 
     def __init__(self, io, sink, passes, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
                  after_pass: bool = False):
@@ -128,6 +129,9 @@ class FramePasses(Scan):
                 loaded = p["exposure"]
             if p.get("here", False):
                 self.where = "pass %d, from where the pass before stopped" % number
+                paused = self.pause_seconds
+                if paused > 0:
+                    self.sleep(paused)
                 self.text("003=30")
                 self.away = True
                 moved = 0.0
@@ -143,6 +147,8 @@ class FramePasses(Scan):
                 self.away = False
                 self.pass_reg02 = 0x30
             r.update(self._stopped() if p.get("stay") else self._return())
+            if p.get("here", False) and paused > 0:
+                r["pause_seconds"] = paused
             done.append({"move_seconds": moved, **r})
         return {**result, "passes": done, "lines": self.lines, "blocks": self.blocks, "status": self.status}
 
