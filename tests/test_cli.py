@@ -176,7 +176,7 @@ class PerChannel(unittest.TestCase):
                      ("--plan", "x", "--per-channel", "--channel-exposures", "a,b,c")):
             self.assertEqual(self.parse("scan", *argv)[0], "error", argv)
         self.assertEqual(self.parse("scan", "--plan", "x", "--per-channel", "--channel-exposures", "2,12,4")[0], 3)
-        for argv in (["--ultra"], ["--plan", "x", "--ultra", "--per-channel"], ["--plan", "x", "--ultra", "--exposures", "3,3"]):
+        for argv in (["--plan", "x", "--repeat", "3"], ["--plan", "x", "--ultra", "--repeat", "9"], ["--ultra"], ["--plan", "x", "--ultra", "--per-channel"], ["--plan", "x", "--ultra", "--exposures", "3,3"]):
             self.assertEqual(self.parse("scan", *argv)[0], "error", argv)
 
     def plan(self, d, sweep=True):
@@ -202,6 +202,8 @@ class PerChannel(unittest.TestCase):
             self.assertFalse(any(k in p for p in ultra for k in ("reverse", "stay", "here")))
             self.assertEqual([p["first_line"] for p in ultra], [3338, 3338, 8714, 8714])
             self.assertEqual([p["exposure"] for p in cli.plan_sweeps(path, [4, 6, 8], [1], ultra=True)], [4, 8])
+            again = cli.plan_sweeps(path, only=[1], ultra=True, repeat=5)
+            self.assertEqual([(p["pass_of_frame"], p["exposure"], p["first_line"]) for p in again], [(n, 3, 3338) for n in range(5)])
 
     def test_a_plan_without_sweep(self):
         with tempfile.TemporaryDirectory() as d:

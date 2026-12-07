@@ -352,7 +352,7 @@ def plan_passes(path: Path, exposures=None) -> list:
     return passes
 
 
-def plan_sweeps(path: Path, channel_exposures=None, only=None, ultra: bool = False) -> list:
+def plan_sweeps(path: Path, channel_exposures=None, only=None, ultra: bool = False, repeat: int = 0) -> list:
     """The passes of a prescan's plan for `scan --plan --per-channel`
     (framescan.frame_sweeps): per frame the "sweep" `of135 meter` wrote into
     its "pass", or the distinct ascending values of `channel_exposures`
@@ -360,7 +360,9 @@ def plan_sweeps(path: Path, channel_exposures=None, only=None, ultra: bool = Fal
     from 1 as in the plan; the others are left out and the numbers kept.
     `ultra` (`scan --plan --ultra`): two forward passes per frame instead, the
     first at the shortest of the frame's exposures per colour (no colour cut
-    off: the ordinary pass), the second at blue's."""
+    off: the ordinary pass), the second at blue's; with `repeat` that many
+    forward passes at the shortest exposure instead, which no colour is cut
+    off in."""
     directory = path if path.is_dir() else path.parent
     if path.is_dir():
         path = path / "prescan.json"
@@ -370,7 +372,7 @@ def plan_sweeps(path: Path, channel_exposures=None, only=None, ultra: bool = Fal
         sweep = sorted(set(channel_exposures)) if channel_exposures else p.get("sweep")
         if ultra:
             per_colour = channel_exposures or p.get("channel_exposures")
-            sweep = per_colour and [min(per_colour), per_colour[2]]
+            sweep = per_colour and ([min(per_colour)] * repeat if repeat else [min(per_colour), per_colour[2]])
         if not sweep:
             raise ValueError(f"frame {n} has no sweep in {path}: run python -m of135 meter {directory}/pass.raw --out {directory} again")
         frames.append({"first_line": p["first_line"], "lines": p["lines"], "sweep": sweep,
@@ -730,6 +732,7 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--exposures", help="with --plan: the exposure of each frame instead of the plan's, as 3,3,6,3,3,8")
     sc.add_argument("--per-channel", action="store_true", help="with --plan: scan every frame by there-and-back passes, one per exposure of its sweep from `meter`, one calibration, the holder home after each frame; merge them with tools/merge.py (not the vendor's sequence, not yet run on the scanner)")
     sc.add_argument("--ultra", action="store_true", help="with --plan: every frame twice, both passes forward: the ordinary pass, then one at the exposure blue can take (from `meter`; --channel-exposures R,G,B by hand); tools/merge.py joins them, which lowers the scanner's noise in blue and in the dense places of green (not the vendor's sequence)")
+    sc.add_argument("--repeat", type=int, default=0, metavar="N", help="with --ultra: N forward passes (2 to 8) at the frame's ordinary exposure instead of the pair, so that all three colours gain")
     sc.add_argument("--frames", type=_numbers, metavar="N,N,...", help="with --per-channel or --ultra: scan only these frames of the plan, numbered from 1")
     sc.add_argument("--channel-exposures", metavar="R,G,B", help="with --per-channel: sweep every frame with the distinct values of these three exposures instead of the plan's, each one of %s" % (framescan.ChannelPasses.exposures,))
     pre = sub.add_parser("prescan", help="a quick pass at 300 dpi (17 s and the way back), holder left inside, then the longest exposure the film can take")
@@ -782,6 +785,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--per-channel goes with --plan")
         if args.ultra and not args.plan:
             parser.error("--ultra goes with --plan")
+        if args.repeat and not args.ultra:
+            parser.error("--repeat goes with --ultra")
+        if args.repeat and not 2 <= args.repeat <= 8:
+            parser.error("--repeat is 2 to 8")
         if args.ultra and args.per_channel:
             parser.error("--ultra and --per-channel are two ways to scan a frame: give one")
         if args.channel_exposures and not (args.per_channel or args.ultra):
@@ -838,7 +845,7 @@ def main(argv: list[str] | None = None) -> int:
             levels = scan.OPEN_LIGHT if args.open_light else None if args.vendor_levels else scan.FLAT
             if args.per_channel or args.ultra:
                 wanted = [int(e) for e in args.channel_exposures.split(",")] if args.channel_exposures else None
-                passes = plan_sweeps(args.plan, wanted, args.frames, args.ultra)
+                passes = plan_sweeps(args.plan, wanted, args.frames, args.ultra, args.repeat)
                 return run_scan_per_channel(io, out, passes, args.after_pass, args.keep)
             if args.plan:
                 wanted = [int(e) for e in args.exposures.split(",")] if args.exposures else None

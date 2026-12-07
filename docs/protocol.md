@@ -1724,7 +1724,7 @@ film in a pass and is not to be trusted.
   back to the frame's start costs about 5 s per pass (chip's return and fast
   move) against passes of 93 to 372 s, so there-and-back saves almost nothing.
 
-#### `scan --plan --ultra`: two forward passes per frame (written 2026-12-07, not run as such)
+#### `scan --plan --ultra`: two forward passes per frame (written 2026-12-07, run once that day, see below)
 
 At the author's wish: a mode against the scanner's noise in blue that keeps the
 grain. Per frame two plain forward passes, each with its fast move and the
@@ -1756,6 +1756,44 @@ Not run as a sequence, but the two forward passes of the 22:06 frame (1 at 3,
 - Exposure per frame gained nothing on this strip: every frame has clear film
   in the picture (thinnest places 46229 to 48755 red), so all six get the same
   exposures. It would matter only for a frame dense all over.
+
+#### Ultra on the scanner: 3 + 12 and twice 3 (2026-12-07, each run once)
+
+**[hw]** Both after a power cycle, `start`, `load`, `prescan`, frame 1 only;
+both ran to their end at the first attempt, the quit move 0.915 and 0.916 s.
+
+- `scan --after-pass --plan <prescan> --ultra --frames 1`
+  (`local/scans/20261207-ultra`): gain codes 7, 0, 0; pass at 3: move 1.6 s,
+  93.0 s, holder back 4.1 s after the last data; pass at 12: move 1.6 s,
+  372.2 s, back after 4.9 s. The second pass lies 2.2 to 3.3 lines off the
+  first. Blue a 1.057, not clipped; green clip 14344, red 17328.
+- `... --ultra --repeat 2 --frames 1` (`local/scans/20261207-repeat2`;
+  `--repeat N`, 2 to 8: N forward passes at the frame's ordinary exposure
+  instead of the pair): two passes at 3, 93.1 s each, back after 4.1 s. The
+  second lies 0.0 to 1.4 lines off, all 27 blocks match, a 0.999, 0.999,
+  1.002, b +1.
+
+Noise in the positive made with the single pass's numbers, joined over single
+(shadows, middle, lights of the picture):
+
+| | 3 + 12 (465 s of passes) | 3 + 3 (186 s) |
+|---|---|---|
+| red | 0.97, 0.98, 1.00 | 0.78, 0.89, 0.89 |
+| green | 0.98, 1.00, 1.01 | 0.80, 0.90, 0.94 |
+| blue | 0.49, 0.64, 0.82 | 0.73, 0.80, 0.87 |
+| luminance | 0.99, 1.00, 1.00 | 0.82, 0.92, 0.94 |
+| red minus green | 1.00, 1.00, 1.00 | 0.78, 0.85, 0.91 |
+| blue minus green | 0.64, 0.75, 0.91 | 0.72, 0.78, 0.87 |
+
+Noise of film blocks in the negative: 3 + 12 blue x0.82, x0.73, x0.65 (dense,
+middle, thin), red and green x1.00; 3 + 3 red x0.89, x0.93, x0.87, green
+x0.94, x0.94, x0.91, blue x0.89, x0.85, x0.82, where the light alone would give
+x0.71. Block means of the positive within 0.15 (3 + 12; blue 1.2) and 0.13
+(3 + 3; blue 0.27) of 255.
+
+Changed in the join by the second run: a pass no longer exposed than the
+reference is used everywhere (the cautious limit had left the thin places of
+red, above 0.65 of full scale, to the reference alone).
 
 ### Scanner noise against film grain from two repeated passes (2026-12-07)
 

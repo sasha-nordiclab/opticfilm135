@@ -314,7 +314,9 @@ class Joiner:
         wts = np.zeros(other.shape, np.float32)
         for c in range(3):
             a, b, _, clip = fits[c]
-            wt = weight(other[:, :, c], valid, clip)
+            # a pass no longer exposed than the reference is no nearer its
+            # ceiling than the reference, which is used everywhere
+            wt = valid.astype(np.float32) if e <= self.e_ref else weight(other[:, :, c], valid, clip)
             self.num[c] += wt * np.float32(e) * ((other[:, :, c] - np.float32(b)) / np.float32(a))
             self.den[c] += wt * np.float32(e)
             self.any[c] += (wt > 0).astype(np.uint8)
@@ -330,7 +332,7 @@ class Joiner:
 
 
 def merge(short: np.ndarray, longr: np.ndarray, valid: np.ndarray, fits: list,
-          e_short: float = 1.0, e_long: float = 1.0) -> tuple:
+          e_short: float = 1.0, e_long: float = 3.0) -> tuple:
     """Two passes: (merged uint16 (n, w, 3), weights of the second (n, w, 3))."""
     j = Joiner(short, e_short)
     wts = j.add(longr, valid, fits, e_long)
