@@ -981,6 +981,74 @@ Both are tested against the model of the scanner only
 (`tests/test_experiments.py`); the two tools were tried on made-up data with
 a known noise, a known full pixel and a pass moved by one line.
 
+### Sharpness from a blade (written 2026-12-07, not run)
+
+What the passes of 2026-12-07 say already (`local/scans/`, measured offline).
+**[hw]**
+
+- Over open light the noise is white: neighbouring pixels and neighbouring
+  lines are unrelated (correlation 0.00 to 0.01), so the chip smooths nothing.
+- On film (pass with twice the exposure, the flattest quarter of 256 x 256
+  tiles of all six windows, green) the grain stands above that noise up to
+  0.27 cycles per pixel (38 line pairs per mm), is a tenth of it at 0.4 and
+  gone at 0.42 (60 line pairs per mm), the same along and across the holder.
+  A 3600 dpi pass holds up to 0.5. So above about 3000 dpi the pass holds
+  noise alone, and half of all the noise power lies there. Whether the limit
+  is the scanner's lens or the film's own softness this does not say.
+- The channels lie 0.24 lines (red against blue) and 0.10 pixels apart after
+  the shift by 24 and 12 lines.
+- The bars of the holder read 590 to 730 over open light and with film alike,
+  the covered pixels about 2050; next to the edge of a window the bar reads
+  0.7 to 1.3 % of open light 20 to 40 lines in.
+
+The trial that tells the scanner from the film: a razor blade in the holder
+in place of film, lying flat where the film lies, turned 2 to 25 degrees off
+the holder's axis, and `scan --open-light --exposure 1` (the pass over an
+empty holder that has been run, 203 s); for the other direction a second
+blade in another window turned a quarter turn, or the end of the first if it
+lies inside a window. Then `python3 tools/edge.py <directory>/pass.raw`: the
+slanted edge of ISO 12233, per direction and channel the rise of the step,
+the MTF, the light that reaches under the blade near the edge and the level
+far under it (no light at all: the black level of a pass), and the MTF50
+window by window and for both halves of the line (focus over the holder).
+Checked on a drawn pass only: blurs of 1.2 and 1.5 pixels come back as MTF50
+0.158 and 0.126 for 0.156 and 0.125. The blade must not stand above the
+holder or be able to slide: the holder is drawn in by the motor.
+
+### Dust without infrared (written 2026-12-07)
+
+Measured on the pass of 2026-12-07 13:25 (colour negative, twice the
+exposure), offline. **[hw]**
+
+- Dust is not black. Places of 100 to 200 pixels still pass 20 to 35 % of the
+  light, the darkest 7 to 11 %, and about the same share in all three
+  channels (0.29, 0.24, 0.26 for one). So a pass exposed until the film is
+  white would not leave the dust standing: at four times the exposure a speck
+  that passes a quarter looks like film.
+- Red below 0.75 of the densest film of the frame (0.05th percentile of red)
+  is dust: 3 to 35 places a frame, and of the 53 largest shown on a sheet
+  all but two or three are specks and fibres, by eye. Red has the least
+  range on a negative (base 47000, densest 7500), so the picture does not get
+  there. A speck on thin film would have to be nearly black: this finds the
+  dust on the dense parts of a frame.
+- Darker than the film around it in every channel is not enough: a quarter of
+  the light gone, in all channels, holds for about 1000 small places a frame,
+  most of them picture (twigs, leaves, gaps, lights). Neither how neutral the
+  place is (largest over smallest dip of the three channels: 1.21 for dust,
+  1.24 for the rest), nor how sharp its edge, nor how alike the channels are
+  inside it (correlation red to green 0.956 against 0.960), nor its width per
+  channel tells the two apart.
+- What does, in part: dust stands alone on smooth film. Small (at most 5
+  pixels from its middle to its edge), the film around it no more uneven than
+  1.6 times the grain of the frame and nothing else dark within 20 pixels:
+  5 to 60 places a frame, about two of three dust by eye; 389 in a frame full
+  of small bright things.
+
+`python3 tools/dust.py <pass.raw>` writes both kinds as a mask per frame
+(255 sure, 128 likely, the size of frame-N.tif) and a sheet of the places to
+check by eye. It repairs nothing. Scratches scatter light and stay bright:
+not found.
+
 ### Lamp brightness (read 2026-12-07)
 
 From `CAsic::LampOn`, `CAsic::LampLowPowerSel`, `CGL126::XPASEL`,
