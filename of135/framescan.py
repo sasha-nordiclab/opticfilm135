@@ -33,6 +33,16 @@ What is not known and how the run deals with it:
   as after a whole pass; anything else ends the run with the motor stopped;
 - whether clear film far past the converter's range disturbs the pixels next
   to it.
+
+Two more keys of a pass (of135/backtest.py, `sweeps`; not the vendor's, run
+once 2026-12-07): "reverse" runs the pass with MTRREV (reg 0x02 = 34), as run once on the
+scanner. "stay" makes the pass without AGOHOME (reg 0x02 = 10, with "reverse"
+14): the chip does not bring the holder home after the last line, and instead
+of the return the run waits for the motor to stop and reads reg 0x101. "here"
+leaves out the fast move: the pass starts where the "stay" pass before it
+stopped, in the other direction (003=30 is written first, the end of every
+pass having written 003=20). After a "stay" pass the motor is stopped at once and reg 0x101 reads d0;
+a pass can start from there (run once with 2,2,2,2).
 """
 
 from __future__ import annotations
@@ -42,13 +52,14 @@ import time
 from . import motor_tables, session, shading
 from .load import _steps
 from .scan import _HALF_SCALE, EXPOSURES, FLAT, QUARTER, Scan
-from .sequence import BUFEMPTY, FEEDFSH, LAMP, LOADER, PAUSE_AFTER_STOP, PWRBIT, REG_STATUS, SCANFSH, Aborted
+from .sequence import BUFEMPTY, FEEDFSH, LAMP, LOADER, MOTORENB, PAUSE_AFTER_STOP, PWRBIT, REG_STATUS, SCANFSH, Aborted
 
 RAMP_STEPS = 255          # at each end of a fast move, not counted in its feed length
 FAST_STEPS_PER_SECOND = 4800
 MOVE_SPARE_SECONDS = 2.0
 STATUS_AT_FRAME = PWRBIT | BUFEMPTY | FEEDFSH | SCANFSH | LAMP  # 0xf4: as after the load's forward move, lamp on
 LEAST_FIRST_LINE = RAMP_STEPS + 1
+STOP_LIMIT_SECONDS = 3.0  # for the motor to stop after the last data of a pass that stays
 
 
 def feed_steps(first_line: int) -> int:
@@ -73,11 +84,24 @@ class FramePasses(Scan):
         self.passes = list(passes)
         end = session.pass_lines(3600)
         for p in self.passes:
-            feed_steps(p["first_line"])
+            if not p.get("here", False):
+                feed_steps(p["first_line"])
             if p["lines"] < 1 or p["first_line"] + p["lines"] > end:
                 raise ValueError("a frame's pass must lie within the whole pass of %d lines" % end)
             if p["exposure"] not in self.exposures:
                 raise ValueError(f"exposure must be one of {self.exposures}")
+        previous = None
+        for n, p in enumerate(self.passes):
+            here, stay = p.get("here", False), p.get("stay", False)
+            if here and (previous is None or not previous.get("stay", False)):
+                raise ValueError("pass %d starts where the pass before stopped, which must be a 'stay' pass" % n)
+            if previous is not None and previous.get("stay", False) and not here:
+                raise ValueError("pass %d follows a 'stay' pass and must be a 'here' pass" % n)
+            if here and p.get("reverse", False) == previous.get("reverse", False):
+                raise ValueError("pass %d must run the other way than the pass before it" % n)
+            previous = p
+        if previous is not None and previous.get("stay", False):
+            raise ValueError("the last pass must not 'stay': the holder must end at the home sensor")
         self.dark_exposures = {p["exposure"] for p in self.passes} - {1}
         self.frame_sink = sink
         self.away = False
@@ -102,14 +126,23 @@ class FramePasses(Scan):
                 level = tuple(g // p["exposure"] for g in FLAT[1])
                 self._upload_shading(shading.final_entries(result["dark_by_exposure"][p["exposure"]], result["white_lines"], level))
                 loaded = p["exposure"]
-            moved = self._move(p["first_line"])
+            if p.get("here", False):
+                self.where = "pass %d, from where the pass before stopped" % number
+                self.text("003=30")
+                self.away = True
+                moved = 0.0
+            else:
+                moved = self._move(p["first_line"])
             self.exposure, self.pass_lines = p["exposure"], p["lines"]
             self.sink = lambda data, number=number: self.frame_sink(number, data)
+            # only of135/backtest.py's passes carry these keys; reg 0x02: 30, 34, 10, 14
+            self.pass_reg02 = 0x30 + (0x04 if p.get("reverse") else 0) - (0x20 if p.get("stay") else 0)
             try:
                 r = self._pass()
             finally:
                 self.away = False
-            r.update(self._return())
+                self.pass_reg02 = 0x30
+            r.update(self._stopped() if p.get("stay") else self._return())
             done.append({"move_seconds": moved, **r})
         return {**result, "passes": done, "lines": self.lines, "blocks": self.blocks, "status": self.status}
 
@@ -131,6 +164,23 @@ class FramePasses(Scan):
         self.away = True
         self.expect(REG_STATUS, self.lit)
         return seconds
+
+    def _stopped(self) -> dict:
+        """After a pass without AGOHOME: wait for the motor to stop, read reg
+        0x101, write nothing."""
+        self.where = "motor stopping after a pass that stays"
+        t0 = self.data_end
+        while self.read(0x100) & 0x03:
+            if self.clock() - t0 > STOP_LIMIT_SECONDS:
+                self.stop()
+                raise Aborted("the motor has not stopped %.0f s after the last data" % STOP_LIMIT_SECONDS)
+        seconds = self.clock() - t0
+        status = self.read(REG_STATUS)
+        if status & MOTORENB:
+            raise Aborted("after a pass that stays: reg 0x101 is %02x, the motor bit is set" % status)
+        if status & LOADER:
+            raise Aborted("after a pass that stays: reg 0x101 is %02x, the loader bit is set (holder at the home sensor?)" % status)
+        return {"stop_seconds": seconds, "status_after": status}
 
     def _return(self) -> dict:
         try:

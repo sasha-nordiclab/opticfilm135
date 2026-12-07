@@ -121,7 +121,7 @@ class Model:
     def bulk_in(self, length, timeout_ms=None):
         self.read_ms = timeout_ms
         self.data -= length
-        if self.data == 0 and self.regs[0x02] & 0x10 and self.regs[0x01] & 0x01:
+        if self.data == 0 and self.regs[0x02] & 0x30 == 0x30 and self.regs[0x01] & 0x01:
             self.returning = 3                          # AGOHOME
         if self.image_data:
             data = self.image_data.pop(0)

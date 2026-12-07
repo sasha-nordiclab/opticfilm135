@@ -47,7 +47,7 @@ import usb.core
 from . import init as init_seq
 from pathlib import Path
 
-from . import calibrate, frames, framescan, frametest, load, meter, models, preview, quit, scan, session, start, steptest, sweep, tiff
+from . import backtest, calibrate, frames, framescan, frametest, load, meter, models, preview, quit, scan, session, start, steptest, sweep, tiff
 from .sequence import Aborted
 from .tables import BASE_REGS, EXT_REGS
 from .usbio import ProtocolError, ScannerNotFound, UsbIo, why_not_writable
@@ -408,8 +408,15 @@ def run_scan_frames(io: UsbIo, out: Path, passes: list, after_pass: bool = False
     }
     (out / "passes.json").write_text(json.dumps({"passes": passes, "done": r["passes"], **levels}, indent=1) + "\n")
     for number, (p, d) in enumerate(zip(passes, r["passes"]), 1):
-        print("frame %d: exposure %d, move %.1f s, pass %.1f s, holder back %.1f s after the last data"
-              % (number, p["exposure"], d["move_seconds"], d["pass_seconds"], d["return_seconds"]))
+        if p.get("here") or p.get("stay") or p.get("reverse"):  # of135/backtest.py's passes
+            print("frame %d: exposure %d, %s, %s, pass %.1f s, %s" % (
+                number, p["exposure"], "backwards" if p.get("reverse") else "forwards",
+                "from where the pass before stopped" if p.get("here") else "move %.1f s" % d["move_seconds"], d["pass_seconds"],
+                "stopped after %.1f s with reg 0x101 = %02x" % (d["stop_seconds"], d["status_after"]) if p.get("stay")
+                else "holder back %.1f s after the last data" % d["return_seconds"]))
+        else:
+            print("frame %d: exposure %d, move %.1f s, pass %.1f s, holder back %.1f s after the last data"
+                  % (number, p["exposure"], d["move_seconds"], d["pass_seconds"], d["return_seconds"]))
         if "pixels" in p:
             frame_tiff(out / f"frame-{number}.raw", out / f"frame-{number}.tif", p)
     return 0
@@ -421,6 +428,18 @@ def run_frametest(io: UsbIo, out: Path, exposures, first_line: int, lines: int, 
     code = run_scan_frames(io, out, frametest.passes(exposures, first_line, lines), after_pass, make)
     if code == 0:
         print(f"next: python3 tools/frametest.py {out}")
+    return code
+
+
+def run_backtest(io: UsbIo, out: Path, first_line: int, lines: int, exposure: int, after_pass: bool = False,
+                 sweeps=None) -> int:
+    """The trial of of135/backtest.py: frame-1.raw is the forward pass, frame-2.raw the backward one;
+    with `sweeps` (exposures) frame-N.raw is pass N, forward and backward in turn."""
+    make = lambda io, sink, **more: backtest.BackTest(io, sink, first_line, lines, exposure, exposures=sweeps, **more)
+    plan = backtest.passes(first_line, lines, exposure) if sweeps is None else backtest.sweeps(sweeps, first_line, lines)
+    code = run_scan_frames(io, out, plan, after_pass, make)
+    if code == 0:
+        print(f"next: python3 tools/backtest.py {out}")
     return code
 
 
@@ -694,6 +713,14 @@ def main(argv: list[str] | None = None) -> int:
     ft.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move")
     ft.add_argument("--after-pass", action="store_true", help="start from the state a pass leaves instead of after load (not yet run on the scanner)")
     ft.add_argument("--out", type=Path, help="directory for the passes (default local/scans/<time>-frametest)")
+    bt = sub.add_parser("backtest", help="trial, not a vendor sequence, run once: the start of the first frame scanned forwards, then backwards (reg 0x02 = 34), after load (moves the holder), then the holder comes out")
+    bt.add_argument("--first-line", type=int, default=backtest.FIRST_LINE, help="first line of the forward pass, counted in a whole pass at 3600 dpi (default %d)" % backtest.FIRST_LINE)
+    bt.add_argument("--lines", type=int, default=backtest.LINES, help="lines of each pass (default %d; first line + 2 x lines must stay within a whole pass)" % backtest.LINES)
+    bt.add_argument("--exposure", type=int, default=backtest.EXPOSURE, help="exposure of both passes in units of the vendor's (default %d)" % backtest.EXPOSURE)
+    bt.add_argument("--sweeps", type=_numbers, metavar="E1,E2,...", help="instead: one pass per exposure over the same lines, forward and backward in turn, without the return and the fast move in between (at least two, each one of %s; run once on the scanner with 2,2,2,2)" % (framescan.FramePasses.exposures,))
+    bt.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move")
+    bt.add_argument("--after-pass", action="store_true", help="start from the state a pass leaves instead of after load (not yet run on the scanner)")
+    bt.add_argument("--out", type=Path, help="directory for the passes (default local/scans/<time>-backtest)")
     fr = sub.add_parser("frames", help="cut the pictures out of a stored pass (no scanner needed)")
     fr.add_argument("raw", type=Path, help="pass.raw of a scan")
     fr.add_argument("--out", type=Path, help="directory for the pictures (default: next to the pass)")
@@ -751,6 +778,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "frametest":
             out = args.out or Path("local/scans") / (time.strftime("%Y%m%d-%H%M%S") + "-frametest")
             code = run_frametest(io, out, args.exposures, args.first_line, args.lines, args.gains, args.after_pass)
+            return code if code or args.keep else run_quit(io)
+        if args.cmd == "backtest":
+            out = args.out or Path("local/scans") / (time.strftime("%Y%m%d-%H%M%S") + "-backtest")
+            code = run_backtest(io, out, args.first_line, args.lines, args.exposure, args.after_pass,
+                               *(() if args.sweeps is None else (args.sweeps,)))
             return code if code or args.keep else run_quit(io)
         if args.cmd == "prescan":
             out = args.out or Path("local/scans") / (time.strftime("%Y%m%d-%H%M%S") + "-prescan")

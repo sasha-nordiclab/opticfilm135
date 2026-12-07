@@ -1232,6 +1232,211 @@ So the range there is comes at unit gain, the noise is bought with exposure
 alone, and the longest exposure of a channel is set by about 50000 counts at
 code 0. `frametest` need not be repeated with other `--gains`.
 
+### A pass backwards (written 2026-12-07, run once that day)
+
+`of135 backtest` (`of135/backtest.py`), a trial, not a vendor sequence; run once
+on the scanner (below).
+
+Known:
+
+- Reverse motion is proven for feed moves only. The second move of the holder
+  load has MTRREV (reg 0x02 = 1c) and the chip stops it by itself at the home
+  sensor ("Holder moves"). The moves at start and at quit have BACKSCAN (reg
+  0x09 = 08) with reg 0x02 = 18, and run outwards. MTRREV is bit 2 of reg 0x02,
+  BACKSCAN bit 3 of reg 0x09. The vendor driver uses BACKSCAN
+  (`CScan::StartMove`) for positioning moves only.
+- A scan-type start with MTRREV has never been sent, by the vendor driver or
+  by this driver. The pass has reg 0x02 = 30 (AGOHOME | MTRPWR) and the chip
+  brings the holder home by itself after the last line.
+
+The sequence, one calibration (as in "Frame by frame"): pass 0 forward over
+`--lines` lines (default 1600) from `--first-line` (default 3338), the chip's
+own return; pass 1: the fast move to `first_line + lines`, the same pass with
+reg 0x02 = 34 (the pass's 30 plus MTRREV) and nothing else changed, the same
+wait for the return, then `quit`. Exposure 2 for both (`--exposure`), gain
+codes as the frame-by-frame scan has them. On the model of the scanner
+(`tests/test_backtest.py`) the transfers of the two passes differ in the feed
+length of the move and in reg 0x02 = 34 for 30 in the pass registers; reg
+0x02 is written back to 30 after the pass.
+
+Safety bound, checked before anything is sent: `first_line + 2 x lines` within
+the lines of a whole pass at 3600 dpi. If the scanner ignores the direction
+bit and runs the pass forward from `first_line + lines`, the holder stays
+inside the travel of an ordinary whole pass.
+
+Not known: see the end of "The pass backwards on the scanner". If the holder
+is not at the home sensor afterwards the run ends and the owner must switch
+the scanner off and on and run `eject`.
+
+`python3 tools/backtest.py <directory>` reads `frame-1.raw` (forward) and
+`frame-2.raw` (backward): per channel the shift along the holder (+-200 lines)
+and across (+-4 pixels) at which the second pass, turned round along the
+holder, best matches the first, the correlation there, and for comparison the
+best correlation without turning it round; then one line: ran backwards, ran
+forwards or no match (match: correlation 0.25, lead over the other 0.2). A pass
+that ran forwards from the far end covers other lines and shows neither. The
+shifts are expected equal in the three channels (a channel is compared with
+itself; its sensor row sits at the same place in either direction); the
+offsets between the channels, which change sign in a backward pass, are not
+seen by it.
+
+Why BACKSCAN is not tried for the pass: with AGOHOME set it is not known which
+way the chip's own return would then go.
+
+What it would be good for: only the join of a short and a long exposure of one
+frame (item 3 of "Planned"). The second pass would start where the first ended,
+which saves the return and the move per frame: 3 to 25 s against a frame's pass
+of 93 s.
+
+#### The pass backwards on the scanner (2026-12-07 20:53)
+
+`start`, `load`, then `of135 backtest` with the defaults, film in the holder;
+`local/scans/20261207-205331-backtest`. **[hw]**
+
+- Ran to the end at the first attempt. Gain codes 4, 0, 0; dark lines at
+  exposure 2: +2.1, +1.9, +1.8 counts.
+- Pass 0 (forward): move 1.6 s, pass 17.9 s, holder back 2.4 s after the last
+  data. Pass 1 (reg 0x02 = 34): move 2.2 s, pass 17.9 s, 1600 lines of 1600,
+  holder back 1.7 s after the last data. After it 0x01 = 22, 0x02 = 30,
+  0x03 = 20, 0x09 = 00, 0x100 = f0, 0x101 = f8, as after any pass; `quit`
+  then moved 0.918 s.
+- So a scan-type start with MTRREV gives data, the holder moves backwards
+  during it, and the chip (AGOHOME) goes on to the home sensor afterwards. The
+  shorter return (1.7 s against 2.4 s) fits a pass that ended 1600 lines
+  nearer the sensor.
+- `tools/backtest.py`: the second pass turned round matches the first at a
+  shift of -75 lines, 0 pixels, alike in all three channels (correlation of
+  the across-pixel difference 0.54, 0.47, 0.35 red, green, blue over the whole
+  strip; unflipped 0.03, 0.02, 0.02). Line j of the turned-round backward pass
+  shows what line j + 75 of the forward pass shows: the backward pass lies 75
+  lines (0.53 mm) further in than asked. Backlash of the transport, lines of
+  the ramp, or both: not known.
+- The shift is not constant along the holder. In blocks of 200 lines (green)
+  it goes from -73 at forward lines 175-375 to -75 (375-775), -79 (775), -81
+  (975), -82 (1175), -80 (1375), correlations 0.61, 0.62, 0.76, 0.74, 0.69,
+  0.66, 0.54: about 9 lines over 1200, 0.7 %. The two directions do not have
+  quite the same line pitch, or the slack is taken up gradually. A join of two
+  passes in opposite directions would have to find the shift locally, not once.
+- The shift is the same in the three channels, as it must be: a channel is
+  compared with itself and its sensor row sits at the same place whichever way
+  the holder moves. What changes sign in a backward pass (once turned round) is
+  the offset between the channels, which this comparison does not see.
+- What the author heard and saw during the backward pass: not asked yet.
+
+Not known: the cause of the 75 lines and of the drift; other exposures. The
+offsets between the channels are measured, see "There and back on the scanner"
+(2026-12-07 21:10); so is a backward pass starting where a forward one stopped,
+and whether the shift repeats within a run.
+
+#### There and back without the return (written 2026-12-07, run once that day)
+
+Not the vendor's sequence. `of135/backtest.py` `sweeps`, run with
+`of135 backtest --sweeps 2,2,2,2` (one exposure per pass, at least two, each
+one of the exposures of a pass), `of135/framescan.py` keys "stay" and "here".
+One calibration, then passes over the same lines, forward and backward in
+turn, with no return to the home sensor and no fast move between them.
+
+Reg 0x02 of the pass by direction and AGOHOME:
+
+| | with AGOHOME | without (stay) |
+|---|---|---|
+| forward | 30 (the vendor's) | 10 |
+| backward | 34 (run once, above) | 14 |
+
+The sequence for four passes: calibration; fast move to the first line; pass 0
+(forward, 10); wait for the motor to stop and read reg 0x101 once, write
+nothing; `003=30` (every pass ends with `003=20`); pass 1 (backward, 14);
+the same wait; `003=30`; pass 2 (forward, 10); the wait; `003=30`; pass 3
+(backward, 34): the last pass has AGOHOME, so the chip brings the holder home
+from the end of the pass (from the far end if the count is odd). No table is
+uploaded between the passes but what a pass uploads itself; the shading table
+is sent again where the exposure changes. The run requires reg 0x100 & 3 = 0
+within 3 s of the last data, then reg 0x101 with the motor bit and the loader
+bit clear (feed-finished either way); else it stops the motor and ends.
+
+Not known: see the end of "There and back on the scanner".
+
+#### There and back on the scanner (2026-12-07 21:10)
+
+**[hw]** `of135 backtest --sweeps 2,2,2,2` after start and load, film in the
+holder, `local/scans/20261207-211026-backtest`; ran to the end at the first
+attempt. Gain codes 3, 0, 0; dark lines at exposure 2: +1.8, +2.0, +1.6 counts.
+
+- Pass 1 forward, reg 0x02 = 10: fast move 1.6 s, pass 17.9 s. The motor was
+  stopped at the first read after the last data (0.0 s); reg 0x101 read d0.
+- Pass 2 backward (0x14) from there: 17.9 s, stopped at once, d0. Pass 3
+  forward (0x10) from there: 17.9 s, d0. Pass 4 backward with AGOHOME (0x34):
+  18.0 s, holder back 1.7 s after the last data. Then 0x01 = 22, 0x02 = 30,
+  0x03 = 20, 0x100 = f0, 0x101 = f8 as after any pass; `quit` moved 0.919 s.
+  Every pass gave its 1600 lines.
+- So without AGOHOME the chip stops the motor after the last line and leaves
+  the holder there; reg 0x101 there is d0 (loader bit clear, feed-finished
+  clear, lamp off after 003=20). A pass can start from there in either
+  direction with only 003=30 written first.
+- `tools/backtest.py` (shift in lines along the holder, pixels across;
+  correlation of the across-pixel difference, red green blue):
+  - pass 2 against pass 1, turned round: -91, 0; 0.57, 0.50, 0.37. Green in
+    blocks of 200 lines from line 300: -91, -93, -91, -86, -85, -86.
+  - pass 4 against pass 1, turned round: -91, 0; 0.56, 0.49, 0.36. Blocks:
+    -91, -92, -90, -86, -85, -86.
+  - pass 3 against pass 1 (both forward): -2, 0; 0.69, 0.65, 0.46. Blocks: -2,
+    -2, -2, -1, -1, -1.
+  - pass 4 against pass 2 (both backward): 0, 0; 0.71, 0.69, 0.48. Blocks all
+    0 (one +1).
+  - Edge between the holder's bar and the picture, line (backward passes
+    turned round), red green blue: pass 1 259.2 247.3 235.6; pass 2 168.5
+    156.7 144.9; pass 3 256.3 244.6 233.0; pass 4 169.0 157.1 145.2.
+    Red-green +12.0, +11.9, +11.7, +11.9; blue-green -11.7, -11.8, -11.6,
+    -11.8.
+- Reading:
+  - Each direction repeats itself: backward on backward to 0 lines with the
+    correlation of two forward passes, forward on forward within 1-2 lines
+    (pass 1 came after the fast move, pass 3 after a backward pass).
+  - Backward against forward lies 91 lines (0.64 mm) further in, the same in
+    both pairs and block for block; with the fast move before the backward
+    pass (the first trial) it was 75. So the offset between the directions is
+    a fixed property of the transport in one run (slack and ramp), not chance.
+  - It is not constant along the strip: 5-7 lines over 1000, here falling in
+    size towards higher lines where in the first trial it grew (-73 to -82). It
+    repeats within the run (pass 2 and pass 4 alike), so it is not a
+    difference of line pitch between directions in general; cause not known. A
+    join of a forward and a backward pass must find the shift locally; two
+    passes in the same direction need next to none.
+  - The offsets between the channels of a backward pass turned round are those
+    of a forward pass (+11.9, -11.8 against +12.0, -11.7); as recorded they
+    have the opposite sign. So a backward pass turned round can be brought to
+    one line like any other. This was also read from the stored first trial
+    (+11.8 / -11.8 against +11.6 / -11.7).
+- What the author heard and saw: not asked yet.
+
+Not known: the cause of the 91 / 75 lines and of the change along the strip;
+whether 91 repeats in another run and at other exposures and lengths; passes of
+different exposures there and back (only 2,2,2,2 run); more than 1600 lines;
+whether reg 0x02 = 10 left for long heats the motor (MTRPWR stays on between
+the passes).
+
+What `python3 tools/backtest.py <directory>` is meant to answer, from which
+pair:
+
+- forward against forward (pass 3 against pass 1) and backward against
+  backward (pass 4 against pass 2): does a direction repeat itself, in shift
+  and in correlation;
+- backward against forward twice (passes 2 and 4 against pass 1): is the 75
+  lines repeatable, and is it there without the fast move in between (then it
+  is backlash of the holder; if it is gone, it was the ramp of the fast move or
+  the chip's return);
+- the blocks of 200 lines in green: the drift of about 9 lines over 1200, and
+  whether it is the same each time;
+- the edge of the holder's bar to a tenth of a line per channel and pass: the
+  offsets red-green and blue-green, which change sign as recorded in a backward
+  pass and stay equal along the holder if the sensor rows are fixed. The stored
+  run above gives +11.6 / -11.7 lines forward and, turned round, +11.8 / -11.8
+  backward, so as recorded the signs do flip.
+
+If the holder stays inside (the run ends with the motor stopped, or reg 0x101
+reads something unexpected): switch the scanner off and on, then `eject`.
+
+
 ### The frame test on the scanner (2026-12-07 19:15)
 
 `of135 frametest` with the defaults after `start` and `load`, a colour

@@ -80,7 +80,7 @@ class WhichScanner(unittest.TestCase):
         self.assertIn("read only", out)
         self.assertTrue(all(op[0] == 0xC0 for op in dev.sent))
         for command in (["start"], ["load"], ["init"], ["scan"], ["quit"], ["calibrate"], ["session"],
-                        ["sweep"], ["frametest"], ["prescan"], ["steptest", "half"]):
+                        ["sweep"], ["frametest"], ["backtest"], ["prescan"], ["steptest", "half"]):
             code, _, err, dev = self.run_cli(0x1436, *command)
             self.assertEqual((code, dev.sent), (5, []), command)
             self.assertIn("only `status` works", err)

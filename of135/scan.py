@@ -143,6 +143,12 @@ def samples(data: bytes) -> list:
 
 
 class Scan(FrontEnd):
+    pass_reg02 = 0x30  # reg 0x02 of the pass; of135/framescan.py sets other values for the trials of of135/backtest.py only
+
+    @property
+    def motor_reverse(self) -> bool:
+        return bool(self.pass_reg02 & 0x04)
+
     def __init__(self, io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
                  step_select: int = HALF, levels=None, exposure: int = 1, dpi: int = 3600, after_pass: bool = False):
         """`sink(data)` takes the image data of the pass as it arrives.
@@ -302,6 +308,8 @@ class Scan(FrontEnd):
             table = scan_table(self.step_select, self.exposure, self.dpi)
             slow = motor_tables.pack(table)
             registers = pass_registers(table, self.exposure, self.dpi, self.pass_lines)
+        if self.pass_reg02 != 0x30:  # of135/backtest.py: MTRREV (0x04) and/or no AGOHOME (0x20) in the pass's reg 0x02 = 30; not the vendor's
+            registers = session.swapped(registers, {"002=30": "002=%02x" % self.pass_reg02})
         for address in session.TABLE_FAST:
             self.upload(address, fast)
         self.expect(REG_STATUS, self.lit)
