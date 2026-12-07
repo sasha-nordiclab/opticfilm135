@@ -19,13 +19,16 @@ transport. Use it at your own risk. The project is not affiliated with Plustek.
 - one scan mode: a pass over the whole holder at 3600 dpi, 48-bit colour,
   about 7 minutes (3.5 with `--exposure 1`) plus 15 s for the holder to come
   back
+- `scan --dpi 300|600|900|1200|1800`: a faster pass with fewer lines (17 s at
+  300 dpi and `--exposure 1`), for a quick look at a strip. Written from the
+  arithmetic of Plustek's driver; not yet run on the scanner
 - `pass.raw` (1.1 GB, the data as the scanner sends it) and six 16-bit TIFF
   files, one per window of the holder, about 5100 x 3490 pixels each
 - the pictures hold the raw linear values: no tone curve, no colour
   management, and a negative stays a negative; `tools/positive.py` makes
   positives of a stored pass (a first version, tried on one strip)
 
-Not done: other resolutions, single frames, the slide holder (untested),
+Not done: single frames, the slide holder (untested),
 a second scan without loading the holder again, a SANE
 or ICA backend.
 

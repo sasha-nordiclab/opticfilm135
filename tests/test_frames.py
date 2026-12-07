@@ -35,6 +35,36 @@ class Rows(unittest.TestCase):
         self.assertEqual(got[1], (2600, 1401, 202, 2700, 1501, 302, 2800, 1601, 402, 2900, 1701, 502))
 
 
+class LowerResolution(unittest.TestCase):
+    def test_resolution_is_told_from_the_line_count(self):
+        self.assertEqual(frames.dpi_of(array("H", bytes(3019 * W * 6))), 300)
+        self.assertEqual(frames.dpi_of(array("H", bytes(1000 * W * 6))), 3600)
+
+    def test_colour_rows_lie_closer_and_pixels_are_averaged(self):
+        self.assertEqual(frames.shift(300), (2, 1, 0))
+        self.assertEqual(frames.shift(1800), (12, 6, 0))
+        s = made_up(8)
+        got = [struct.unpack("<6H", r) for r in frames.rows(s, 2, 4, 12, 36, 300)]
+        self.assertEqual(len(got), 2)                       # 24 pixels across make two rows
+        self.assertEqual(got[0], (17,) * 6)                 # pixels 12..23 average to 17
+        got = [struct.unpack("<6H", r) for r in frames.rows(s, 2, 4, 0, 12, 300)]
+        # pixel 7 holds line * 100 + colour, the other eleven their number: red from 2 lines on, green from 1
+        rest = sum(range(12)) - 7
+        self.assertEqual(got[0], tuple((rest + v) // 12 for v in (400, 301, 202, 500, 401, 302)))
+
+    def test_windows_are_looked_for_at_their_scaled_places(self):
+        lines = 3019
+        data = array("H", [620]) * (lines * W * 3)
+        lit = [(302, 728), (750, 1175), (1198, 1623), (1646, 2070), (2094, 2517), (2540, 2964)]
+        a, b = frames.ACROSS
+        for first, last in lit:
+            for line in range(first + 1, last + 1):  # green lags one line
+                data[(line * W + a) * 3 + 1 : (line * W + b) * 3 + 1 : 3] = array("H", [9000]) * (b - a)
+        found = frames.find_windows(frames.words(data.tobytes()), 300)
+        self.assertEqual([w[:2] for w in found], lit)
+        self.assertEqual({w[2:] for w in found}, {frames.ACROSS})
+
+
 class Edges(unittest.TestCase):
     def level(self, lit):
         return lambda i: 9000 if i in lit else 620

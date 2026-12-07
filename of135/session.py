@@ -33,6 +33,20 @@ READ_CHUNK = 16 * LINE_BYTES  # 497664 bytes per read request during the pass
 CAL_PIXELS = 512            # width of the short front-end scans
 SHADING_LINES = 128
 
+PASS_INCHES = 10            # config AreaPage: 72000 units of 1/7200 inch
+PASS_DPIS = (300, 600, 900, 1200, 1800, 3600)
+
+
+def pass_lines(dpi: int = 3600) -> int:
+    """Lines of a pass at `dpi` along the holder, as the vendor driver counts
+    them for LINCNT (CScan::SetScanBuf): the area, the lines the three sensor
+    rows lie apart plus one (config LineSpace = -24 at 7200 dpi, twice), and
+    config DiscardLine = 54 thousandths of an inch."""
+    if dpi not in PASS_DPIS:
+        raise ValueError(f"dpi must be one of {PASS_DPIS}")
+    return PASS_INCHES * dpi + 2 * 24 * dpi // 7200 + 1 + 54 * dpi // 1000
+
+
 DATA_ADDRESS = 0x10000000
 TABLE_FAST = (0x1000C000, 0x10010000)
 TABLE_SCAN = (0x10000000, 0x10004000, 0x10008000)

@@ -112,6 +112,49 @@ class LongExposure(unittest.TestCase):
         self.assertEqual(scan.Scan(None, None, levels=scan.FLAT, exposure=3).line_gain, (0x8000,) * 3)
 
 
+class OtherResolution(unittest.TestCase):
+    """A pass at a lower resolution along the holder: the vendor driver's
+    arithmetic (CAsic::SetSTEPNO, SetBUFSEL, CScan::SetScanBuf). No recording
+    has one."""
+
+    def test_line_count(self):
+        self.assertEqual(session.pass_lines(3600), session.SCAN_LINES)  # LINCNT of both recordings
+        self.assertEqual([session.pass_lines(d) for d in (300, 600, 900, 1200, 1800)], [3019, 6037, 9055, 12073, 18110])
+        with self.assertRaises(ValueError):
+            session.pass_lines(500)
+
+    def test_the_vendors_resolution_is_the_recorded_pass(self):
+        self.assertEqual(scan.scan_table(scan.HALF, 1, 3600), motor_tables.SCAN)
+        self.assertEqual(scan.pass_registers(motor_tables.SCAN, 1, 3600), session.PASS)
+
+    def test_tables_and_registers_at_300(self):
+        table = scan.scan_table(scan.HALF, 1, 300)
+        self.assertEqual(table[:3], motor_tables.SCAN[:2] + (6172,))  # the same curve, cut off later
+        self.assertEqual(table[139:141], (583, 583))                 # 14000 * 300 / 7200: 24 half steps a line
+        self.assertGreater(table[138], 583)
+        self.assertEqual(scan.step_count(table), 140)
+        first, second = scan.pass_registers(table, 1, 300)
+        self.assertIn("07d=00 07e=36 07f=b0", first)   # the line period stays
+        self.assertIn("0a4=00 0a5=8c", first)
+        self.assertIn("0aa=00 0ab=8c", first)
+        self.assertIn("02b=39", second)
+        self.assertTrue(second.endswith("025=00 026=0b 027=cb"))  # 3019 lines
+        # the holder goes as far as at 3600 dpi, within a line
+        self.assertAlmostEqual(3019 * 24 / 72438, 1, places=2)
+
+    def test_longer_exposure_slows_the_holder_at_any_resolution(self):
+        self.assertEqual(scan.scan_table(scan.HALF, 2, 300)[-1], 1166)
+
+    def test_half_steps_only(self):
+        with self.assertRaises(ValueError):
+            scan.Scan(None, None, step_select=scan.QUARTER, dpi=300)
+        self.assertEqual(scan.Scan(None, None, dpi=300).pass_lines, 3019)
+
+    def test_ramp_lag(self):
+        self.assertAlmostEqual(scan.ramp_lag(3600), 1.8, places=1)
+        self.assertAlmostEqual(scan.ramp_lag(300), 8.3, places=1)
+
+
 class OpenLight(unittest.TestCase):
     """The pass for an empty holder is the vendor's scan but for the gain
     codes, the black level of the pass and the gains of the shading table."""

@@ -18,26 +18,37 @@ frames keep their colour and brightness relative to each other:
    the densest. Doing this per channel is what takes the orange mask out and
    balances the colours, on the assumption that the darkest and the lightest
    places of the strip are neutral;
-4. bends the density of red and blue (a power each) so that their middle
-   value over the strip falls on that of green: the three layers of the film
-   do not have the same contrast, and without this the middle tones keep a
-   colour cast. This assumes the strip is grey on average; `--no-grey` leaves
-   it out;
-5. turns density into light: scene light = 10 ^ (range x (density - 1)), with
-   `--range` the brightness range of the scene in powers of ten (default 2,
-   between six and seven stops);
-6. exposes: multiplies the light so that the middle of the strip comes out at
+4. bends the density of red and blue so that they fall on green: the three
+   layers of the film do not have the same contrast, and without this the
+   tones keep a colour cast. The density of red and blue at the 2nd, 10th,
+   25th, 50th, 75th, 90th and 98th percentile of the strip is put on that of
+   green at the same percentile, straight lines in between. This assumes that
+   the three colours have the same spread of tones over the strip, so a strip
+   of one strong colour loses some of it. `--power` matches the middle only (a
+   power each, the earlier way: it leaves a cast in the shadows and in the
+   lights); `--no-grey` leaves the step out;
+5. takes `--purity` (default 0.2) of each of the other two channels off a
+   channel's density and raises the channel to make up for it. Each channel
+   of the scanner sees some of the other two dyes of the film, which greys
+   the colours; this takes it out. Grey stays as it is. The number is set by
+   eye on one film (0.3 was too much), not measured from a target;
+6. turns density into light: scene light = 10 ^ (range x (density - 1)), with
+   `--range` the brightness range of the scene in powers of ten (default 2.5,
+   about eight stops; more gives more contrast);
+7. exposes: multiplies the light so that the middle of the strip comes out at
    `--middle` (default 0.18 of white, the grey card) and rolls the highlights
    off so that the densest place is white (x (1 + x / w^2) / (1 + x), w the
    densest place): the shadows keep their contrast, the lights are pressed
    together, as on paper. `--exposure` gives the factor by hand. Then the
    sRGB encoding.
 
-`--frame-levels` takes the numbers of steps 3 to 5 from each frame alone:
+`--frame-levels` takes the numbers of steps 3 to 6 from each frame alone:
 every frame then uses its full range, and the frames no longer match.
 
 Output: positive-1.tif ... (16-bit sRGB, 3600 dpi; `--bin 2` averages 2 x 2
 pixels, 1800 dpi, half the noise) and positive-preview.jpg, all frames small.
+A pass made at a lower resolution (`scan --dpi`) is told by its line count; its
+pictures come out at that resolution.
 """
 
 from __future__ import annotations
@@ -53,15 +64,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from of135 import frames, session, tiff  # noqa: E402
 
 LOW, HIGH = 0.1, 99.9  # percentiles: densest place and film base
+KNOTS = (2, 10, 25, 50, 75, 90, 98)  # percentiles where the balance matches red and blue to green
 MARGIN = 40            # pixels left out at the edges of a window when measuring
 
 
-def window(data: np.ndarray, x0: int, x1: int, y0: int, y1: int) -> np.ndarray:
+def window(data: np.ndarray, x0: int, x1: int, y0: int, y1: int, dpi: int = frames.DPI) -> np.ndarray:
     """The window as a picture (rows = sensor pixels, columns = lines), float32,
-    the three colours brought to the same line."""
-    return np.stack(
-        [data[x0 + shift : x1 + shift, y0:y1, c].T for c, shift in enumerate(frames.SHIFT)], axis=-1
+    the three colours brought to the same line. A pass at a lower resolution
+    along the holder gets square pixels: 3600 / dpi sensor pixels averaged."""
+    picture = np.stack(
+        [data[x0 + shift : x1 + shift, y0:y1, c].T for c, shift in enumerate(frames.shift(dpi))], axis=-1
     ).astype(np.float32)
+    n = frames.DPI // dpi
+    return picture[: len(picture) // n * n].reshape(-1, n, x1 - x0, 3).mean(axis=1)
 
 
 def binned(picture: np.ndarray, n: int) -> np.ndarray:
@@ -97,12 +112,18 @@ def tone(x: np.ndarray, exposure: float) -> np.ndarray:
     return x * (1.0 + x / exposure**2) / (1.0 + x)
 
 
-def look(pictures, low, high, scene_range: float, middle: float, grey: bool, exposure: float | None):
-    """(power per channel that brings the medians of the densities together,
-    exposure factor) for the given pictures."""
+def look(pictures, low, high, scene_range: float, middle: float, grey: bool, exposure: float | None, curves: bool = True):
+    """(balance, exposure factor) for the given pictures. The balance is the
+    power per channel that brings the medians of the densities together, or
+    with `curves` the densities of the three channels at the KNOTS, one row
+    per knot with 0 and 1 added at the ends."""
     sample = np.concatenate([p[MARGIN:-MARGIN:4, MARGIN:-MARGIN:4].reshape(-1, 3) for p in pictures])
-    medians = np.median(density(sample, low, high), axis=0)
-    balance = np.log(medians[1]) / np.log(medians) if grey else np.ones(3)
+    d = density(sample, low, high)
+    medians = np.median(d, axis=0)
+    if grey and curves:
+        balance = np.concatenate([np.zeros((1, 3)), np.percentile(d, KNOTS, axis=0), np.ones((1, 3))])
+    else:
+        balance = np.log(medians[1]) / np.log(medians) if grey else np.ones(3)
     if exposure is None:
         mid = float(light(medians[1] if grey else medians.mean(), scene_range))
         lo, hi = 1.0, 1000.0  # tone(mid, e) grows with e
@@ -114,9 +135,31 @@ def look(pictures, low, high, scene_range: float, middle: float, grey: bool, exp
     return balance, exposure
 
 
-def positive(picture, low, high, scene_range: float, balance, exposure: float) -> np.ndarray:
+def bend(d: np.ndarray, balance: np.ndarray) -> np.ndarray:
+    """Densities with the balance of `look` applied."""
+    if balance.ndim == 1:
+        return d ** balance
+    out = d.copy()
+    for c in (0, 2):
+        xs, keep = np.unique(balance[:, c], return_index=True)  # np.interp wants them rising
+        out[..., c] = np.interp(d[..., c], xs, balance[keep, 1])
+    return out
+
+
+def purer(d: np.ndarray, purity: float) -> np.ndarray:
+    """Balanced densities with `purity` of each of the other two channels
+    taken off a channel and the channel raised to make up for it: the matrix
+    with 1 + 2 x purity on the diagonal and -purity elsewhere. Grey stays as
+    it is, colours move away from it."""
+    if not purity:
+        return d
+    return np.clip(d + 3.0 * purity * (d - d.mean(axis=-1, keepdims=True)), 0.0, 1.0)
+
+
+def positive(picture, low, high, scene_range: float, balance, exposure: float, purity: float = 0.2) -> np.ndarray:
     """Negative samples -> sRGB-encoded values 0..1."""
-    out = np.clip(tone(light(density(picture, low, high) ** balance, scene_range), exposure), 0.0, 1.0)
+    d = purer(bend(density(picture, low, high), balance), purity)
+    out = np.clip(tone(light(d, scene_range), exposure), 0.0, 1.0)
     return np.where(out <= 0.0031308, out * 12.92, 1.055 * out ** (1 / 2.4) - 0.055)
 
 
@@ -125,10 +168,12 @@ def main(argv=None) -> int:
     parser.add_argument("raw", type=Path, help="pass.raw of a scan")
     parser.add_argument("--out", type=Path, help="directory for the pictures (default: next to the pass)")
     parser.add_argument("--black", default="0,0,0", help="black level to take off, red,green,blue")
-    parser.add_argument("--range", type=float, default=2.0, dest="scene_range", help="brightness range of the scene, powers of ten")
+    parser.add_argument("--range", type=float, default=2.5, dest="scene_range", help="brightness range of the scene, powers of ten")
     parser.add_argument("--middle", type=float, default=0.18, help="where the middle of the strip is put, 0..1 of white, linear")
     parser.add_argument("--exposure", type=float, help="brightness by hand instead of --middle: factor on the light, 1 or more")
-    parser.add_argument("--no-grey", action="store_true", help="do not bring the middle of red and blue to that of green")
+    parser.add_argument("--no-grey", action="store_true", help="do not bring red and blue to green")
+    parser.add_argument("--power", action="store_true", help="bring red and blue to green in the middle only, with a power each")
+    parser.add_argument("--purity", type=float, default=0.2, help="how much of the other two channels to take off each channel's density (0: none)")
     parser.add_argument("--bin", type=int, default=1, choices=(1, 2, 4), help="average n x n pixels")
     parser.add_argument("--frame-levels", action="store_true", help="levels, balance and brightness from each frame alone")
     parser.add_argument("--no-tiff", action="store_true", help="the preview only")
@@ -141,9 +186,10 @@ def main(argv=None) -> int:
         view = memoryview(m)
         samples = frames.words(view[: session.SCAN_LINES * session.LINE_BYTES])
         try:
-            windows = frames.find_windows(samples)
+            dpi = frames.dpi_of(samples)
+            windows = frames.find_windows(samples, dpi)
             data = np.frombuffer(samples, dtype="<u2").reshape(-1, frames.WIDTH, 3)
-            pictures = [binned(window(data, *w) - black, args.bin) for w in windows]
+            pictures = [binned(window(data, *w, dpi) - black, args.bin) for w in windows]
             del data
         finally:
             samples.release()
@@ -154,23 +200,29 @@ def main(argv=None) -> int:
 
     def numbers(some):
         low, high = levels(some)
-        return (low, high, *look(some, low, high, args.scene_range, args.middle, not args.no_grey, args.exposure))
+        return (low, high, *look(some, low, high, args.scene_range, args.middle, not args.no_grey, args.exposure, not args.power))
 
     low, high, balance, exposure = numbers(pictures)
     print("film base (red, green, blue): %s, densest: %s" % (high.round().astype(int).tolist(), low.round().astype(int).tolist()))
-    print("balance powers %s, exposure factor %.2f" % (balance.round(3).tolist(), exposure))
+    if balance.ndim == 2:
+        print("balance curves, density red / green / blue at the knots:")
+        for knot, row in zip(KNOTS, balance[1:-1]):
+            print("  %2d%%  %.3f  %.3f  %.3f" % (knot, *row))
+        print("exposure factor %.2f" % exposure)
+    else:
+        print("balance powers %s, exposure factor %.2f" % (balance.round(3).tolist(), exposure))
     small = []
     for number, picture in enumerate(pictures, 1):
         if args.frame_levels:
             low, high, balance, exposure = numbers([picture])
-        encoded = positive(picture, low, high, args.scene_range, balance, exposure)
+        encoded = positive(picture, low, high, args.scene_range, balance, exposure, args.purity)
         height, width = encoded.shape[:2]
         if not args.no_tiff:
             path = out / f"positive-{number}.tif"
             words = np.round(encoded * 65535).astype("<u2")
-            tiff.write(path, width, height, (row.tobytes() for row in words), frames.DPI // args.bin)
+            tiff.write(path, width, height, (row.tobytes() for row in words), dpi // args.bin)
             print(f"{path}: {width} x {height}")
-        step = max(1, width // 1200)
+        step = max(1, round(width / 1200))
         small.append(binned(encoded, step))
     try:
         from PIL import Image

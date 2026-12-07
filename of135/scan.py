@@ -64,6 +64,7 @@ TICK_NS = 400                # motor counter tick once a scan is set up
 # exposure in the vendor driver"): the line period of the pass, and with it the
 # exposure, is `exposure` times the 14000 ticks of the calibration.
 LPERIOD = 14000
+MOTOR_DPI = 3600  # config MotorDPI: full steps per inch
 EXPOSURES = (1, 2, 3, 4)
 EXPOSURE = 2  # what the commands use unless told otherwise; the class below keeps the vendor's 1
 _HALF_SCALE = (0x8000, 0x8000, 0x8000)  # level of the gain codes for exposure 3 and 4
@@ -82,11 +83,13 @@ def buffer_select(table, lperiod: int) -> int:
     return max(1, (lines * session.LINE_BYTES + 0x1FFF) // 0x2000)
 
 
-def pass_registers(table, exposure: int) -> tuple:
+def pass_registers(table, exposure: int, dpi: int = 3600) -> tuple:
     """session.PASS with the line period, step count and buffer select of a
-    longer exposure."""
+    longer exposure, and the line count of another resolution along the
+    holder."""
     lperiod, steps = LPERIOD * exposure, step_count(table)
     swap = {
+        "025=00 026=8d 027=7b": "025=%02x 026=%02x 027=%02x" % tuple(session.pass_lines(dpi).to_bytes(3, "big")),
         "07d=00 07e=36 07f=b0": "07d=%02x 07e=%02x 07f=%02x" % tuple(lperiod.to_bytes(3, "big")),
         "0a4=00 0a5=03": "0a4=00 0a5=%02x" % steps,
         "0aa=00 0ab=03": "0aa=00 0ab=%02x" % steps,
@@ -104,11 +107,25 @@ def pass_registers(table, exposure: int) -> tuple:
     return tuple(out)
 
 
-def scan_table(step_select: int, exposure: int = 1) -> tuple:
+def scan_table(step_select: int, exposure: int = 1, dpi: int = 3600) -> tuple:
+    """The scan table of CAsic::SetSTEPNO: the curve cut off at the step
+    period that moves the holder one line of `dpi` per line period."""
     return motor_tables.curve_table(
         TICK_NS, fast=False, step_select=step_select,
-        slowest_period=(motor_tables.SCAN_PERIOD >> (step_select - HALF)) * exposure,
+        slowest_period=LPERIOD * exposure * dpi // (MOTOR_DPI << step_select),
     )
+
+
+def ramp_lag(dpi: int, exposure: int = 1) -> float:
+    """Lines by which the picture of a half-step pass comes late because the
+    holder is still coming up to speed: the lines taken during the ramp less
+    the lines the ramp's steps are worth. 1.8 at 3600 dpi, 8.3 at 300. Worked
+    out from the scan table, not measured."""
+    table = scan_table(HALF, exposure, dpi)
+    steps = step_count(table)
+    return sum(table[:steps]) / (LPERIOD * exposure) - steps * dpi / (MOTOR_DPI << HALF)
+
+
 PAUSE_AFTER_RETURN = 0.52
 STATUS_BACK = STATUS_IDLE | FEEDFSH  # 0xf8
 
@@ -122,8 +139,13 @@ def samples(data: bytes) -> list:
 
 class Scan(FrontEnd):
     def __init__(self, io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
-                 step_select: int = HALF, levels=None, exposure: int = 1):
+                 step_select: int = HALF, levels=None, exposure: int = 1, dpi: int = 3600):
         """`sink(data)` takes the image data of the pass as it arrives.
+        `dpi`: resolution along the holder (session.PASS_DPIS). Below 3600 the
+        holder moves faster and the pass has fewer lines; a line still has all
+        5184 pixels. Not seen in a recording: the vendor's arithmetic for the
+        step period, the step count, the buffer select and the line count
+        (docs/protocol.md, "Other resolutions"). Half steps only.
         `levels`: OPEN_LIGHT, FLAT or None for the vendor's.
         `exposure`: line period of the pass in units of the vendor's; above 1
         only with `levels`, whose table level is divided by it, so that the
@@ -139,6 +161,10 @@ class Scan(FrontEnd):
         if exposure > 1 and levels is None:
             raise ValueError("a longer exposure needs levels that keep the white lines below full scale")
         self.exposure = exposure
+        self.pass_lines = session.pass_lines(dpi)
+        if dpi != 3600 and step_select != HALF:
+            raise ValueError("below 3600 dpi the pass is made in half steps")
+        self.dpi = dpi
         # The vendor raises the black level by PIXELDARK after the dark lines.
         # The shading table does not take that out again but multiplies it by
         # its gain: about 1100 counts of black in the pictures with our levels,
@@ -222,9 +248,9 @@ class Scan(FrontEnd):
         if self.step_select != HALF:
             self.write((0xA0, REG_A0[self.step_select]))
             slow = motor_tables.pack(scan_table(self.step_select))
-        if self.exposure > 1:
-            table = scan_table(self.step_select, self.exposure)
-            slow, registers = motor_tables.pack(table), pass_registers(table, self.exposure)
+        if self.exposure > 1 or self.dpi != 3600:
+            table = scan_table(self.step_select, self.exposure, self.dpi)
+            slow, registers = motor_tables.pack(table), pass_registers(table, self.exposure, self.dpi)
         for address in session.TABLE_FAST:
             self.upload(address, fast)
         self.expect(REG_STATUS, self.lit)
@@ -235,7 +261,7 @@ class Scan(FrontEnd):
         t0 = self.start_scan("pass", 0x23, motor_power=True)
         try:
             self.wait_data("pass", t0, 3)
-            left = session.SCAN_LINES * session.LINE_BYTES
+            left = self.pass_lines * session.LINE_BYTES
             while left:
                 n = min(left, session.READ_CHUNK)
                 self.send(session._read(n)[:1])
@@ -278,5 +304,5 @@ class Scan(FrontEnd):
 
 
 def scan(io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
-         step_select: int = HALF, levels=None, exposure: int = 1) -> dict:
-    return Scan(io, sink, sleep, clock, lamp_on, step_select, levels, exposure).run()
+         step_select: int = HALF, levels=None, exposure: int = 1, dpi: int = 3600) -> dict:
+    return Scan(io, sink, sleep, clock, lamp_on, step_select, levels, exposure, dpi).run()

@@ -610,6 +610,55 @@ laid over each other (correlation 0.98 to 0.995):
   5.8 % to 2.7, 3.6, 5.0 % (red, green, blue) where the film is dense and does
   not change where it is thin: there the grain of the film is what is seen.
 
+### Other resolutions in the vendor driver (read 2026-12-07, not tried)
+
+From `CScan::SetScanParam`, `StartScan1`, `SetScanBuf`, `StartMove`,
+`CAsic::SetSTEPNO`, `SetBUFSEL`, `LinePixels`. **[mac]**, **[cfg]**. No
+recording has a pass at anything but 3600 dpi, and none of this has been sent
+to the scanner.
+
+- The config has two register sets per film type and colour mode, `300` and
+  `3600`, and both include the same block (`Speed2`): the driver takes the
+  smallest key that is not below the resolution asked. So every resolution
+  runs with the registers of the recorded pass; `MinDpi` is 300,
+  `TPAPreviewDPI` 600.
+- Across and along are separate. Along the holder any resolution goes: it
+  only sets the speed of the holder. `SetSTEPNO` gets the resolution along and
+  cuts the scan table off at `LPERIOD * ydpi / (MotorDPI << step select)`
+  ticks: 583 at 300 dpi (24 half steps a line, 4288 half steps/s; fast moves
+  run at 4800), 7000 at 3600. STEPNO and FASTNO (regs 0xa4/0xa5, 0xaa/0xab)
+  are the steps up to the first of that period: 140 at 300 dpi, 41 at 600, 21
+  at 900, 13 at 1200, 7 at 1800, 3 at 3600 as recorded. `SetBUFSEL` (reg 0x2b)
+  follows as for a longer exposure: 0x39 at 300 dpi with whole lines.
+- Lines (LINCNT, regs 0x25-0x27; `SetScanBuf`): the area (`AreaPage`, 72000
+  units of 1/7200 inch) at the resolution along, plus twice `LineSpace` at that
+  resolution and one, plus `DiscardLine` = 54 thousandths of an inch:
+  36000 + 25 + 194 = 36219 at 3600 dpi, as recorded; 3019 at 300.
+- `StartMove` would first move the holder back by the way the ramp takes and
+  by `DiscardLine`; with the holder at its start that distance is negative,
+  `MoveCarriage` refuses, and the driver only writes the fast table again:
+  that is why the recorded pass has both tables and no move before it. At a
+  lower resolution the ramp is longer (140 steps in 0.08 s at 300 dpi), so the
+  picture comes about 8 lines of 300 dpi late (0.7 mm); worked out from the
+  table, not measured.
+- Across, the sensor gives 7200 / `SensorSpeed` (2) = 3600 dpi, and the driver
+  takes the largest of the divisors 1, 2, 3, 4, 5, 6, 8, 10, 12, 15 that still
+  gives the resolution asked. The pixel window (STRPIXEL, ENDPIXEL) stays in
+  sensor pixels; DPISET (regs 0x2c/0x2d) = resolution across x 1200 / 3600:
+  1200 at 3600 dpi as recorded, 100 at 300. A line is then
+  (ENDPIXEL - STRPIXEL) x DPISET / 1200 pixels. How the shading table and the
+  calibration scans go with a smaller DPISET has not been read.
+
+`scan --dpi N` (300, 600, 900, 1200, 1800; `of135/scan.py`) uses the part
+along the holder only: scan table, STEPNO/FASTNO, reg 0x2b and LINCNT by the
+arithmetic above, half steps as the vendor has them, everything else the
+recorded pass. A line keeps its 5184 pixels, so calibration, shading table and
+line format are the proven ones; `of135/frames.py` and `tools/positive.py`
+average 3600 / N pixels across to make the pixels square (which also takes the
+noise down). The three sensor rows lie N / 300 lines apart. With the line
+period unchanged a pass takes N / 3600 of the time: 17 s at 300 dpi and
+exposure 1, 34 s at the default exposure. Not run on the scanner yet.
+
 ## Cold start, step by step
 
 `of135/start.py` is the vendor's start as code; `tests/test_start.py` runs it

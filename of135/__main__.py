@@ -231,8 +231,9 @@ def run_calibrate(io: UsbIo, out: Path) -> int:
     return 0
 
 
-def run_frames(raw: Path, out: Path, offset: int = 0) -> int:
-    """Cut the windows of the holder out of a stored pass."""
+def run_frames(raw: Path, out: Path, offset: int = 0, dpi: int | None = None) -> int:
+    """Cut the windows of the holder out of a stored pass. Without `dpi` the
+    resolution along the holder is told from the number of lines."""
     size = raw.stat().st_size - offset
     if size < session.LINE_BYTES:
         print(f"{raw}: no image data", file=sys.stderr)
@@ -242,8 +243,9 @@ def run_frames(raw: Path, out: Path, offset: int = 0) -> int:
         view = memoryview(m)
         samples = frames.words(view[offset : offset + session.SCAN_LINES * session.LINE_BYTES])
         try:
-            print(f"{raw}: {frames.line_count(samples)} lines of {session.SCAN_LINES}")
-            saved = frames.save(samples, out)
+            dpi = dpi or frames.dpi_of(samples)
+            print(f"{raw}: {frames.line_count(samples)} lines of {session.pass_lines(dpi)}, {dpi} dpi")
+            saved = frames.save(samples, out, dpi=dpi)
         finally:
             samples.release()
             view.release()
@@ -253,7 +255,8 @@ def run_frames(raw: Path, out: Path, offset: int = 0) -> int:
     return 0
 
 
-def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT, exposure: int = scan.EXPOSURE) -> int:
+def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT, exposure: int = scan.EXPOSURE,
+             dpi: int = 3600) -> int:
     rq = start.BREQUEST
     state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
     reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
@@ -264,7 +267,8 @@ def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.
     io.join()
     out.mkdir(parents=True, exist_ok=True)
     raw = out / "pass.raw"
-    total = session.SCAN_LINES * session.LINE_BYTES
+    lines = session.pass_lines(dpi)
+    total = lines * session.LINE_BYTES
     got = 0
     r = None
     with open(raw, "wb") as f:
@@ -275,7 +279,7 @@ def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.
             if got * 20 // total != before * 20 // total:
                 print(f"pass: {got * 100 // total} %", flush=True)
 
-        run = scan.Scan(io, sink, lamp_on=reg03 == 0x30, step_select=step_select, levels=levels, exposure=exposure)
+        run = scan.Scan(io, sink, lamp_on=reg03 == 0x30, step_select=step_select, levels=levels, exposure=exposure, dpi=dpi)
         try:
             r = run.run()
         except Aborted as e:
@@ -285,13 +289,13 @@ def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.
         (out / (name.replace(",", "").replace(" ", "-") + ".bin")).write_bytes(data)
     hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
     print("after:  " + hx({reg: io.read_reg(reg, rq) for reg in (*calibrate.AFTER_LOAD_REGS, 0x03, 0x101)}))
-    print(f"{raw}: {got // session.LINE_BYTES} lines of {session.SCAN_LINES}")
+    print(f"{raw}: {got // session.LINE_BYTES} lines of {lines}")
     if r is None:
         print("switch the scanner off and on before the next try", file=sys.stderr)
         return 5
     print("gain codes %s, offsets %s for the dark lines and %s for the pass" % (r["gains"], r["dark_offsets"], r["scan_offsets"]))
     print("pass %.1f s, holder back %.1f s after the last data" % (r["pass_seconds"], r["return_seconds"]))
-    return run_frames(raw, out)
+    return run_frames(raw, out, dpi=dpi)
 
 
 def run_quit(io: UsbIo) -> int:
@@ -350,21 +354,21 @@ def run_steptest(io: UsbIo, step_select: int) -> int:
 
 
 def run_scan_and_eject(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT,
-                       exposure: int = scan.EXPOSURE) -> int:
+                       exposure: int = scan.EXPOSURE, dpi: int = 3600) -> int:
     """The scan, then the quit move that brings the holder out. After a scan
     that did not end well nothing more is sent."""
-    return run_scan(io, out, step_select, levels, exposure) or run_quit(io)
+    return run_scan(io, out, step_select, levels, exposure, dpi) or run_quit(io)
 
 
 def run_session(io: UsbIo, out: Path, wait_seconds: float, steps=None, step_select: int = scan.QUARTER,
-                levels=scan.FLAT, exposure: int = scan.EXPOSURE) -> int:
+                levels=scan.FLAT, exposure: int = scan.EXPOSURE, dpi: int = 3600) -> int:
     """start, load, scan and quit one after the other; the first step that
     does not end well ends the session. Each step checks the scanner's state
     itself before it sends anything."""
     steps = steps or (
         ("start", lambda: run_start(io)),
         ("load", lambda: run_load(io, wait_seconds)),
-        ("scan", lambda: run_scan(io, out, step_select, levels, exposure)),
+        ("scan", lambda: run_scan(io, out, step_select, levels, exposure, dpi)),
         ("quit", lambda: run_quit(io)),
     )
     for name, step in steps:
@@ -398,6 +402,7 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move after the scan")
     sc.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them (default: white lines kept below full scale, so that the scanner evens out the light across the film)")
     sc.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
+    sc.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="resolution of the pictures (default 3600). Below it the holder moves faster, in half steps: 300 dpi is a pass of 17 s at exposure 1. Not a setting seen in a recording of the vendor's program")
     sc.add_argument("--open-light", action="store_true", help="for a pass over an empty holder: open light brought to 3/4 of full scale instead of above it (not a vendor setting)")
     se = sub.add_parser("session", help="start, load, scan and quit in one go (scanner just switched on)")
     se.add_argument("--wait", type=float, default=120.0, help="seconds to wait for the holder")
@@ -405,6 +410,7 @@ def main(argv: list[str] | None = None) -> int:
     se.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: quarter steps, a quieter motor)")
     se.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them")
     se.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
+    se.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="resolution of the pictures (default 3600); below it the holder moves faster, in half steps")
     sub.add_parser("quit", help="the vendor's quit after a scan (one holder move, standby)")
     stp = sub.add_parser("steptest", help="trial, not a vendor move: 6 mm at the speed of the pass and back, after load")
     stp.add_argument("steps", choices=("half", "quarter"))
@@ -412,6 +418,7 @@ def main(argv: list[str] | None = None) -> int:
     fr.add_argument("raw", type=Path, help="pass.raw of a scan")
     fr.add_argument("--out", type=Path, help="directory for the pictures (default: next to the pass)")
     fr.add_argument("--offset", type=int, default=0, help="where the pass begins in the file, in bytes")
+    fr.add_argument("--dpi", type=int, choices=session.PASS_DPIS, help="resolution of the pass along the holder (default: told from the number of lines)")
     args = parser.parse_args(argv)
     if args.cmd in ("scan", "session"):
         other_levels = args.vendor_levels or getattr(args, "open_light", False)
@@ -421,7 +428,7 @@ def main(argv: list[str] | None = None) -> int:
             args.exposure = 1 if other_levels else scan.EXPOSURE
 
     if args.cmd == "frames":
-        return run_frames(args.raw, args.out or args.raw.parent, args.offset)
+        return run_frames(args.raw, args.out or args.raw.parent, args.offset, args.dpi)
 
     if _vendor_app_running():
         print("QuickScan Plus is running; quit it first.", file=sys.stderr)
@@ -441,13 +448,14 @@ def main(argv: list[str] | None = None) -> int:
             return run_calibrate(io, Path("local/captures") / f"calibrate-{stamp}")
         if args.cmd == "scan":
             out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
-            select = scan.HALF if args.half_steps else scan.QUARTER
+            select = scan.HALF if args.half_steps or args.dpi != 3600 else scan.QUARTER
             levels = scan.OPEN_LIGHT if args.open_light else None if args.vendor_levels else scan.FLAT
-            return (run_scan if args.keep else run_scan_and_eject)(io, out, select, levels, args.exposure)
+            return (run_scan if args.keep else run_scan_and_eject)(io, out, select, levels, args.exposure, args.dpi)
         if args.cmd == "session":
             out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
-            return run_session(io, out, args.wait, step_select=scan.HALF if args.half_steps else scan.QUARTER,
-                               levels=None if args.vendor_levels else scan.FLAT, exposure=args.exposure)
+            return run_session(io, out, args.wait,
+                               step_select=scan.HALF if args.half_steps or args.dpi != 3600 else scan.QUARTER,
+                               levels=None if args.vendor_levels else scan.FLAT, exposure=args.exposure, dpi=args.dpi)
         if args.cmd == "quit":
             return run_quit(io)
         if args.cmd == "steptest":
