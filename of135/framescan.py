@@ -3,7 +3,7 @@ the holder to it, a pass over that frame alone with its own exposure, and the
 return of the holder. The frames, their lines and their exposures come from a
 prescan (of135/meter.py, `python -m of135 prescan`).
 
-Not the vendor's sequence and not run on the scanner. Its parts:
+Not the vendor's sequence (run on the scanner, docs/protocol.md, "Prescan and the scan frame by frame on the scanner"). Its parts:
 
 - the calibration and the shading lines of of135/scan.py, with the gain codes
   aiming at half of full scale (the level scan.Scan takes for exposures above
@@ -15,10 +15,11 @@ Not the vendor's sequence and not run on the scanner. Its parts:
 - the move: the forward move of the holder load (of135/load.py) with the fast
   table of a scan, as the quit move has it (of135/quit.py), and the feed
   length CAsic::MoveCarriage gives for the distance: two half steps per line
-  of 3600 dpi less the 255 ramp steps at each end. The vendor driver moves the
+  of 3600 dpi less the 255 ramp steps at each end (`moves.feed` gives it in
+  the step of the moves, eighth steps unless `--half-step-moves`); The vendor driver moves the
   holder the same way before a scan that does not begin at the start
   (CScan::StartMove), which no recording shows;
-- the pass of of135/scan.py with fewer lines (LINCNT), in quarter steps;
+- the pass of of135/scan.py with fewer lines (LINCNT), in eighth steps;
 - the return: the chip brings the holder back by itself as after a whole pass
   (reg 0x02 = 30 has AGOHOME). That it does so from the middle of the holder
   is taken from the whole pass, where the way back takes the time of the fast
@@ -61,13 +62,12 @@ from __future__ import annotations
 
 import time
 
-from . import motor_tables, session, shading
-from .load import _steps
+from . import moves, session, shading
 from .scan import _HALF_SCALE, DEFAULT_STEPS, EXPOSURES, FLAT, Scan
 from .sequence import BUFEMPTY, FEEDFSH, LAMP, LOADER, MOTORENB, PAUSE_AFTER_STOP, PWRBIT, REG_STATUS, SCANFSH, Aborted
 
-RAMP_STEPS = 255          # at each end of a fast move, not counted in its feed length
-FAST_STEPS_PER_SECOND = 4800
+RAMP_STEPS = moves.VENDOR_RAMP  # at each end of a fast move, in the vendor's half steps (moves.feed scales both)
+FAST_STEPS_PER_SECOND = 4800  # half steps; the holder speed is the same in finer steps
 MOVE_SPARE_SECONDS = 2.0
 STATUS_AT_FRAME = PWRBIT | BUFEMPTY | FEEDFSH | SCANFSH | LAMP  # 0xf4: as after the load's forward move, lamp on
 LEAST_FIRST_LINE = RAMP_STEPS + 1
@@ -184,8 +184,9 @@ class FramePasses(Scan):
         self.text("003=30")
         self.expect(REG_STATUS, self.lit, self.lit | FEEDFSH)
         steps = feed_steps(first_line)
-        self.write((0x02, 0x18), (0xAE, 0x00), (0xAF, 0xFF), *_steps(steps))
-        table = motor_tables.pack(motor_tables.FAST_AT_SCAN)
+        moves.prepare(self)
+        self.write((0x02, 0x18), *moves.ramp(), *moves.feed(steps))
+        table = moves.table(400)
         for address in session.TABLE_FAST:
             self.upload(address, table)
         limit = (steps + 2 * RAMP_STEPS) / FAST_STEPS_PER_SECOND + MOVE_SPARE_SECONDS

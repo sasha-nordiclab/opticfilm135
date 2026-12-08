@@ -1,4 +1,4 @@
-# OpticFilm 135 protocol notes
+# NordicLab OptiScan 135: OpticFilm 135 protocol notes
 
 Device: Plustek OpticFilm 135, USB `07b3:1422`, product string "Film Scanner",
 bcdDevice `0x0702`, vendor-specific class, one interface with three endpoints.
@@ -2606,7 +2606,21 @@ things were tried: a finer step and less motor current. **[hw]**
   there and sent nothing more; state after: 0x02 = 18, 0x101 = f8, motor not
   running. So eighth steps are the finest this scanner does. One guess, not
   checked: the chip takes 4 as some coarser step and the motor stalls at many
-  times the speed. Values 5-7 were not tried.
+  times the speed. Values 5-7 were not tried. A second try the same day, after
+  a new load: the same loud hum and no movement to the owner's eye; reg 0x101
+  went d8, d9, d1, d9, f9, f8, so the holder shook off the home sensor for a
+  moment and came back onto it. The command stopped the same way.
+- Between the two tries three loads in a row stopped after the forward move
+  with the home sensor bit still set (reg 0x101: d9, f9, f8), the pattern of
+  "Two loads that failed". The registers read after one of them were the
+  vendor's (0xa0 = 09, 0x3b = ff), and `load` and `start` had not been
+  changed. The fourth load went through with the holder pushed in smoothly
+  to the stop and held there, so the cause was how the holder was pushed in,
+  not the motor. Twice in the same stretch `start` stopped at "back to idle"
+  with reg 0x32 = 9b for 9f: the holder had been set too shallow in the slot
+  and the start-up move, which goes outwards, took it off the home sensor
+  (0x101: d9, f9, f1, f0). With the holder 10-15 mm in the slot the start
+  passed.
 - Decision of the owner, 2026-12-08: eighth steps are the default of every
   pass (the whole pass and the passes frame by frame; `scan.DEFAULT_STEPS`);
   `scan --quarter-steps` gives the former default for the whole pass,
@@ -2614,6 +2628,89 @@ things were tried: a finer step and less motor current. **[hw]**
   frame (`scan --plan`), a pass at 7200 lines per inch, passes backwards, a
   pass at sensor speed 2. The fast moves (start, load, quit, the move to a
   frame, the chip's return) are still the vendor's half steps.
+
+#### Every move in eighth steps (2026-12-08)
+
+At the owner's wish every fast holder move is in eighth steps too
+(`of135/moves.py`; `--half-step-moves` before a command gives the vendor's):
+the start-up move, both load moves, the move on quit, the move to a frame and
+the chip's own return after a pass. Not the vendor's settings, its arithmetic
+**[mac]**, run on the scanner **[hw]**.
+
+- Reg 0xa0 bits 3-5 (FSTPSEL) = 3: 0x19 between passes, 0x1b in a pass in
+  eighth steps. It is written before every move; the scan set-up writes 09.
+- Step counts and the curve's top speed are shifted by the step select
+  (`CAsic::Unit2Step`, `GetMotorTable`): 19200 eighth steps/s, the same
+  holder speed.
+- The ramp. With the vendor's table of 256 periods the ramp would be 255
+  eighth steps, a quarter of the distance and four times the acceleration.
+  The driver takes the table length from the config's `MotorSteps`
+  (`CAsic::GetMotorStep`; 512 and 1024 in other models' files, absent here,
+  so 256) and `MoveCarriage` writes FMOVNO (reg 0xae/0xaf) = min(steps / 2,
+  length - 1) and FEEDL = steps - 2 x FMOVNO. So: a table of 1024 periods of
+  the same curve (2048 bytes to each of the two addresses), reg 0xae/0xaf =
+  03 ff, and the feed lengths 26754 (start-up and load forward, 6690 in half
+  steps), 285954 (load back, 71490) and 12354 (quit, 3090). The ramp then
+  lasts 0.124 s against the vendor's 0.127. The pass registers get
+  0xae/0xaf = 03 ff too, for the chip's return.
+- On the scanner, each with the first try of the move: start-up move 1.648 s
+  twice (vendor 1.667); load forward 1.648 s, back 1.014 s, sensor back after
+  0.984 s (reg 0x101 d9, d1, f1, f0, d1, d9, d8); `prescan` (the pass itself
+  in half steps, the return in eighth steps); `scan --after-pass --plan`, six
+  frames at exposure 3 in eighth steps: moves to the frames 1.5, 3.8, 6.0,
+  8.2, 10.5, 12.7 s, passes 92.6-93.1 s, the holder back 4.0 to 15.2 s after
+  the last data, all as in half steps; quit move 0.899 s (vendor 0.92). So
+  the chip takes a table of 1024 steps and FMOVNO above 255.
+  `local/scans/20261208-eighth-prescan`, `local/scans/20261208-eighth-frames`
+  (pictures not looked at).
+- One load before these failed as the three of the same day did (reg 0x101
+  d9, f9, f8); the next, with the holder pushed in smoothly, passed.
+- Not run this way: a whole pass at 3600 or 7200 with its return, the load
+  with the lamp on, the passes backwards, `steptest`.
+
+#### The modes against each other and against the vendor program (2026-12-08)
+
+One loading, every move in eighth steps, the same strip as in the vendor
+program's pictures of 2026-12-07 (`~/Documents/QuickScanPlus_Doc`, outside the
+repository). **[hw]**
+
+- Run in a row without a new load: `scan --half-steps --vendor-levels
+  --exposure 1 --keep` (202.8 s, holder back after 15.3 s), `scan --after-pass
+  --keep` (405.6 s, 15.3 s), `scan --after-pass --keep --plan ... --exposures
+  2,2,2,2,2,2 --sensor-speed 1` (six frames of 62 s), `scan --after-pass
+  --plan ... --ultra --frames 1` (93.0 s at exposure 3, 372.2 s at 12), quit
+  move 0.899 s. A whole pass straight after a whole pass had not been run
+  before; it works. `--sensor-speed 1` without `--plan` refuses `--after-pass`.
+  `local/scans/20261208-check-vendor`, `-ours`, `-wide`, `-ultra`.
+- The vendor program's picture of frame 1 against our default pass, the two
+  registered tile by tile (green, 187 tiles of 256 pixels; the vendor file is
+  flipped, shifted by about 30 and 160 pixels and warped by up to 4 %):
+  - it is smoothed: of the contrast of our pass it keeps 0.77 at 0.1 cycles
+    per pixel, 0.52 at 0.15, 0.28 at 0.2, 0.12 at 0.25 (red and blue less);
+    half the contrast is gone at about 0.15, 1800 dpi worth of detail. Our
+    pass with the vendor's settings keeps 0.98, 0.96, 0.91, 0.85 against the
+    default one;
+  - it is not cleaner: its noise not shared with our passes is 1.3-1.5 times
+    that of one of our passes below 0.1 cycles per pixel (these figures hold
+    to about 30 %) and the same above 0.2, where it has almost no picture left;
+  - red is cut off at 65535 in 4.7 % of its pixels, the clear film; our passes
+    cut nothing off;
+  - it is not linear in light (a concave tone curve, the slope against ours
+    changes 1.4-1.9 times across the frame), its colours lie up to 3 pixels
+    apart, and its lines jitter by about 1.1 pixel rms along the holder
+    (ours: 0.2).
+  This is one frame with almost no dense film (0.8 % below 0.3 of the base).
+- Our pass with the vendor's settings against the default one (exposure 1
+  against 2): the same sharpness, the same relative noise within a few per
+  cent in this frame. With the vendor's levels ten neighbouring sensor pixels
+  (1343-1352) read 2.5-3.5 % darker in green down the whole pass; with ours no
+  streak is above 0.8 % but pixel 962 at the edge (+2.6 %), outside the frames
+  (`tools/stripes.py`).
+- Sensor speed 1 against the default pass, frame 1, noise and grain together
+  in the quietest fifth of blocks: x 0.87-0.90 in the three colours.
+- Ultra (3 and 12): blue x 0.82-0.94, red and green x 1.00; 9 of 27 blocks
+  matched in the join. Six more minutes a frame for that: not worth a pass of
+  its own.
 
 #### The pass at 7200 lines per inch on the scanner (2026-12-07 19:46)
 

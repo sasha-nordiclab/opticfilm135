@@ -1,6 +1,6 @@
-# of135
+# NordicLab OptiScan 135
 
-Work towards an open driver for the Plustek OpticFilm 135 film scanner
+NordicLab OptiScan 135: work towards an open macOS driver for the Plustek OpticFilm 135 film scanner
 (USB `07b3:1422`), written on macOS with Python, pyusb and libusb.
 
 **State: experimental.** One whole session (start, holder load, scan, eject)
@@ -41,11 +41,19 @@ or ICA backend.
 
 ## Install
 
+From a checkout (libusb from Homebrew: `brew install libusb`):
+
 ```bash
-uv venv .venv && uv pip install --python .venv/bin/python pyusb libusb-package
+python3 -m venv .venv && .venv/bin/pip install -e .
+# extras: .[picture] (numpy), .[editor] (numpy, Pillow, scipy for app/ and tools/),
+# .[bundled-libusb] (a libusb inside Python, instead of Homebrew's)
 ```
 
+Once the tap is published: `brew install sasha-nordiclab/optiscan/optiscan`.
+
 ## A session
+
+After installation (`pip install .`, or the Homebrew formula in `packaging/homebrew`) the command is `optiscan`, for example `optiscan status`; the examples below run from a checkout.
 
 The commands must follow each other in this order. Each one first reads the
 scanner's state and sends nothing if it is not the state the step was tested
@@ -58,15 +66,18 @@ from.
 .venv/bin/python -m of135 scan     # calibration, pass, holder back; writes local/scans/<time>/; then the holder comes out and the scanner goes to standby
 ```
 
-`scan` makes its passes in eighth steps instead of the vendor's half steps:
-the motor is quieter. Plustek's driver does not do this; a whole pass has been
-run on the scanner once and gave the same frames at the same places, the
-passes frame by frame (`scan --plan`) have not been run this way yet.
-`scan --quarter-steps` is the default of before for the whole pass (also run
-on the scanner), `scan --half-steps` makes it as the vendor does. Steps finer
-than an eighth do
-not work on this scanner, and the motor current registers make no audible
-difference.
+`scan` makes its passes, and every fast holder move (`start`, `load`, `quit`,
+the moves to a frame and the chip's return after a pass), in eighth steps
+instead of the vendor's half steps: the motor is quieter. Plustek's driver
+does not do this. Run on the scanner: a whole pass (with half-step moves),
+and the moves and the passes frame by frame (`scan --plan`), all gave the same
+frames at the same places; a whole pass with the return in eighth steps, the
+passes backwards and the load with the lamp on have not been run this way. `scan --half-steps` makes the pass as the vendor does,
+`scan --quarter-steps` is the default of before, and the global
+`--half-step-moves` (before the command, e.g. `python -m of135
+--half-step-moves load`) makes the moves as the vendor does. Steps finer than
+an eighth do not work on this scanner, and the motor current registers make no
+audible difference.
 
 `scan` also keeps the white lines of its calibration below full scale, so that
 the scanner evens out the light across the film (Plustek's levels leave a fall

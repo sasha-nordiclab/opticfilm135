@@ -429,6 +429,8 @@ def main(argv=None) -> int:
     parser.add_argument("--port", type=int, default=8135)
     parser.add_argument("--simulate", type=Path, metavar="PASS_RAW", help="no scanner: replay this stored pass instead")
     args = parser.parse_args(argv)
+    from of135 import moves
+    moves.select = moves.DEFAULT  # fast holder moves in eighth steps, as the commands make them
     Handler.mirror = args.mirror
     if args.simulate:
         if not args.simulate.is_file():

@@ -101,8 +101,10 @@ SCAN_PERIOD = 7000       # LPERIOD 14000 * 3600 dpi / (MotorDPI 3600 << 1): two 
 
 
 def curve_table(tick_ns: int, fast: bool, curve=CURVE, back_ratio=BACK_RATIO,
-                step_select=STEP_SELECT, slowest_period: int | None = None) -> tuple:
-    """The vendor's CAsic::GetMotorTable: 256 step periods in counter ticks.
+                step_select=STEP_SELECT, slowest_period: int | None = None, entries: int = 256) -> tuple:
+    """The vendor's CAsic::GetMotorTable: `entries` step periods in counter ticks
+    (256 for this model; the driver takes another length from the config's
+    `MotorSteps`, which of135/moves.py uses for fast moves in finer steps).
 
     `tick_ns` is the tick length: 250 with the start-up clock (system clock
     48 MHz, pixel clock 12), 400 once a scan is set up (40 MHz, 16).
@@ -112,13 +114,14 @@ def curve_table(tick_ns: int, fast: bool, curve=CURVE, back_ratio=BACK_RATIO,
     top <<= step_select
     if fast:
         top = back_ratio * top // 100
-    rate = [0] * 256  # steps per second
-    for i in range(255, 0, -1):
-        rate[i] = int(top * math.exp(math.log(i / 255) * 100.0 / shape))
+    last = entries - 1
+    rate = [0] * entries  # steps per second
+    for i in range(last, 0, -1):
+        rate[i] = int(top * math.exp(math.log(i / last) * 100.0 / shape))
     rate[0] = rate[1] * start_percent // 100 or 1
     ticks_per_second = 10**9 // tick_ns
     table = [ticks_per_second // r for r in rate]
     if slowest_period is not None:
-        first = next((i for i, period in enumerate(table) if period <= slowest_period), 255)
-        table[first:] = [slowest_period] * (256 - first)
+        first = next((i for i, period in enumerate(table) if period <= slowest_period), last)
+        table[first:] = [slowest_period] * (entries - first)
     return tuple(table)

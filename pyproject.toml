@@ -1,9 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
-name = "of135"
-version = "0.0.1"
-description = "Open driver for the Plustek OpticFilm 135 film scanner (07b3:1422)"
+name = "optiscan135"
+dynamic = ["version"]
+description = "NordicLab OptiScan 135: open driver for the Plustek OpticFilm 135 film scanner (07b3:1422)"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-dependencies = ["pyusb>=1.3", "libusb-package>=1.0.26"]
+# of135/ imports only pyusb at module level, plus numpy in of135/picture/*. libusb itself
+# comes from the system (brew install libusb) or from the optional libusb-package.
+dependencies = ["pyusb>=1.3"]
+
+[project.optional-dependencies]
+bundled-libusb = ["libusb-package>=1.0.26"]
+picture = ["numpy"]
+# app/ (local editor: numpy, Pillow) and tools/ (also scipy in tools/dust.py); run from a checkout.
+editor = ["numpy", "Pillow", "scipy"]
+
+[project.scripts]
+optiscan = "of135.__main__:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "of135.__version__"}
+
+[tool.setuptools]
+packages = ["of135", "of135.picture"]

@@ -43,10 +43,17 @@ back after 0.442 s) and are the quietest of the three to the owner's ear; the
 current makes no audible difference at quarter or at eighth steps and no move
 came short (docs/protocol.md, "A quieter motor on the scanner").
 
+The trial sets reg 0xa0, the ramp (00ff) and the 256-period table of its
+step select itself, whatever `moves.select` is; only the move home of the load
+(`_back`) follows `moves.select`, and reg 0xa0 is read back as 09 or as
+`moves.reg_a0()` before it starts.
+
 Step select 4 (reg 0xa0 = 21, computed as 1/16 of a step) was tried once on
 the scanner 2026-12-08 and does not work: the motor hummed loudly, the home
 sensor bit never cleared (reg 0x101 d9, f9, f8) and the move was stopped there
-with nothing more sent. Eighth steps are the finest the scanner does. The
+with nothing more sent. A second try the same day: the same hum, reg 0x101
+d9, d1, d9, f9, f8 (the holder shook off the sensor and back), no movement.
+Eighth steps are the finest the scanner does. The
 value stays in the command as `code4`; 5 to 7 are not offered.
 """
 
@@ -54,7 +61,7 @@ from __future__ import annotations
 
 import time
 
-from . import motor_tables
+from . import motor_tables, moves
 from .calibrate import AFTER_LOAD, AFTER_LOAD_REGS, REG32_HOME
 from .load import STATUS_IDLE, Load, _steps
 from .sequence import (
@@ -66,7 +73,7 @@ HALF, QUARTER, EIGHTH, CODE4 = 1, 2, 3, 4  # step select values (reg 0xa0 bits 3
 REG_A0 = {HALF: 0x09, QUARTER: 0x11, EIGHTH: 0x19, CODE4: 0x21}
 REG_CURRENT, CURRENT_FULL = 0x3B, 0xFF  # bits 2-3: VRMOVE
 HALF_STEPS = 1800                # 6.35 mm at 7200 half steps per inch
-RAMP_STEPS = 255                 # at each end, off the feed length (reg 0xae/0xaf = 00ff)
+RAMP_STEPS = 255                 # at each end, off the feed length (reg 0xae/0xaf = 00ff, whatever the step select)
 TICK_NS = 250                    # before a scan is set up
 HALF_STEP_TICKS = 2_800_000 // TICK_NS  # 2.8 ms, the half-step period of the pass
 MOVE_SECONDS = HALF_STEPS * 0.0028
@@ -112,7 +119,7 @@ class StepTest(Load):
     def steps(self) -> dict:
         self.expect(REG_STATUS, STATUS_IDLE)
         self.expect(0x32, REG32_HOME)
-        self.expect(0xA0, REG_A0[HALF])
+        self.expect(0xA0, REG_A0[HALF], moves.reg_a0())
         self.expect(REG_STATUS, STATUS_IDLE)
         self._slow_forward()
         self._back()

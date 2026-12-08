@@ -1,0 +1,77 @@
+"""The step size of fast holder moves: the start-up move, both load moves, the
+move on quit, the move to a frame and the chip's own return after a pass.
+Not the passes themselves (their step select is `scan.Scan.step_select`) and
+not the trial moves of `steptest`, which set their own reg 0xa0, ramp and table.
+
+The vendor makes them in half steps (reg 0xa0 bits 3-5, FSTPSEL, = 1) with a
+ramp of 255 steps at each end and a table of 256 step periods. `select` = 3
+makes them in eighth steps over the same distances at the same speeds, by the
+vendor driver's own arithmetic (docs/protocol.md, "Motor tables" and "Every
+move in eighth steps"):
+
+- the distance in steps and the top speed of the curve are shifted by the
+  step select (`CAsic::Unit2Step`, `GetMotorTable`);
+- the table has 1024 periods instead of 256, so that the ramp stays as long
+  on the holder and in time. The driver takes the length from the config's
+  `MotorSteps` (512 and 1024 in other models' files, absent in this one's);
+  `MoveCarriage` then writes FMOVNO (reg 0xae/0xaf) = length - 1 and the feed
+  length = steps - 2 * FMOVNO.
+
+No recording has such a move. The module's value is the vendor's, which the
+replays of the recordings need; the commands set it (of135/__main__.py, the
+global `--half-step-moves` flag) and so does the editor's server (app/server.py).
+Every write of reg 0xa0, 0xae/0xaf and the fast tables goes through this module.
+"""
+
+from __future__ import annotations
+
+from . import motor_tables
+
+HALF, QUARTER, EIGHTH = 1, 2, 3
+DEFAULT = EIGHTH  # what the commands use
+select = HALF
+
+VENDOR_RAMP = 255  # steps at each end of a half-step move, not counted in its feed length
+_CAPTURED = {250: motor_tables.STARTUP_MOVE, 400: motor_tables.FAST_AT_SCAN}
+
+
+def reg_a0(pass_select: int = HALF) -> int:
+    """Reg 0xa0 with the step select of the pass in bits 0-2."""
+    return pass_select | select << 3
+
+
+def entries() -> int:
+    return 256 << (select - HALF)
+
+
+def ramp_steps() -> int:
+    return entries() - 1
+
+
+def table(tick_ns: int) -> bytes:
+    """The fast table, packed: the captured one for half steps."""
+    if select == HALF:
+        return motor_tables.pack(_CAPTURED[tick_ns])
+    return motor_tables.pack(motor_tables.curve_table(tick_ns, fast=True, step_select=select, entries=entries()))
+
+
+def feed_steps(half_feed: int) -> int:
+    """Feed length for a move whose vendor feed length is `half_feed` half steps."""
+    total = half_feed + 2 * VENDOR_RAMP
+    return (total << (select - HALF)) - 2 * ramp_steps()
+
+
+def ramp() -> tuple:
+    n = ramp_steps()
+    return ((0xAE, n >> 8), (0xAF, n & 0xFF))
+
+
+def feed(half_feed: int) -> tuple:
+    n = feed_steps(half_feed)
+    return ((0x3D, n >> 16), (0x3E, (n >> 8) & 0xFF), (0x3F, n & 0xFF))
+
+
+def prepare(sequence, pass_select: int = HALF) -> None:
+    """Write reg 0xa0 before a fast move, unless the moves are the vendor's."""
+    if select != HALF:
+        sequence.write((0xA0, reg_a0(pass_select)))

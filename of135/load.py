@@ -13,6 +13,10 @@ and 2026-12-07-full-strip-3600); tests/test_load.py replays both. In the second
 the vendor switched the lamp on with the load and rewrote the whole register
 table for it; `lamp_on` reproduces that, the default is the first recording.
 
+The moves are made in the step of of135/moves.py (the vendor's half steps in
+the replays, eighth steps in the commands; `--half-step-moves`): reg 0xa0, the
+ramp 0xae/0xaf, the feed lengths and the tables change with it, nothing else.
+
 Limits on the moves: the first must end within 3 s with the feed finished and
 the sensor bit clear; in the second the sensor bit must be back within 1.25 s
 and the motor off within 1.6 s. Past a limit the motor stop is sent, which is
@@ -27,7 +31,7 @@ from __future__ import annotations
 
 import time
 
-from . import motor_tables
+from . import moves
 from .sequence import (
     BREQUEST, BUFEMPTY, FEEDFSH, HOME_SENSOR, LAMP, LOADER, MOTORENB, PAUSE_AFTER_STOP,
     PWRBIT, REG_STATUS, SCANFSH, TABLE_ADDRESSES, Aborted, Sequence,
@@ -113,18 +117,19 @@ class Load(Sequence):
         }
 
     def _registers(self) -> None:
-        feed = ((0x02, 0x18), (0xAE, 0x00), (0xAF, 0xFF), *_steps(FORWARD_STEPS))
+        moves.prepare(self)
+        feed = ((0x02, 0x18), *moves.ramp(), *moves.feed(FORWARD_STEPS))
         if not self.lamp_on:
             self.write(*feed)
             return
         # the whole table as the driver holds it by now: lamp on, the feed
         # values in place, reg 0x32 left out, 0xae/0xaf at the end
-        changed = {0x03: 0x30, **dict(feed)}
+        changed = {0x03: 0x30, 0xA0: moves.reg_a0(), **dict(feed)}
         table = [(reg, changed.get(reg, value)) for reg, value in BASE_REGS if reg != 0x32]
-        self.write(*table, (0xAE, 0x00), (0xAF, 0xFF), *EXT_REGS)
+        self.write(*table, *moves.ramp(), *EXT_REGS)
 
     def _upload_tables(self) -> None:
-        table = motor_tables.pack(motor_tables.STARTUP_MOVE)
+        table = moves.table(250)
         for address in TABLE_ADDRESSES:
             self.upload(address, table)
 
@@ -147,10 +152,11 @@ class Load(Sequence):
     def _back(self) -> None:
         self.where = "load, back to the home sensor"
         lamp = LAMP if self.lamp_on else 0
+        moves.prepare(self)
         self.write(
-            (0x02, 0x1C), *_steps(BACK_STEPS), (0x7D, 0x00), (0x7E, 0x75), (0x7F, 0x30),
+            (0x02, 0x1C), *moves.feed(BACK_STEPS), (0x7D, 0x00), (0x7E, 0x75), (0x7F, 0x30),
             (0x1C, 0x00), (0x8A, 0x00), (0x8B, 0x00), (0x8C, 0x00), (0x8D, 0x00), (0x8E, 0x00),
-            (0x8F, 0x00), (0x90, 0x00), (0x91, 0x00), (0x92, 0x00), (0xAE, 0x00), (0xAF, 0xFF),
+            (0x8F, 0x00), (0x90, 0x00), (0x91, 0x00), (0x92, 0x00), *moves.ramp(),
         )
         self._upload_tables()
 

@@ -32,15 +32,17 @@ steps per line. Run on the scanner once, 2026-12-08, at sensor speed 1 and
 exposure 2: 36219 lines in 405.6 s, the holder back after 15.5 s, the frames
 where the quarter-step pass has them; the quietest of the three to the owner's
 ear. Step select 4 only makes the motor hum (of135/steptest.py). The passes
-frame by frame (of135/framescan.py) are made in eighth steps too, which has
-not been run on the scanner.
+frame by frame (of135/framescan.py) are made in eighth steps too (run on the
+scanner 2026-12-08, docs/protocol.md, "Every move in eighth steps"). Bits 3-5
+of reg 0xa0, the step of the fast moves, are `moves.select`'s: the pass writes
+reg 0xa0 with both and writes `moves.reg_a0()` back after the return.
 """
 
 from __future__ import annotations
 
 import time
 
-from . import afe, motor_tables, session, shading
+from . import afe, motor_tables, moves, session, shading
 from .calibrate import PAUSE_SETTLE, STATUS_IDLE, FrontEnd
 from .sequence import FEEDFSH, REG_STATUS, Aborted, Write
 
@@ -53,7 +55,7 @@ RETURN_LIMIT_SECONDS = 25.0  # the holder was back 15.4 s after the last data in
 RETURN_LIMIT_QUARTER_SECONDS = 17.0
 HALF, QUARTER, EIGHTH = 1, 2, 3  # step select of the pass (reg 0xa0 bits 0-2)
 DEFAULT_STEPS = EIGHTH  # of every pass at 3600 and 7200 dpi; the finest the scanner does
-REG_A0 = {HALF: 0x09, QUARTER: 0x0A, EIGHTH: 0x0B}  # bits 3-5, the step select of fast moves, stay 1
+REG_A0 = {HALF: 0x09, QUARTER: 0x0A, EIGHTH: 0x0B}  # bits 0-2 only (bits 3-5, the step of fast moves, are moves.select)
 REG_CURRENT, CURRENT_FULL = 0x3B, 0xFF  # bits 6-7: VRSCAN, the motor's reference voltage in a scan
 # Not the vendor's: (level the gain codes bring open light to, level the
 # shading table brings it to), per channel. The vendor's are both above full
@@ -325,10 +327,11 @@ class Scan(FrontEnd):
         self.expect(REG_STATUS, self.lit)
         self.text("00a=48", *session.CLOCK_BLOCK)
         self.expect(REG_STATUS, self.lit)
-        fast, slow = motor_tables.pack(motor_tables.FAST_AT_SCAN), motor_tables.pack(motor_tables.SCAN)
+        fast, slow = moves.table(TICK_NS), motor_tables.pack(motor_tables.SCAN)
         registers = session.PASS
+        if moves.reg_a0(self.step_select) != REG_A0[HALF]:
+            self.write((0xA0, moves.reg_a0(self.step_select)))
         if self.step_select != HALF:
-            self.write((0xA0, REG_A0[self.step_select]))
             slow = motor_tables.pack(scan_table(self.step_select))
         if (self.exposure > 1 or self.dpi != 3600 or self.pass_lines != session.pass_lines(self.dpi)
                 or self.pass_line_bytes != session.LINE_BYTES):
@@ -339,6 +342,8 @@ class Scan(FrontEnd):
             registers = session.swapped(registers, {"002=30": "002=%02x" % self.pass_reg02})
         if self.pass_swap:
             registers = session.swapped(registers, self.pass_swap)
+        if moves.select != HALF:  # the ramp of the chip's own return
+            registers = session.swapped(registers, {"0ae=00 0af=ff": "0ae=%02x 0af=%02x" % tuple(v for _, v in moves.ramp())})
         for address in session.TABLE_FAST:
             self.upload(address, fast)
         self.expect(REG_STATUS, self.lit)
@@ -392,7 +397,7 @@ class Scan(FrontEnd):
         self.text("002=30", *session.AFTER_MOVE)
         self.expect(REG_STATUS, STATUS_BACK)
         if self.step_select != HALF:
-            self.write((0xA0, REG_A0[HALF]))
+            self.write((0xA0, moves.reg_a0()))
         return {"return_seconds": seconds}
 
 

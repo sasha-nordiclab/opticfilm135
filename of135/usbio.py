@@ -28,12 +28,48 @@ one-byte reads. See docs/protocol.md.
 
 from __future__ import annotations
 
-import libusb_package
 import usb.backend.libusb1
 import usb.core
 import usb.util
 
 from . import models
+
+try:  # optional: bundles its own libusb (extra "bundled-libusb")
+    import libusb_package
+except ImportError:  # pragma: no cover - depends on the environment
+    libusb_package = None
+
+_LIBUSB_CANDIDATES = (
+    "/opt/homebrew/lib/libusb-1.0.dylib",
+    "/usr/local/lib/libusb-1.0.dylib",
+)
+
+
+class LibusbNotFound(Exception):
+    pass
+
+
+def find_backend():
+    """The libusb 1.0 backend for pyusb.
+
+    Order: the libusb-package bundle if that package is installed; pyusb's own
+    lookup; the Homebrew paths (ctypes does not search /opt/homebrew/lib).
+    """
+    get_backend = usb.backend.libusb1.get_backend
+    if libusb_package is not None:
+        backend = get_backend(find_library=libusb_package.find_library)
+        if backend is not None:
+            return backend
+    backend = get_backend()
+    if backend is not None:
+        return backend
+    for path in _LIBUSB_CANDIDATES:
+        backend = get_backend(find_library=lambda _name, path=path: path)
+        if backend is not None:
+            return backend
+    raise LibusbNotFound(
+        "libusb 1.0 not found: install it with `brew install libusb`"
+    )
 
 VENDOR_ID = models.VENDOR_ID
 PRODUCT_ID = models.OF135.product_id
@@ -129,9 +165,7 @@ class UsbIo:
 
     @classmethod
     def open(cls) -> "UsbIo":
-        backend = usb.backend.libusb1.get_backend(
-            find_library=libusb_package.find_library
-        )
+        backend = find_backend()
         found = [
             d for d in usb.core.find(find_all=True, idVendor=VENDOR_ID, backend=backend)
             if d.idProduct in models.MODELS

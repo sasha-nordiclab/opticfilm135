@@ -13,9 +13,11 @@ saved under local/captures/. `scan` is the vendor's whole scan after the load
 power off, then the pass over the whole holder at 3600 dpi (the transport
 motor runs for about 200 s) and the return of the holder (about 15 s). The
 image data goes to pass.raw (1.1 GB) and the six windows of the holder to
-frame-1.tif ... frame-6.tif (of135/frames.py). The pass is made in quarter
+frame-1.tif ... frame-6.tif (of135/frames.py). The pass is made in eighth
 steps, which the vendor does not do (quieter motor, same frames; of135/scan.py);
-`--half-steps` gives the vendor's pass. After a scan that ended well
+`--half-steps` gives the vendor's pass. So are the fast holder moves of `start`,
+`load`, `quit`, the move to a frame and the return after a pass (of135/moves.py);
+the global `--half-step-moves`, before the command, gives the vendor's. After a scan that ended well
 `scan` goes on with `quit` (of135/quit.py): one move of about 0.9 s brings the
 holder out and the scanner goes to standby; `scan --keep` leaves that out.
 `session` is `start`, `load`, `scan` and `quit` in one go. `frames` cuts a
@@ -43,10 +45,11 @@ import time
 
 import usb.core
 
+from . import __version__
 from . import init as init_seq
 from pathlib import Path
 
-from . import backtest, calibrate, frames, framescan, frametest, load, meter, models, preview, quit, scan, session, speedtest, start, steptest, sweep, tiff, widescan
+from . import backtest, calibrate, frames, framescan, frametest, load, meter, models, moves, preview, quit, scan, session, speedtest, start, steptest, sweep, tiff, widescan
 from .driver import STATUS_BITS, STATUS_REGS, Busy, Driver, Refused, ScanOptions, Stopped, collect, vendor_app_running
 from .sequence import Aborted
 from .tables import BASE_REGS, EXT_REGS
@@ -668,7 +671,7 @@ def run_steptest(io: UsbIo, step_select: int, current: int | None = None) -> int
     rq = start.BREQUEST
     read_state = lambda: tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
     reason = steptest.after_load_problem(read_state(), io.read_reg(0x03, rq), io.read_reg(0x101, rq))
-    if reason is None and io.read_reg(0xA0, rq) != steptest.REG_A0[steptest.HALF]:
+    if reason is None and io.read_reg(0xA0, rq) not in (steptest.REG_A0[steptest.HALF], moves.reg_a0()):
         reason = "reg 0x0a0 is not 09"
     if reason:
         print(f"nothing sent: {reason}", file=sys.stderr)
@@ -729,7 +732,19 @@ def run_session(io: UsbIo, out: Path, wait_seconds: float, steps=None, step_sele
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="of135")
+    try:
+        return _main(argv)
+    finally:
+        moves.select = moves.HALF  # the module's own value, for whoever imported it
+
+
+def _main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="optiscan")
+    parser.add_argument("--version", action="version", version="optiscan " + __version__)
+    parser.add_argument(
+        "--half-step-moves", action="store_true",
+        help="fast holder moves (start, load, quit, to a frame, the return after a pass) in the vendor's half steps; default: eighth steps, not the vendor's, a quieter motor. Goes before the command",
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
     st = sub.add_parser("status", help="read scanner state (read-only)")
     st.add_argument("--json", action="store_true")
@@ -759,7 +774,7 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move after the scan")
     sc.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them (default: white lines kept below full scale, so that the scanner evens out the light across the film)")
     sc.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
-    sc.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="lines per inch along the holder (default 3600). Below it the holder moves faster, in half steps: 300 dpi is a pass of 17 s at exposure 1. 7200: twice the lines, twice the time, the pictures average two lines. Not a setting seen in a recording of the vendor's program")
+    sc.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="lines per inch along the holder (default 3600). Below it the pass is made in half steps, faster: 300 dpi is a pass of 17 s at exposure 1. 7200: twice the lines, twice the time, the pictures average two lines. Not a setting seen in a recording of the vendor's program")
     sc.add_argument("--sensor-speed", type=int, choices=(1, 2), default=2, help="1 reads 10368 pixels a line, 7200 per inch across, in a pass that is not the vendor's mode and has not run on the scanner yet; only with --dpi 3600 or 7200 (pass.raw gets lines of 10368 pixels, pass.json says so); with --plan the scan frame by frame at 10368 pixels, forward passes only. 2 is the vendor's 5184")
     sc.add_argument("--open-light", action="store_true", help="for a pass over an empty holder: open light brought to 3/4 of full scale instead of above it (not a vendor setting)")
     sc.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lies in the holder the other side up (the .raw files stay as scanned)")
@@ -785,7 +800,7 @@ def main(argv: list[str] | None = None) -> int:
     se.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them")
     se.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
     se.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lies in the holder the other side up (the .raw files stay as scanned)")
-    se.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="resolution of the pictures (default 3600); below it the holder moves faster, in half steps")
+    se.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="resolution of the pictures (default 3600); below it the pass is made in half steps, faster")
     sub.add_parser("quit", help="the vendor's quit after a scan (one holder move, standby)")
     stp = sub.add_parser("steptest", help="trial, not a vendor move: 6 mm at the speed of the pass and back, after load")
     stp.add_argument("steps", choices=("half", "quarter", "eighth", "code4"), help="eighth is the finest the scanner does; code4 is step select 4, which only made the motor hum (2026-12-08)")
@@ -824,6 +839,7 @@ def main(argv: list[str] | None = None) -> int:
     fr.add_argument("--offset", type=int, default=0, help="where the pass begins in the file, in bytes")
     fr.add_argument("--dpi", type=int, choices=session.PASS_DPIS, help="resolution of the pass along the holder (default: told from the number of lines)")
     args = parser.parse_args(argv)
+    moves.select = moves.HALF if args.half_step_moves else moves.DEFAULT
     if args.cmd == "backtest" and args.pause and args.sweeps is None:
         parser.error("--pause goes with --sweeps")
     if args.cmd == "scan":

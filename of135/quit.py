@@ -9,6 +9,9 @@ the driver has after a scan. It follows a whole scan (of135/scan.py);
 `after_scan_problem` checks that. The three clear-halt requests the vendor
 sends last are left out.
 
+The move is made in the step of of135/moves.py (half steps as recorded, eighth
+steps in the commands; `--half-step-moves`).
+
 Run on the scanner once, 2026-12-07: the move took 0.915 s and brought the
 holder out to the slot (docs/protocol.md,
 "Quit after a scan"). It leaves the chip initialised (reg 0x31 = 77), so
@@ -19,7 +22,7 @@ from __future__ import annotations
 
 import time
 
-from . import motor_tables
+from . import moves
 from .scan import STATUS_BACK
 from .sequence import (
     FEEDFSH, HOME_SENSOR, LOADER, MOTORENB, PAUSE_AFTER_STOP, REG_STATUS, STANDBY,
@@ -74,12 +77,10 @@ class Quit(Sequence):
 
     def _move(self) -> None:
         self.where = "quit move"
-        table = motor_tables.pack(motor_tables.FAST_AT_SCAN)
+        table = moves.table(400)
         self.write((0x09, 0x08))
-        self.write(
-            (0x02, 0x18), (0xAE, 0x00), (0xAF, 0xFF),
-            (0x3D, STEPS >> 16), (0x3E, (STEPS >> 8) & 0xFF), (0x3F, STEPS & 0xFF),
-        )
+        moves.prepare(self)
+        self.write((0x02, 0x18), *moves.ramp(), *moves.feed(STEPS))
         for address in TABLE_ADDRESSES:
             self.upload(address, table)
 

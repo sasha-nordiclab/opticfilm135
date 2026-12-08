@@ -13,6 +13,9 @@ on, in the same order and with the same pauses (four USB traces: captures/
 
 Without a holder the vendor makes no move, and neither does this.
 
+The move is made in the step of of135/moves.py: the vendor's half steps in the
+replays, eighth steps in the commands (`--half-step-moves` gives the vendor's).
+
 Left out: the vendor's SPI flash requests (wValue 0x8b: an identification read
 in steps 1, 2 and 5, a read of six blocks in step 2). The pauses they sit in are
 kept. The vendor also listens on the interrupt endpoint from a second thread;
@@ -41,7 +44,7 @@ from __future__ import annotations
 
 import time
 
-from . import motor_tables
+from . import moves
 from .sequence import (  # noqa: F401  (re-exported: tests and __main__ use them from here)
     BREQUEST, BUFEMPTY, FEEDFSH, HOME_SENSOR, LOADER, LOADER_INTERRUPT, MOTORENB,
     PAUSE_AFTER_STOP, PWRBIT, REG_STATUS, SCANFSH, STANDBY, START, TABLE_ADDRESSES,
@@ -160,12 +163,10 @@ class ColdStart(Sequence):
 
     def _startup_move(self) -> None:
         self.where = "start-up move"
-        table = motor_tables.pack(motor_tables.STARTUP_MOVE)
+        table = moves.table(250)
         self.write((0x09, 0x08))
-        self.write(
-            (0x02, 0x18), (0xAE, 0x00), (0xAF, 0xFF),
-            (0x3D, FEED_STEPS >> 16), (0x3E, (FEED_STEPS >> 8) & 0xFF), (0x3F, FEED_STEPS & 0xFF),
-        )
+        moves.prepare(self)
+        self.write((0x02, 0x18), *moves.ramp(), *moves.feed(FEED_STEPS))
         for address in TABLE_ADDRESSES:
             self.upload(address, table)
         status, self.move_seconds = self.run_motor(TIME_LIMIT_SECONDS)
