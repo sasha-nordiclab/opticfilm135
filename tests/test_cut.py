@@ -16,6 +16,7 @@ except ImportError:  # the project's .venv has no numpy
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
     import cut
+    from of135.picture import stripes
 
 W = frames.WIDTH
 LINES = 9000  # reaches past the first window of the holder
@@ -82,6 +83,39 @@ class Cut(unittest.TestCase):
         self.assertTrue((got == 200).all())
         got, across, down = cut.picture(strip, (0, 20, 0, 40), 7200, lines=True)
         self.assertEqual((got.shape, across, down), ((40, 20, 3), 7200, 3600))
+
+
+@unittest.skipIf(np is None, "numpy is not installed")
+class Stripes(unittest.TestCase):
+    def film(self):
+        rng = np.random.default_rng(1)
+        a = rng.normal(8000, 80, (stripes.BLOCK * 30, W, 3))
+        a[:, 2000] *= 1.02                                   # a pixel of the sensor 2 % light, all the way
+        a[: stripes.BLOCK * 5, 3000] *= 1.30                 # a line of the picture, in a few blocks only
+        return a.astype("<u2")
+
+    def test_a_streak_of_the_sensor_is_found_and_a_line_of_the_picture_is_not(self):
+        s = stripes.streaks(self.film())
+        self.assertTrue(np.allclose(s[2000], np.log(1.02), atol=0.003))
+        self.assertTrue((np.abs(s[3000]) < 0.003).all())
+        self.assertTrue((np.abs(np.delete(s, 2000, axis=0)) < 0.004).all())
+
+    def test_gains_take_it_out_and_stay_one_without_film(self):
+        g = stripes.gains(self.film())
+        self.assertTrue(np.allclose(g[2000], 1 / 1.02, atol=0.003))
+        self.assertTrue((stripes.gains(np.full((stripes.BLOCK * 30, W, 3), 600, dtype="<u2")) == 1.0).all())
+        self.assertTrue((stripes.gains(self.film()[: stripes.BLOCK * 3]) == 1.0).all())   # too few blocks
+
+    def test_a_dead_colour_of_a_pixel_is_drawn_from_its_neighbours(self):
+        a = self.film()
+        a[:, 2500, 1] = 3                                    # green of a pixel dead, red and blue alive
+        g = stripes.gains(a)
+        self.assertTrue(np.isnan(g[2500, 1]) and not np.isnan(g[2500, 0]) and not np.isnan(g[2500, 2]))
+        picture = a[:400, 2490:2510].transpose(1, 0, 2).astype(np.float32)
+        stripes.apply(picture, g[2490:2510])
+        self.assertTrue(abs(picture[10, :, 1].mean() - 8000) < 40)
+        self.assertTrue(np.allclose(picture[10, :, 1], (picture[9, :, 1] + picture[11, :, 1]) / 2))
+        self.assertTrue(abs(picture[10, :, 0].mean() - 8000) < 40)
 
 
 class StripWithoutNumpy(unittest.TestCase):

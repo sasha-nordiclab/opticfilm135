@@ -1,0 +1,118 @@
+"""The numbers of a strip and the export of a frame (of135/picture/develop.py)
+on made-up data."""
+
+import json
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from of135 import frames
+
+try:
+    import numpy as np
+except ImportError:  # the project's .venv has no numpy
+    np = None
+else:
+    from of135.picture import chain, develop, negative
+
+W = frames.WIDTH
+WINDOW = (200, 500, 1000, 1180)  # lines, then pixels of the sensor: 300 x 180 samples
+
+
+def read_tiff(path):
+    """(rows x columns x 3 uint16, as written by of135/tiff.py)."""
+    raw = Path(path).read_bytes()
+    at = struct.unpack_from("<L", raw, 4)[0]
+    tags = {}
+    for i in range(struct.unpack_from("<H", raw, at)[0]):
+        tag, kind, count = struct.unpack_from("<HHL", raw, at + 2 + 12 * i)
+        tags[tag] = struct.unpack_from("<H" if kind == 3 and count == 1 else "<L", raw, at + 10 + 12 * i)[0]
+    height, width, offset = tags[257], tags[256], tags[273]
+    return np.frombuffer(raw, "<u2", height * width * 3, offset).reshape(height, width, 3)
+
+
+def made_up(smooth: bool):
+    """A pass with a negative in WINDOW: a gentle slope across, a little
+    texture along, three colours of different base."""
+    rng = np.random.default_rng(5)
+    data = np.full((900, W, 3), 600, dtype="<u2")
+    x0, x1, y0, y1 = WINDOW
+    lag = frames.SHIFT
+    yy, xx = np.mgrid[0 : y1 - y0, 0 : x1 - x0]
+    base = 12000 + 30000 * (0.5 + 0.5 * np.sin(xx / 150.0 + yy / 250.0))
+    if not smooth:
+        base = base * rng.uniform(0.9, 1.1, base.shape)
+    for c, scale in enumerate((1.0, 0.8, 0.6)):
+        # the colour c of line i is read lag lines late: put it there
+        data[x0 + lag[c] : x1 + lag[c], y0:y1, c] = (base.T * scale).astype("<u2")
+    return data
+
+
+def strip_pictures(data):
+    return [negative.binned(negative.window(data, *WINDOW), 3)] * 2
+
+
+@unittest.skipIf(np is None, "numpy is not installed")
+class Develop(unittest.TestCase):
+    def setUp(self):
+        self.data = made_up(smooth=True)
+        self.numbers = develop.measure([negative.window(self.data, *WINDOW)])
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def export(self, settings=None, **kw):
+        path = Path(self.tmp.name) / "frame.tif"
+        size = develop.export_frame(self.data, WINDOW, 3600, False, None, self.numbers, 1, chain.clean(settings), path, **kw)
+        return read_tiff(path), size
+
+    def test_numbers_go_through_json(self):
+        pics = [negative.window(self.data, *WINDOW)] * 2
+        numbers = develop.measure(pics)
+        again = json.loads(json.dumps(numbers))
+        self.assertEqual(numbers, again)
+        self.assertEqual(len(again["frames"]), 2)
+        self.assertEqual(set(again["frames"][0]), {"black", "white", "pivot"})
+        d = develop.density(pics[0], numbers)
+        self.assertTrue(np.array_equal(d, develop.density(pics[0], again)))
+
+    def test_export_is_the_render_of_the_density(self):
+        settings = {"cmy": [0, 10, 0], "brightness": 12, "contrast": 2.2, "saturation": 0.9}
+        got, size = self.export(settings, block=64)  # several blocks, so that the seams show
+        picture = negative.window(self.data, *WINDOW)
+        want = develop.render(develop.density(picture, self.numbers), self.numbers, 1, chain.clean(settings))
+        self.assertEqual(size, (300, 180))
+        self.assertEqual(got.shape, want.shape)
+        # the file holds the render rounded to 16 bits
+        self.assertLessEqual(float(np.abs(got / 65535.0 - want).max()), 1.0 / 65535)
+
+    def test_export_matches_the_preview(self):
+        # The editor shows the strip binned 3 x 3. On a smooth frame the render
+        # is nearly straight over three samples, so the mean of the full-size
+        # render is the render of the mean up to the curvature of the tone
+        # curves: 0.01 of full scale is well above that here and well below
+        # a visible difference.
+        got, _ = self.export()
+        preview = develop.render(develop.density(negative.binned(negative.window(self.data, *WINDOW), 3), self.numbers),
+                                 self.numbers, 1, chain.clean(None))
+        h, w = preview.shape[:2]
+        mean = (got[: h * 3, : w * 3] / 65535.0).reshape(h, 3, w, 3, 3).mean(axis=(1, 3))
+        self.assertLess(float(np.abs(mean - preview).max()), 0.01)
+
+    def test_rotation_turns_the_picture(self):
+        plain, _ = self.export()
+        for rotation, shape in ((90, (300, 180)), (180, (180, 300)), (270, (300, 180))):
+            got, (width, height) = self.export({"rotation": rotation})
+            self.assertEqual(got.shape[:2], shape)
+            self.assertEqual((height, width), shape)
+            self.assertTrue(np.array_equal(got, np.rot90(plain, -rotation // 90)))
+
+    def test_mirror_turns_the_rows_over(self):
+        path = Path(self.tmp.name) / "m.tif"
+        develop.export_frame(self.data, WINDOW, 3600, True, None, self.numbers, 1, chain.clean(None), path, block=50)
+        plain, _ = self.export()
+        self.assertTrue(np.array_equal(read_tiff(path), plain[::-1]))
+
+
+if __name__ == "__main__":
+    unittest.main()

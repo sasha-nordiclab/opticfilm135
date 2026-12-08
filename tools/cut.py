@@ -19,6 +19,9 @@ frame-N.tif. What can be asked for:
 --lines          a pass at 7200: keep every line (pixels then are not square:
                  7200 along, 3600 across) instead of averaging two to one
 --bin N          average N x N pixels
+--destripe       take out the streaks along the holder: sensor pixels that
+                 read lighter or darker than their neighbours through the
+                 whole pass (of135/picture/stripes.py)
 
 Output: frame-1.tif ... (16-bit, linear, as scanned) into --out, by default
 next to the strip.
@@ -35,6 +38,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from of135 import frames, tiff  # noqa: E402
+from of135.picture import stripes  # noqa: E402
 
 
 def load(path: Path) -> tuple[np.ndarray, int]:
@@ -81,14 +85,17 @@ def find_windows(strip: np.ndarray, dpi: int) -> list[tuple[int, int, int, int]]
 
 
 def picture(strip: np.ndarray, window, dpi: int, margin: int = 0, mirror: bool = False, rotate: int = 0,
-            lines: bool = False, bin_by: int = 1) -> tuple[np.ndarray, int, int]:
+            lines: bool = False, bin_by: int = 1, gains: np.ndarray | None = None) -> tuple[np.ndarray, int, int]:
     """(the frame as uint16 rows x columns x 3, its resolution across the
-    picture, its resolution down it)."""
+    picture, its resolution down it). `gains`: a factor per sensor pixel and
+    colour that takes the streaks out (of135/picture/stripes.py)."""
     x0, x1, y0, y1 = window
     along = max(1, dpi // frames.DPI)
     x0, x1 = max(0, x0 - margin * along), min(strip.shape[1], x1 + margin * along)
     y0, y1 = max(0, y0 - margin), min(strip.shape[0], y1 + margin)
     out = np.asarray(strip[y0:y1, x0:x1])
+    if gains is not None:
+        out = np.clip(np.rint(stripes.apply(out.astype(np.float32), gains[y0:y1])), 0, 65535).astype(np.uint16)
     across_dpi, down_dpi = dpi, frames.DPI
     if along > 1 and not lines:
         n = out.shape[1] // along * along
@@ -116,6 +123,7 @@ def main(argv=None) -> int:
     parser.add_argument("--mirror", action="store_true", help="mirror across the film, for a film that lay the other side up")
     parser.add_argument("--rotate", type=int, default=0, choices=(0, 90, 180, 270), help="degrees clockwise, after the mirror")
     parser.add_argument("--lines", action="store_true", help="a pass at 7200: keep every line instead of averaging two to one")
+    parser.add_argument("--destripe", action="store_true", help="take out the streaks along the holder (of135/picture/stripes.py)")
     parser.add_argument("--bin", type=int, default=1, choices=(1, 2, 4), help="average n x n pixels")
     args = parser.parse_args(argv)
     out = args.out or args.strip.parent
@@ -125,11 +133,12 @@ def main(argv=None) -> int:
     if not windows:
         print("no whole window of the holder in this picture", file=sys.stderr)
         return 6
+    gains = stripes.gains(strip.transpose(1, 0, 2), dpi) if args.destripe else None
     wanted = {int(n) for n in args.frames.split(",")} if args.frames else set(range(1, len(windows) + 1))
     for number, window in enumerate(windows, 1):
         if number not in wanted:
             continue
-        frame, across_dpi, down_dpi = picture(strip, window, dpi, args.margin, args.mirror, args.rotate, args.lines, args.bin)
+        frame, across_dpi, down_dpi = picture(strip, window, dpi, args.margin, args.mirror, args.rotate, args.lines, args.bin, gains)
         path = out / f"frame-{number}.tif"
         height, width = frame.shape[:2]
         tiff.write(path, width, height, (row.tobytes() for row in frame), across_dpi, down_dpi)
