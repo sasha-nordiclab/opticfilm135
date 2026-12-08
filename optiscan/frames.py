@@ -39,7 +39,7 @@ THRESHOLD = 1500   # between the holder (about 620) and film
 SEARCH_LINES = 120  # how far from its place an edge is looked for; the bars are about 260 lines
 SEARCH_PIXELS = 60
 
-# A pass at sensor speed 1 (of135/picture/wide.py) has lines of WIDTH * 2
+# A pass at sensor speed 1 (optiscan/picture/wide.py) has lines of WIDTH * 2
 # pixels, 7200 per inch across, and says so in pass.json beside it. Positions
 # across scale with that factor k = width // WIDTH, windows come back in pixels
 # of that width, and a picture has square pixels at the lower of the two

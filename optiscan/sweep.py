@@ -15,8 +15,8 @@ and without a move of the holder:
 
 The sequence: scan set-up as for a scan. Then for every set of gain codes the
 vendor's front-end calibration with those codes in place of the ones it would
-work out (of135/calibrate.py, `fixed_gains`), which gives the offsets for
-them; lamp off, the dark scan of of135/scan.py once per line period
+work out (optiscan/calibrate.py, `fixed_gains`), which gives the offsets for
+them; lamp off, the dark scan of optiscan/scan.py once per line period
 (Scan._still_lines); lamp on, the same scan lit, once per line period. The
 lit blocks are read without the shading table (reg 0x01 = 03), as the dark
 lines are. The lamp is switched off at the end.

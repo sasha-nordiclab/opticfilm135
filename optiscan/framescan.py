@@ -1,25 +1,25 @@
 """A scan frame by frame: one calibration, then for every frame a fast move of
 the holder to it, a pass over that frame alone with its own exposure, and the
 return of the holder. The frames, their lines and their exposures come from a
-prescan (of135/meter.py, `python -m of135 prescan`).
+prescan (optiscan/meter.py, `python -m optiscan prescan`).
 
 Not the vendor's sequence (run on the scanner, docs/protocol.md, "Prescan and the scan frame by frame on the scanner"). Its parts:
 
-- the calibration and the shading lines of of135/scan.py, with the gain codes
+- the calibration and the shading lines of optiscan/scan.py, with the gain codes
   aiming at half of full scale (the level scan.Scan takes for exposures above
   2), so that one calibration serves every exposure;
 - before a frame whose exposure differs from the one before, the shading
   table again with its level divided by the exposure (the white lines are
   those of the one calibration; the dark lines are taken in it once for every
   exposure of the plan, scan.Scan._dark_lines);
-- the move: the forward move of the holder load (of135/load.py) with the fast
-  table of a scan, as the quit move has it (of135/quit.py), and the feed
+- the move: the forward move of the holder load (optiscan/load.py) with the fast
+  table of a scan, as the quit move has it (optiscan/quit.py), and the feed
   length CAsic::MoveCarriage gives for the distance: two half steps per line
   of 3600 dpi less the 255 ramp steps at each end (`moves.feed` gives it in
   the step of the moves, eighth steps unless `--half-step-moves`); The vendor driver moves the
   holder the same way before a scan that does not begin at the start
   (CScan::StartMove), which no recording shows;
-- the pass of of135/scan.py with fewer lines (LINCNT), in eighth steps;
+- the pass of optiscan/scan.py with fewer lines (LINCNT), in eighth steps;
 - the return: the chip brings the holder back by itself as after a whole pass
   (reg 0x02 = 30 has AGOHOME). That it does so from the middle of the holder
   is taken from the whole pass, where the way back takes the time of the fast
@@ -35,7 +35,7 @@ What is not known and how the run deals with it:
 - whether clear film far past the converter's range disturbs the pixels next
   to it.
 
-Two more keys of a pass (of135/backtest.py, `sweeps`; not the vendor's, run
+Two more keys of a pass (optiscan/backtest.py, `sweeps`; not the vendor's, run
 once 2026-12-07): "reverse" runs the pass with MTRREV (reg 0x02 = 34), as run once on the
 scanner. "stay" makes the pass without AGOHOME (reg 0x02 = 10, with "reverse"
 14): the chip does not bring the holder home after the last line, and instead
@@ -47,7 +47,7 @@ a pass can start from there (run once with 2,2,2,2).
 
 `ChannelPasses` with `frame_sweeps` (`scan --plan --per-channel`) is the scan
 frame by frame with a there-and-back group of passes for every frame, one pass
-per exposure of the frame's sweep, forward and backward in turn (of135/backtest.py
+per exposure of the frame's sweep, forward and backward in turn (optiscan/backtest.py
 `sweeps`): one calibration for everything, the fast move before the first pass
 of a group, the chip's return home after its last, then the next frame. Not the
 vendor's sequence and not run on the scanner in this combination: several
@@ -151,7 +151,7 @@ class FramePasses(Scan):
                 moved = self._move(p["first_line"])
             self.exposure, self.pass_lines = p["exposure"], p["lines"]
             self.sink = lambda data, number=number: self.frame_sink(number, data)
-            # only of135/backtest.py's passes carry these keys; reg 0x02: 30, 34, 10, 14
+            # only optiscan/backtest.py's passes carry these keys; reg 0x02: 30, 34, 10, 14
             self.pass_reg02 = 0x30 + (0x04 if p.get("reverse") else 0) - (0x20 if p.get("stay") else 0)
             try:
                 r = self._pass()
@@ -165,7 +165,7 @@ class FramePasses(Scan):
         self._finish()
         return {**result, "passes": done, "lines": self.lines, "blocks": self.blocks, "status": self.status}
 
-    # of135/widescan.py has its own of these three
+    # optiscan/widescan.py has its own of these three
     def _prepare(self, result: dict) -> dict:
         return self._shading(result["offsets"], result["dac_diff"])
 
@@ -226,7 +226,7 @@ class FramePasses(Scan):
 
 
 class ChannelPasses(FramePasses):
-    exposures = (1, 2, 3, 4, 6, 8, 12)  # 12 ran on the scanner in the frame test (of135/frametest.py)
+    exposures = (1, 2, 3, 4, 6, 8, 12)  # 12 ran on the scanner in the frame test (optiscan/frametest.py)
 
 
 def frame_sweeps(frames, forward: bool = False) -> list:

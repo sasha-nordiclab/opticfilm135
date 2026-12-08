@@ -1,4 +1,4 @@
-// A check of the shader against the numpy reference (of135/picture/chain.py):
+// A check of the shader against the numpy reference (optiscan/picture/chain.py):
 // canvas pixels are read back and compared with what the server computes for
 // the same place of the frame and the same settings (/api/frame/<n>/pixel).
 // Run from the console: await selfCheck(), or open the page as /?check.

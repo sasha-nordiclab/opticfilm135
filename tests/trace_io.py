@@ -9,7 +9,7 @@ that go with them), the interrupt endpoint (pipe 3) and failed transfers.
 import re
 from pathlib import Path
 
-from of135.usbio import check_no_motion
+from optiscan.usbio import check_no_motion
 
 _CTL = re.compile(r"t=(\S+) CTL (IN|OUT) rt=\w+ rq=(\w+) val=(\w+) idx=(\w+) len=(\d+) ret=0 data=(\w*)")
 _BULK = re.compile(r"t=(\S+) BULK (IN|OUT) pipe=(\d) len=(\d+) ret=0")

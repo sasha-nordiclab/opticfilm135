@@ -1,4 +1,4 @@
-"""The speed test (of135/speedtest.py) against the model of the scanner in
+"""The speed test (optiscan/speedtest.py) against the model of the scanner in
 test_framescan.py, extended for sensor speed 1. Not run on the scanner: this
 shows what the sequence sends and in which order, not that the scanner agrees."""
 
@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from of135 import __main__ as cli
-from of135 import calibrate, framescan, quit, scan, session, speedtest
+from optiscan import __main__ as cli
+from optiscan import calibrate, framescan, quit, scan, session, speedtest
 from test_afe import TRACES
 from test_calibrate import image_data, line
 from test_framescan import Model

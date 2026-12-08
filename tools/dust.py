@@ -52,7 +52,7 @@ from PIL import Image
 from scipy import ndimage as ndi
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from of135 import frames, session  # noqa: E402
+from optiscan import frames, session  # noqa: E402
 
 RED, GREEN = 0, 1
 MARGIN = 40          # pixels left out at the edges of a window

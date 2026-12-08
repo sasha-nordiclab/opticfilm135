@@ -6,7 +6,7 @@ import struct
 import unittest
 from pathlib import Path
 
-from of135 import calibrate, load, sequence, session, start
+from optiscan import calibrate, load, sequence, session, start
 from test_afe import TRACES
 from test_session import flatten
 import trace_io

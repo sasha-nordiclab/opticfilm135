@@ -1,5 +1,5 @@
 // Settings of a frame, the sectors of the ring and the geometry of the canvas.
-// The same rules as of135/picture/chain.py (the reference).
+// The same rules as optiscan/picture/chain.py (the reference).
 
 export const DEFAULTS = { cmy: [0, 0, 0], brightness: 0, contrast: 1.8, saturation: 1.15, rotation: 0, patch: [0.5, 0.5, 0.66] };
 export const LIMITS = { brightness: [-60, 60], contrast: [1, 3], saturation: [0, 2] };

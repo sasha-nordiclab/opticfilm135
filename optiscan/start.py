@@ -13,7 +13,7 @@ on, in the same order and with the same pauses (four USB traces: captures/
 
 Without a holder the vendor makes no move, and neither does this.
 
-The move is made in the step of of135/moves.py: the vendor's half steps in the
+The move is made in the step of optiscan/moves.py: the vendor's half steps in the
 replays, eighth steps in the commands (`--half-step-moves` gives the vendor's).
 
 Left out: the vendor's SPI flash requests (wValue 0x8b: an identification read
@@ -35,7 +35,7 @@ button) reads d0 instead of d8 with the home sensor selected. The vendor
 driver does not look at that read: the loader sensor is its only condition
 for the start-up move (`CScanApi::Register`). So this goes on too, and the
 move brings the holder an inch outwards; `beyond_home` in the result says it
-happened. That is how `python -m of135 eject` gets a holder out. Not in a
+happened. That is how `python -m optiscan eject` gets a holder out. Not in a
 recording; on the scanner 2026-12-07 the start stopped at this read, before
 this was let through.
 """

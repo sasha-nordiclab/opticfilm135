@@ -4,8 +4,8 @@ import re
 import unittest
 from pathlib import Path
 
-from of135 import init
-from of135.usbio import MotionRefused, check_no_motion
+from optiscan import init
+from optiscan.usbio import MotionRefused, check_no_motion
 
 TRACE = Path(__file__).parent.parent / "captures/2026-12-06-usbtrace-3600/usb.log"
 _LINE = re.compile(

@@ -8,7 +8,7 @@ try:
 except ImportError:  # the project's .venv has no numpy
     np = None
 else:
-    from of135.picture import negative as positive
+    from optiscan.picture import negative as positive
 
 
 def decoded(v):

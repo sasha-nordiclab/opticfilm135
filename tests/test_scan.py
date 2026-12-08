@@ -5,7 +5,7 @@ import struct
 import unittest
 from pathlib import Path
 
-from of135 import afe, load, motor_tables, scan, sequence, session, shading, start
+from optiscan import afe, load, motor_tables, scan, sequence, session, shading, start
 from test_afe import TRACES
 from test_calibrate import RECORDINGS, image_data
 from test_session import flatten

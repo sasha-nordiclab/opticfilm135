@@ -3,13 +3,13 @@ the measured values.
 
 Written from two USB traces of Plustek's application (captures/2026-12-06 and
 2026-12-07): scan set-up, calibration, a 3600 dpi pass, return of the holder,
-quit. The start and the holder load before them are of135/start.py and
-of135/load.py. The two traces send the same transfers; they differ only in the
+quit. The start and the holder load before them are optiscan/start.py and
+optiscan/load.py. The two traces send the same transfers; they differ only in the
 front-end codes and shading tables the driver computed from what it measured.
 tests/test_session.py rebuilds both traces from the start, the load and this
 module, transfer for transfer.
 
-Nothing here talks to the scanner; of135/calibrate.py, scan.py and quit.py
+Nothing here talks to the scanner; optiscan/calibrate.py, scan.py and quit.py
 send these transfers. The vendor's SPI flash requests (wValue 0x8b: an
 identification read at start, a
 counter write after each scan) and the three clear-halt requests on quit are
@@ -282,7 +282,7 @@ def quit_move() -> list:
 
 
 def after_load(cal: Calibration) -> list:
-    """From the end of the holder load (of135/load.py) to quit, as in the
+    """From the end of the holder load (optiscan/load.py) to quit, as in the
     traces (the SPI requests left out)."""
     ops: list = scan_setup() + calibrate_front_end(cal) + calibrate_shading(cal) + scan_pass()
     ops += quit_move()

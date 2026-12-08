@@ -18,7 +18,7 @@ move in eighth steps"):
   length = steps - 2 * FMOVNO.
 
 No recording has such a move. The module's value is the vendor's, which the
-replays of the recordings need; the commands set it (of135/__main__.py, the
+replays of the recordings need; the commands set it (optiscan/__main__.py, the
 global `--half-step-moves` flag) and so does the editor's server (app/server.py).
 Every write of reg 0xa0, 0xae/0xaf and the fast tables goes through this module.
 """

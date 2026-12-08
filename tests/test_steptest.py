@@ -3,7 +3,7 @@ and that the two kinds of step differ only where they must."""
 
 import unittest
 
-from of135 import load, motor_tables, sequence, steptest
+from optiscan import load, motor_tables, sequence, steptest
 from test_load import Model as LoadModel
 
 STOP_FORWARD = sequence.emergency_stop(0x18)

@@ -1,4 +1,4 @@
-"""The trial of a pass backwards (of135/backtest.py) against the model of the
+"""The trial of a pass backwards (optiscan/backtest.py) against the model of the
 scanner in test_framescan.py. The model does not know the bit MTRREV: it
 takes a pass with reg 0x02 = 34 as it takes one with 30 (the holder goes on
 inwards, then home). It shows what the run sends and in what order, not
@@ -8,8 +8,8 @@ import contextlib
 import io
 import unittest
 
-from of135 import __main__ as cli
-from of135 import backtest, framescan, session
+from optiscan import __main__ as cli
+from optiscan import backtest, framescan, session
 from test_framescan import DARK3, Model
 
 

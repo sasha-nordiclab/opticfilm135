@@ -6,7 +6,7 @@ import unittest
 from array import array
 from pathlib import Path
 
-from of135 import frames, tiff
+from optiscan import frames, tiff
 
 W = frames.WIDTH
 

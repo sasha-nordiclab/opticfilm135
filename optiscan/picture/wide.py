@@ -1,10 +1,10 @@
-"""pass.raw from the sensor.raw of a pass at sensor speed 1 (of135/widescan.py).
+"""pass.raw from the sensor.raw of a pass at sensor speed 1 (optiscan/widescan.py).
 
 Nothing here talks to the scanner. Two things are done, in this order of
 thought though in one go:
 
 - what the chip's shading table does in the vendor's scan, with the same
-  arithmetic (of135/shading.py): every sample less its dark level, times the
+  arithmetic (optiscan/shading.py): every sample less its dark level, times the
   level asked for open light over the open light it gave. The levels come from
   the lines taken without the motor before the pass;
 - the two rows of the sensor are brought to the same line. The pixels with an
@@ -15,7 +15,7 @@ thought though in one go:
   inch). The first lines, which have no such line, take them from line 0.
 
 pass.raw has as many lines as sensor.raw, each of 10368 pixels, and pass.json
-beside it says so (of135/frames.py reads it).
+beside it says so (optiscan/frames.py reads it).
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ CHUNK = 256
 
 
 def file_name(block: str) -> str:
-    """The file of135/driver.py keeps a block of calibration lines in."""
+    """The file optiscan/driver.py keeps a block of calibration lines in."""
     return block.replace(",", "").replace(" ", "-") + ".bin"
 
 

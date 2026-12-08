@@ -1,5 +1,5 @@
 """Check the motor stop on the scanner: run the vendor's cold start with a
-holder in and send the motor stop of of135/sequence.py half a second into
+holder in and send the motor stop of optiscan/sequence.py half a second into
 the start-up move, which is harmless when run in full. Prints how reg 0x101
 goes afterwards. The scanner has to be switched off and on after this.
 
@@ -12,9 +12,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from of135 import start  # noqa: E402
-from of135.sequence import MOTORENB, REG_STATUS, Aborted  # noqa: E402
-from of135.usbio import UsbIo  # noqa: E402
+from optiscan import start  # noqa: E402
+from optiscan.sequence import MOTORENB, REG_STATUS, Aborted  # noqa: E402
+from optiscan.usbio import UsbIo  # noqa: E402
 
 
 class Interrupted(start.ColdStart):

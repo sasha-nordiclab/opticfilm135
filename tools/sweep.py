@@ -1,4 +1,4 @@
-"""Read the blocks of `of135 sweep` (of135/sweep.py): level, noise from line
+"""Read the blocks of `optiscan sweep` (optiscan/sweep.py): level, noise from line
 to line and cut-off of open light at each set of gain codes and line period.
 
     python3 tools/sweep.py local/captures/sweep-<time>

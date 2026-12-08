@@ -1,4 +1,4 @@
-"""Read the passes of `of135 speedtest` (of135/speedtest.py): the same lines
+"""Read the passes of `optiscan speedtest` (optiscan/speedtest.py): the same lines
 of the holder at sensor speed 1 (frame-1.raw, 10368 pixels across, 62208 bytes
 a line) and at the vendor's speed 2 (frame-2.raw, 5184 pixels).
 

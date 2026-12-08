@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-# of135/ imports only pyusb at module level, plus numpy in of135/picture/*. libusb itself
+# optiscan/ imports only pyusb at module level, plus numpy in optiscan/picture/*. libusb itself
 # comes from the system (brew install libusb) or from the optional libusb-package.
 dependencies = ["pyusb>=1.3"]
 
@@ -21,10 +21,10 @@ picture = ["numpy"]
 editor = ["numpy", "Pillow", "scipy"]
 
 [project.scripts]
-optiscan = "of135.__main__:main"
+optiscan = "optiscan.__main__:main"
 
 [tool.setuptools.dynamic]
-version = {attr = "of135.__version__"}
+version = {attr = "optiscan.__version__"}
 
 [tool.setuptools]
-packages = ["of135", "of135.picture"]
+packages = ["optiscan", "optiscan.picture"]

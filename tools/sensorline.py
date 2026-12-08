@@ -1,4 +1,4 @@
-"""Look at a white line taken at sensor speed 1 (`of135 calibrate
+"""Look at a white line taken at sensor speed 1 (`optiscan calibrate
 --sensor-speed 1`, white-line.bin of 62208 bytes): does the sensor give 10368
 different pixels, or 5184 twice?
 

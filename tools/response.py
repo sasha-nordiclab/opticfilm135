@@ -1,5 +1,5 @@
-"""The response of the sensor on film, from the passes of `of135 frametest`
-(of135/frametest.py): how a pass at a longer exposure reads against the passes
+"""The response of the sensor on film, from the passes of `optiscan frametest`
+(optiscan/frametest.py): how a pass at a longer exposure reads against the passes
 at the shortest one, by how many counts the sensor had collected.
 
     python3 tools/response.py local/scans/<time>-frametest

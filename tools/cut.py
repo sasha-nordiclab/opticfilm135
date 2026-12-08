@@ -2,13 +2,13 @@
 
     python3 tools/cut.py local/scans/<time>/strip.tif [--out DIR]
 
-strip.tif is what `of135 scan --strip` writes (or `of135 frames --strip` from
+strip.tif is what `optiscan scan --strip` writes (or `optiscan frames --strip` from
 a stored pass.raw): the whole pass as one picture, a row a pixel of the sensor,
 a column a line of the pass. Needs numpy (the system python3 has it). Nothing
 here talks to the scanner.
 
-The windows of the holder are found as `of135 frames` finds them
-(of135/frames.py), so without options the pictures are the same as its
+The windows of the holder are found as `optiscan frames` finds them
+(optiscan/frames.py), so without options the pictures are the same as its
 frame-N.tif. What can be asked for:
 
 --frames 1,3     only these frames
@@ -23,7 +23,7 @@ frame-N.tif. What can be asked for:
 --bin N          average N x N pixels
 --destripe       take out the streaks along the holder: sensor pixels that
                  read lighter or darker than their neighbours through the
-                 whole pass (of135/picture/stripes.py)
+                 whole pass (optiscan/picture/stripes.py)
 
 Output: frame-1.tif ... (16-bit, linear, as scanned) into --out, by default
 next to the strip.
@@ -39,12 +39,12 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from of135 import frames, tiff  # noqa: E402
-from of135.picture import stripes  # noqa: E402
+from optiscan import frames, tiff  # noqa: E402
+from optiscan.picture import stripes  # noqa: E402
 
 
 def load(path: Path) -> tuple[np.ndarray, int]:
-    """(the picture as written by of135/tiff.py, rows x columns x 3, mapped
+    """(the picture as written by optiscan/tiff.py, rows x columns x 3, mapped
     from the file; lines per inch along it)."""
     with open(path, "rb") as f:
         head = f.read(4096)
@@ -91,7 +91,7 @@ def picture(strip: np.ndarray, window, dpi: int, margin: int = 0, mirror: bool =
             lines: bool = False, bin_by: int = 1, gains: np.ndarray | None = None) -> tuple[np.ndarray, int, int]:
     """(the frame as uint16 rows x columns x 3, its resolution across the
     picture, its resolution down it). `gains`: a factor per sensor pixel and
-    colour that takes the streaks out (of135/picture/stripes.py)."""
+    colour that takes the streaks out (optiscan/picture/stripes.py)."""
     x0, x1, y0, y1 = window
     down = frames.DPI * max(1, strip.shape[0] // frames.WIDTH)  # resolution down the picture
     across, along = (1, 1) if lines else (max(1, down // dpi) if down > frames.DPI else 1, max(1, dpi // down))
@@ -132,7 +132,7 @@ def main(argv=None) -> int:
     parser.add_argument("--mirror", action="store_true", help="mirror across the film, for a film that lay the other side up")
     parser.add_argument("--rotate", type=int, default=0, choices=(0, 90, 180, 270), help="degrees clockwise, after the mirror")
     parser.add_argument("--lines", action="store_true", help="a pass at 7200: keep every line instead of averaging two to one")
-    parser.add_argument("--destripe", action="store_true", help="take out the streaks along the holder (of135/picture/stripes.py)")
+    parser.add_argument("--destripe", action="store_true", help="take out the streaks along the holder (optiscan/picture/stripes.py)")
     parser.add_argument("--bin", type=int, default=1, choices=(1, 2, 4), help="average n x n pixels")
     args = parser.parse_args(argv)
     out = args.out or args.strip.parent

@@ -1,17 +1,17 @@
 """A whole scan as the vendor driver makes it, step for step: front-end
-calibration (of135/calibrate.py), 128 dark and 128 white lines with the two
+calibration (optiscan/calibrate.py), 128 dark and 128 white lines with the two
 shading tables, the pass over the holder at 3600 dpi, the return of the holder.
 
 Written from the two recordings of a scan; tests/test_scan.py replays both,
-reads and pauses included, and of135/shading.py reproduces the vendor's tables
+reads and pauses included, and optiscan/shading.py reproduces the vendor's tables
 from the lines of those recordings entry for entry. It follows the holder load
-(of135/load.py). The vendor's SPI flash write after the pass (a counter) is not
+(optiscan/load.py). The vendor's SPI flash write after the pass (a counter) is not
 sent.
 
 The dark and white lines are taken with motor power off. The pass runs the
 transport motor for about 200 s; the chip then brings the holder back by itself
 (reg 0x02 = 30 has AGOHOME), about 15 s. If the data stops coming or the holder
-is not back in time, the motor stop of of135/sequence.py is sent and the run
+is not back in time, the motor stop of optiscan/sequence.py is sent and the run
 ends; the holder then stays where it is.
 
 Run on the scanner once, 2026-12-07: 36219 lines in 202.8 s, the holder back
@@ -31,8 +31,8 @@ command since 2026-12-08: reg 0xa0 = 0b, a quarter of the step period, eight
 steps per line. Run on the scanner once, 2026-12-08, at sensor speed 1 and
 exposure 2: 36219 lines in 405.6 s, the holder back after 15.5 s, the frames
 where the quarter-step pass has them; the quietest of the three to the owner's
-ear. Step select 4 only makes the motor hum (of135/steptest.py). The passes
-frame by frame (of135/framescan.py) are made in eighth steps too (run on the
+ear. Step select 4 only makes the motor hum (optiscan/steptest.py). The passes
+frame by frame (optiscan/framescan.py) are made in eighth steps too (run on the
 scanner 2026-12-08, docs/protocol.md, "Every move in eighth steps"). Bits 3-5
 of reg 0xa0, the step of the fast moves, are `moves.select`'s: the pass writes
 reg 0xa0 with both and writes `moves.reg_a0()` back after the return.
@@ -157,14 +157,14 @@ def samples(data: bytes) -> list:
 
 
 class Scan(FrontEnd):
-    pass_reg02 = 0x30  # reg 0x02 of the pass; of135/framescan.py sets other values for the trials of of135/backtest.py only
-    # of135/speedtest.py only: a pass read without the shading table (scan mode
+    pass_reg02 = 0x30  # reg 0x02 of the pass; optiscan/framescan.py sets other values for the trials of optiscan/backtest.py only
+    # optiscan/speedtest.py only: a pass read without the shading table (scan mode
     # 03, as the calibration scans, for 23), other registers of the pass and
     # another length of a line. Not the vendor's.
     pass_mode = 0x23
     pass_swap: dict = {}
     pass_line_bytes = session.LINE_BYTES
-    # of135/widescan.py only: the registers and the length of the lines taken
+    # optiscan/widescan.py only: the registers and the length of the lines taken
     # without the motor (_still_lines).
     still_registers = session.CAL_DARK
     still_bytes = BLOCK
@@ -338,7 +338,7 @@ class Scan(FrontEnd):
             table = scan_table(self.step_select, self.exposure, self.dpi)
             slow = motor_tables.pack(table)
             registers = pass_registers(table, self.exposure, self.dpi, self.pass_lines, self.pass_line_bytes)
-        if self.pass_reg02 != 0x30:  # of135/backtest.py: MTRREV (0x04) and/or no AGOHOME (0x20) in the pass's reg 0x02 = 30; not the vendor's
+        if self.pass_reg02 != 0x30:  # optiscan/backtest.py: MTRREV (0x04) and/or no AGOHOME (0x20) in the pass's reg 0x02 = 30; not the vendor's
             registers = session.swapped(registers, {"002=30": "002=%02x" % self.pass_reg02})
         if self.pass_swap:
             registers = session.swapped(registers, self.pass_swap)

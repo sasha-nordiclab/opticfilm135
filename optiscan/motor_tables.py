@@ -104,7 +104,7 @@ def curve_table(tick_ns: int, fast: bool, curve=CURVE, back_ratio=BACK_RATIO,
                 step_select=STEP_SELECT, slowest_period: int | None = None, entries: int = 256) -> tuple:
     """The vendor's CAsic::GetMotorTable: `entries` step periods in counter ticks
     (256 for this model; the driver takes another length from the config's
-    `MotorSteps`, which of135/moves.py uses for fast moves in finer steps).
+    `MotorSteps`, which optiscan/moves.py uses for fast moves in finer steps).
 
     `tick_ns` is the tick length: 250 with the start-up clock (system clock
     48 MHz, pixel clock 12), 400 once a scan is set up (40 MHz, 16).

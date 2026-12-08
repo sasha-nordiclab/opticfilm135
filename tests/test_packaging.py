@@ -3,8 +3,8 @@ import io
 import unittest
 from unittest import mock
 
-from of135 import __main__ as cli
-from of135 import __version__, usbio
+from optiscan import __main__ as cli
+from optiscan import __version__, usbio
 
 
 class VersionTests(unittest.TestCase):

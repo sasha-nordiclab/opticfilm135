@@ -1,7 +1,7 @@
 """Measure the frames of a stored pass and say what exposure the film can take.
 
 Nothing here talks to the scanner. It is meant for a quick pass at low
-resolution (`of135 prescan`: 300 dpi, the vendor's exposure, 17 s), made with
+resolution (`optiscan prescan`: 300 dpi, the vendor's exposure, 17 s), made with
 the default calibration levels (scan.FLAT), before the pass that counts.
 
 What a pass can be given is one thing only: the exposure of a line, the same
@@ -26,7 +26,7 @@ the sensor itself runs out is not known.
 Two answers come out. For one pass over the whole holder (`scan --exposure`)
 the thinnest place of the strip decides, and that is the clear film between
 the frames, the same in every window. For a pass frame by frame (`scan
---plan`, of135/framescan.py) each frame gets its own exposure from its
+--plan`, optiscan/framescan.py) each frame gets its own exposure from its
 picture alone: lines that are clear film from side to side (the gap between
 two frames, wherever it lies in the window) are left out, so a dense frame
 gets a longer exposure, and the clear film next to it may run out of the
@@ -66,7 +66,7 @@ CHANNELS = ("red", "green", "blue")
 CHANNEL_EXPOSURES = (1, 2, 3, 4, 6, 8, 12)  # 12 was run on the scanner (frametest); 16 was not
 OPEN_UNIT = (28900, 38700, 32600)  # raw level of open light per colour at gain code 0 and the vendor's line period
 WELL = 50000       # counts at unit gain at which a pixel runs full
-SECONDS_PER_LINE = 0.0056  # quarter-step pass at 3600 dpi (of135/frametest.seconds)
+SECONDS_PER_LINE = 0.0056  # quarter-step pass at 3600 dpi (optiscan/frametest.seconds)
 
 
 def line_gain(exposure: int) -> int:

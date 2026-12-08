@@ -1,5 +1,5 @@
 """USB transport for the Plustek OpticFilm 135 (07b3:1422); the OpticFilm 135i
-(07b3:1436) is found too, for reading only (of135/models.py).
+(07b3:1436) is found too, for reading only (optiscan/models.py).
 
 Control transfers on endpoint 0 (register reads, GPIO read, vendor control-OUT
 writes), bulk OUT on endpoint 0x02 for table uploads and reads of the interrupt
@@ -8,9 +8,9 @@ claimed and a configuration set. It never resets the device.
 
 Writes pass through a motion guard: a transfer that would start the motor
 (reg 0x0F non-zero) or a scan (reg 0x01 bit 0) is refused, and so are the SPI
-flash and reset requests (wValue 0x8B). Only of135/sequence.py lifts the motor part
+flash and reset requests (wValue 0x8B). Only optiscan/sequence.py lifts the motor part
 of the guard, for the starts of the vendor's start-up and load moves, and
-of135/calibrate.py both parts, for the single-line calibration scans (motor
+optiscan/calibrate.py both parts, for the single-line calibration scans (motor
 power off).
 
 Wire format, from the vendor macOS driver (ScanApi.framework, CIOUSB::ReadReg)

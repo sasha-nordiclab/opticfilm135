@@ -212,7 +212,7 @@ driver computes them is in "Motor tables" below.
 
 `CAsic::GetMotorTable` (with `GammaCurve`, `ConvertPPS`, `MotorUnitTime`,
 `PixelClock`; the scan clamp in `SetSTEPNO`) builds every table from
-`Motor/Curve = 30,3000,180`. `of135/motor_tables.py` has it as `curve_table`;
+`Motor/Curve = 30,3000,180`. `optiscan/motor_tables.py` has it as `curve_table`;
 it gives the three captured tables entry for entry. **[mac]**, checked against
 **[trace]**.
 
@@ -251,7 +251,7 @@ Step select and motor current in the driver (`CGL126::STEPSEL`, `FSTPSEL`,
 - With STEPSEL = 2 the driver's own arithmetic would give a scan table cut
   off at 3500 ticks (1.4 ms) and four steps per line: the same holder speed in
   steps half the size.
-- The scanner does quarter steps. Trial of `of135/steptest.py` on 2026-12-07
+- The scanner does quarter steps. Trial of `optiscan/steptest.py` on 2026-12-07
   (not a vendor move): from the state after the load, a feed move of 6.35 mm
   at the speed of the pass, then the second load move back to the home
   sensor. With 0xa0 = 09, 1800 half steps of 2.8 ms: 5.082 s, sensor back
@@ -262,7 +262,7 @@ Step select and motor current in the driver (`CGL126::STEPSEL`, `FSTPSEL`,
   in two places only: the scan table (`GetMotorTable`, cut off in
   `SetSTEPNO`) and the step count of the ramp, which stays 3 (regs 0xa4/0xa5
   and 0xaa/0xab). Every other use is in the sheet-feeder code or converts a
-  feed distance, and the pass has FEEDL = 1. `scan` (`of135/scan.py`; the
+  feed distance, and the pass has FEEDL = 1. `scan` (`optiscan/scan.py`; the
   vendor's pass with `--half-steps`) is the vendor's scan with 0xa0 = 0a and that table.
 - Run on the scanner 2026-12-07 with the same strip as the half-step scan of
   that day: 36219 lines in 202.8 s, the holder back 15.4 s after the last
@@ -379,9 +379,9 @@ The six windows are lines 3545-8661, 8917-14025, 14293-19398, 19672-24764,
 5100 x 3490, with bars of about 260 lines between them. The vendor's pictures
 start 35-80 lines inside these windows. The leading edges of the holder (lines
 about 550, 950, 1810) lie within 9 lines of each other in the two recordings,
-so a loaded holder comes to rest at the same place. `of135/frames.py` cuts the
+so a loaded holder comes to rest at the same place. `optiscan/frames.py` cuts the
 windows, looking for each edge within 120 lines (60 pixels) of these places,
-and writes them as 16-bit TIFF with the raw values (`of135/tiff.py`); no tone
+and writes them as 16-bit TIFF with the raw values (`optiscan/tiff.py`); no tone
 curve, no inversion of negatives.
 
 ## Calibration
@@ -409,7 +409,7 @@ formula is the one of Analog Devices' AD9826 family.
 
 ### From levels to codes
 
-`of135/afe.py`, `tests/test_afe.py`. Read from the vendor driver decompiled
+`optiscan/afe.py`, `tests/test_afe.py`. Read from the vendor driver decompiled
 with Ghidra (`tools/ghidra/DecompileByName.java`; the C output is in
 `local/ghidra/c/`, not in git) **[mac]**, and it reproduces every front-end
 code of both scan traces exactly **[trace]**. Not yet run on the scanner by our
@@ -467,7 +467,7 @@ Other things read on the way:
   rounding down.
 - Not read: `CScan::NegativeCalibration`.
 
-Shading table (`of135/shading.py`, `tests/test_shading.py`): uploaded to
+Shading table (`optiscan/shading.py`, `tests/test_shading.py`): uploaded to
 0x10014000 after the dark lines and again after the white lines.
 
 - One entry per sample of the line, in line order: dark, gain, both
@@ -692,11 +692,11 @@ by frame on the scanner"); 600 to 1800 dpi have not been sent.
   (ENDPIXEL - STRPIXEL) x DPISET / 1200 pixels. How the shading table and the
   calibration scans go with a smaller DPISET has not been read.
 
-`scan --dpi N` (300, 600, 900, 1200, 1800; `of135/scan.py`) uses the part
+`scan --dpi N` (300, 600, 900, 1200, 1800; `optiscan/scan.py`) uses the part
 along the holder only: scan table, STEPNO/FASTNO, reg 0x2b and LINCNT by the
 arithmetic above, half steps as the vendor has them, everything else the
 recorded pass. A line keeps its 5184 pixels, so calibration, shading table and
-line format are the proven ones; `of135/frames.py` and `tools/positive.py`
+line format are the proven ones; `optiscan/frames.py` and `tools/positive.py`
 average 3600 / N pixels across to make the pixels square (which also takes the
 noise down). The three sensor rows lie N / 300 lines apart. With the line
 period unchanged a pass takes N / 3600 of the time: 17 s at 300 dpi and
@@ -706,7 +706,7 @@ exposure not yet.
 
 ### Prescan and a second scan (written 2026-12-07, each run once that day)
 
-`of135/meter.py`, `python -m of135 prescan | meter`. `prescan` and a second
+`optiscan/meter.py`, `python -m optiscan prescan | meter`. `prescan` and a second
 scan after it (`scan --after-pass --plan`) ran on the scanner once, see "Prescan
 and the scan frame by frame on the scanner".
 
@@ -760,7 +760,7 @@ run.
 
 ### Frame by frame (written 2026-12-07, run that day by `frametest` and once by `scan --plan`)
 
-`of135/framescan.py`, `scan --plan`; `of135/preview.py`. `scan --plan` ran on
+`optiscan/framescan.py`, `scan --plan`; `optiscan/preview.py`. `scan --plan` ran on
 the scanner once, six frames at exposure 3 (see "Prescan and the scan frame by
 frame on the scanner"); `tests/test_framescan.py` runs it against a model of
 the scanner. The sequence under it (one calibration, then per pass a
@@ -888,14 +888,14 @@ time. From `CAsic::AdjustTG`, `CScan::StartScan1`, `CAsic::MinTG`,
 Not known: whether this sensor has a shutter per colour at all and whether
 the board wires it. That the vendor's config leaves it off says nothing
 either way (the trial below found that it has one). The trial that tells,
-`calibrate --channel-exposure R,G,B` (`of135/calibrate.py`, run once): right
+`calibrate --channel-exposure R,G,B` (`optiscan/calibrate.py`, run once): right
 after the vendor's white line
 (unit gain, motor power off) the registers are set for the given per cent
 with the line period left at 14000, so that nothing can run past full scale,
 `17 = 4c`, one more white line, then `17 = 0c` and the registers back to 0.
 With a shutter the line comes out at 0.607 x per cent / 100 of the first in
 each colour, without one at 1 (at the time of the trial the code wrote the
-three registers in the wrong order of colours; see the trial). `of135 meter` and `prescan` print the per cent
+three registers in the wrong order of colours; see the trial). `optiscan meter` and `prescan` print the per cent
 that would bring the film base of the three colours to one level (24, 54, 100
 for that strip: blue would get 4.1 times the light, green 2.2 times).
 
@@ -1004,7 +1004,7 @@ Colour and noise by what the scanner itself can do:
    their settings files share the register tables; what the 135i adds is
    listed in "The 135i in the vendor driver of 2025" below. Nothing of the
    135i can be tried here: there is no 135i to try it on. Written
-   2026-12-07, the groundwork only (`of135/models.py`): the driver finds
+   2026-12-07, the groundwork only (`optiscan/models.py`): the driver finds
    either model on USB and names it in `status`; on a 135i every other
    command stops before its first transfer and the transport refuses writes,
    with no switch to lift that, since each sequence here is the one recorded
@@ -1114,7 +1114,7 @@ at 2 to 8 times that, and the dark current of a sensor grows with the
 exposure. All that is measured so far: in the pass at exposure 2 the covered
 pixels read 24 counts (before the table) more than at exposure 1 **[hw]**.
 
-`Scan._dark_lines` in `of135/scan.py`, not a vendor sequence. For an exposure
+`Scan._dark_lines` in `optiscan/scan.py`, not a vendor sequence. For an exposure
 above 1 the calibration goes:
 
 - lamp off, the vendor's dark lines and the dark table, as always;
@@ -1142,7 +1142,7 @@ times the vendor's period. The blocks are stored as
 
 #### The scan with these dark lines on the scanner (2026-12-07 18:29)
 
-`of135 scan` with film at the defaults (our levels, exposure 2, quarter
+`optiscan scan` with film at the defaults (our levels, exposure 2, quarter
 steps) after `start` and `load`; `local/scans/20261207-182902`. First run of
 the added dark lines, and the first pass without the vendor's black level
 (`PIXELDARK`), which the scan of 13:25 still had. **[hw]**
@@ -1185,7 +1185,7 @@ converter does (the sensor is known to be linear up to 0.45 of the range at
 unit gain, no further), and whether a channel far past the range disturbs
 the others.
 
-`of135 sweep` (`of135/sweep.py`), motor power off, no film needed, after the
+`optiscan sweep` (`optiscan/sweep.py`), motor power off, no film needed, after the
 holder load: for every set of gain codes (default 0, 0, 0 and 27, 12, 22) the
 vendor's front-end calibration with those codes in place of its own, then 128
 dark lines and 128 lit lines of open light at every line period (default 100,
@@ -1198,7 +1198,7 @@ ends, whether `LPERIOD` holds with motor power off (the time of a block), and
 whether the gain codes change the ratio of signal to noise at the same light.
 Like `calibrate` it ends with reg 0x01 = 02, 0x02 = 00, 0x03 = 20.
 
-`of135 frametest` (`of135/frametest.py`), on film: the scan frame by frame
+`optiscan frametest` (`optiscan/frametest.py`), on film: the scan frame by frame
 with every pass over the same lines (default 1600 lines from line 3338, the
 start of the first window) at gain codes 0, 0, 0, one pass per exposure of
 `--exposures` (default 2, 2, 4, 4, 6, 6, 12, 12; 1 to 4, 6, 8, 12, 16 are
@@ -1217,7 +1217,7 @@ a known noise, a known full pixel and a pass moved by one line.
 
 ### The sweep on the scanner (2026-12-07)
 
-`of135 sweep --gains 0,0,0 --gains 27,12,22 --gains 50,50,50` after `start`
+`optiscan sweep --gains 0,0,0 --gains 27,12,22 --gains 50,50,50` after `start`
 and `load`, empty holder; first run of this sequence on the scanner. It ran
 to its end, 36 blocks, and left 0x01 = 02, 0x02 = 00, 0x03 = 20, 0x09 = 00,
 0x31 = f7, 0x32 = 9d, 0x33 = 0e, 0x100 = f0, 0x101 = d8. Blocks in
@@ -1272,7 +1272,7 @@ code 0. `frametest` need not be repeated with other `--gains`.
 
 ### A pass backwards (written 2026-12-07, run once that day)
 
-`of135 backtest` (`of135/backtest.py`), a trial, not a vendor sequence; run once
+`optiscan backtest` (`optiscan/backtest.py`), a trial, not a vendor sequence; run once
 on the scanner (below).
 
 Known:
@@ -1328,7 +1328,7 @@ of 93 s.
 
 #### The pass backwards on the scanner (2026-12-07 20:53)
 
-`start`, `load`, then `of135 backtest` with the defaults, film in the holder;
+`start`, `load`, then `optiscan backtest` with the defaults, film in the holder;
 `local/scans/20261207-205331-backtest`. **[hw]**
 
 - Ran to the end at the first attempt. Gain codes 4, 0, 0; dark lines at
@@ -1368,9 +1368,9 @@ and whether the shift repeats within a run.
 
 #### There and back without the return (written 2026-12-07, run once that day)
 
-Not the vendor's sequence. `of135/backtest.py` `sweeps`, run with
-`of135 backtest --sweeps 2,2,2,2` (one exposure per pass, at least two, each
-one of the exposures of a pass), `of135/framescan.py` keys "stay" and "here".
+Not the vendor's sequence. `optiscan/backtest.py` `sweeps`, run with
+`optiscan backtest --sweeps 2,2,2,2` (one exposure per pass, at least two, each
+one of the exposures of a pass), `optiscan/framescan.py` keys "stay" and "here".
 One calibration, then passes over the same lines, forward and backward in
 turn, with no return to the home sensor and no fast move between them.
 
@@ -1404,7 +1404,7 @@ still showed 75 lines.
 
 #### There and back on the scanner (2026-12-07 21:10)
 
-**[hw]** `of135 backtest --sweeps 2,2,2,2` after start and load, film in the
+**[hw]** `optiscan backtest --sweeps 2,2,2,2` after start and load, film in the
 holder, `local/scans/20261207-211026-backtest`; ran to the end at the first
 attempt. Gain codes 3, 0, 0; dark lines at exposure 2: +1.8, +2.0, +1.6 counts.
 
@@ -1617,7 +1617,7 @@ chip's own exposure per colour reaches only 1.5 times between the channels
 vendor's sequence. Everything at 3600 dpi in quarter steps: more lines along
 (7200) add no detail, and there is no pass at sensor speed 1.
 
-1. `of135 prescan` (or `of135 meter <pass.raw> --out <dir>`): per frame the
+1. `optiscan prescan` (or `optiscan meter <pass.raw> --out <dir>`): per frame the
    longest exposure of each colour, `meter.channel_exposures`: the longest n of
    1, 2, 3, 4, 6, 8, 12 with (thinnest place of the picture as a share of open
    light) x n x (open light at gain code 0: 28900, 38700, 32600 counts) <= 0.9
@@ -1627,7 +1627,7 @@ vendor's sequence. Everything at 3600 dpi in quarter steps: more lines along
    per frame. The stored prescan `local/scans/20261207-202305-prescan` gives 3,
    4, 12 for five frames and 3, 4, 8 for frame 4: 56.7 minutes of passes for
    the six frames, against about 12 for `scan --plan`.
-2. `of135 scan --plan <dir> --per-channel [--channel-exposures R,G,B]`
+2. `optiscan scan --plan <dir> --per-channel [--channel-exposures R,G,B]`
    (`framescan.ChannelPasses`, `frame_sweeps`): one calibration, then per frame
    a group of passes as `backtest --sweeps` has them: the fast move, a forward
    pass at the shortest exposure (no colour clipped: the baseline, what one
@@ -1949,7 +1949,7 @@ level. Computed by a one-off script, not a tool in the repo.
 
 ### The frame test on the scanner (2026-12-07 19:15)
 
-`of135 frametest` with the defaults after `start` and `load`, a colour
+`optiscan frametest` with the defaults after `start` and `load`, a colour
 negative in the holder; `local/scans/20261207-191509-frametest`, read with
 `tools/frametest.py`. The first run of the frame-by-frame sequence on the
 scanner. **[hw]**
@@ -2335,7 +2335,7 @@ calibration ("Sensor speed 1 on the scanner" below).
   08. The line period stays 14000 ticks of 400 ns; `CAsic::PixelTime` gives
   300 ns a pixel, so 10438 pixels take 3.1 ms of the 5.6.
 
-`calibrate --sensor-speed 1` (`of135/calibrate.py`, `session.SPEED1`) is the
+`calibrate --sensor-speed 1` (`optiscan/calibrate.py`, `session.SPEED1`) is the
 trial for this: the front-end calibration with the `Speed1` values in the
 register table and the white line read with 10368 pixels; motor power off as
 in every calibration scan, the short black scans unchanged. Reg 0x32 then
@@ -2394,13 +2394,13 @@ steps, which has been run; the line period stays the vendor's 14000, STEPNO 2,
 reg 0x2b 08, LINCNT 72437 (72000 + 48 + 1 + 388), 2.25 GB, twice the time of
 the vendor's pass. The sensor rows lie 48 and 24 lines apart. A line is as
 wide and as long exposed as at 3600 and the holder moves half as far during
-it; `of135/frames.py` averages two lines to a pixel, which gives the light of
+it; `optiscan/frames.py` averages two lines to a pixel, which gives the light of
 the pass with twice the exposure without any place running out sooner. Quarter
 steps only. Not the vendor's (`PhysicalDpi` 3600).
 
 #### A pass at sensor speed 1 on the scanner (2026-12-08 10:30)
 
-`speedtest` (`of135/speedtest.py`) after `start` and `load`, film in the
+`speedtest` (`optiscan/speedtest.py`) after `start` and `load`, film in the
 holder: the calibration of `calibrate --sensor-speed 1`, then lines 3338 to
 4937 of the whole pass twice, first at sensor speed 1 (10368 pixels a line,
 62208 bytes), then, with the `Speed2` values written back (regs 0x18, 0x52 to
@@ -2463,7 +2463,7 @@ about 4.5 % of the level). One stretch of one frame.
 
 #### A whole pass at sensor speed 1 (written 2026-12-08)
 
-`scan --sensor-speed 1` (`of135/widescan.py`, `WideScan`) and, frame by
+`scan --sensor-speed 1` (`optiscan/widescan.py`, `WideScan`) and, frame by
 frame, `scan --plan <prescan> --sensor-speed 1` (`WideFramePasses`). Not the
 vendor's; `tests/test_widescan.py` runs both on the model of the scanner. The
 whole pass and the scan frame by frame each ran on the scanner once (below).
@@ -2486,12 +2486,12 @@ whole pass and the scan frame by frame each ran on the scanner once (below).
   more than 1600 lines or at a longer line period, `quit` right after the
   registers of speed 2.
 - The driver writes what the sensor gave to `sensor.raw` (frame by frame:
-  `frame-N-sensor.raw`) with `sensor.json`. `of135/picture/wide.py` then
+  `frame-N-sensor.raw`) with `sensor.json`. `optiscan/picture/wide.py` then
   writes `pass.raw` (`frame-N.raw`) with lines of 10368 pixels and a `.json`
   beside it that says so: every sample less its dark level at the line
   period of the pass, times the level asked for open light over the open
   light it gave less its dark level, the gain limited to 0xffff / 0x4000 as
-  an entry of the chip's table is (`of135/shading.py`); and the pixels with
+  an entry of the chip's table is (`optiscan/shading.py`); and the pixels with
   an even number taken from two lines earlier (four at 7200 lines per inch).
   `python3 tools/wide.py <directory>` does it again from the stored files.
   On the pass of the trial the correlation of the fine detail of even and
@@ -2557,7 +2557,7 @@ pass above. **[hw]**
   last data, then the registers of speed 2 and the quit move, 0.915 s.
 - Nothing at 65535 in the frames looked at (1 and 4); even and odd
   neighbours correlate 0.52 to 0.74 as the sensor gives them and 0.84 to
-  0.93 after `of135/picture/wide.py`, the level of even over odd pixels
+  0.93 after `optiscan/picture/wide.py`, the level of even over odd pixels
   1.000, 0.999, 1.004. The pictures were not looked at.
 
 #### A quieter motor on the scanner (2026-12-08)
@@ -2570,7 +2570,7 @@ things were tried: a finer step and less motor current. **[hw]**
   value), 2 a quarter, 3 an eighth. Reg 0x3b bits 6-7 are VRSCAN, bits 2-3
   VRMOVE (the motor reference voltage for the pass and for fast moves); the
   vendor writes 3 in both (reg 0x3b = ff).
-- Short moves with `steptest` (`of135/steptest.py`: 6.35 mm forward at the
+- Short moves with `steptest` (`optiscan/steptest.py`: 6.35 mm forward at the
   speed of the pass, then back to the home sensor; it uses the fast-move step
   select and so VRMOVE), each run twice, after `load`:
   - half: forward 5.082 s, home sensor back after 0.442 s.
@@ -2632,7 +2632,7 @@ things were tried: a finer step and less motor current. **[hw]**
 #### Every move in eighth steps (2026-12-08)
 
 At the owner's wish every fast holder move is in eighth steps too
-(`of135/moves.py`; `--half-step-moves` before a command gives the vendor's):
+(`optiscan/moves.py`; `--half-step-moves` before a command gives the vendor's):
 the start-up move, both load moves, the move on quit, the move to a frame and
 the chip's own return after a pass. Not the vendor's settings, its arithmetic
 **[mac]**, run on the scanner **[hw]**.
@@ -2685,14 +2685,23 @@ repository). **[hw]**
 - The vendor program's picture of frame 1 against our default pass, the two
   registered tile by tile (green, 187 tiles of 256 pixels; the vendor file is
   flipped, shifted by about 30 and 160 pixels and warped by up to 4 %):
-  - it is smoothed: of the contrast of our pass it keeps 0.77 at 0.1 cycles
+  - it is softer: of the contrast of our pass it keeps 0.77 at 0.1 cycles
     per pixel, 0.52 at 0.15, 0.28 at 0.2, 0.12 at 0.25 (red and blue less);
     half the contrast is gone at about 0.15, 1800 dpi worth of detail. Our
     pass with the vendor's settings keeps 0.98, 0.96, 0.91, 0.85 against the
-    default one;
+    default one. This is the film's side, not the vendor's processing: the
+    vendor picture was taken with the strip emulsion down (the owner,
+    2026-12-08), which this scanner does not have in focus, and ours of this
+    day emulsion up; the loss is of the size measured between the two sides
+    with our own passes ("The film the other side up": 0.54, 0.23, 0.09
+    across in red). The row flip of the vendor file is the turned strip. So
+    this comparison says nothing about what the vendor program does to
+    sharpness; that needs its picture of a strip lying emulsion up;
   - it is not cleaner: its noise not shared with our passes is 1.3-1.5 times
     that of one of our passes below 0.1 cycles per pixel (these figures hold
-    to about 30 %) and the same above 0.2, where it has almost no picture left;
+    to about 30 %) and the same above 0.2, where it has almost no picture left
+    (noise of the sensor is added after the lens, so the soft picture does
+    not make it less);
   - red is cut off at 65535 in 4.7 % of its pixels, the clear film; our passes
     cut nothing off;
   - it is not linear in light (a concave tone curve, the slope against ours
@@ -2874,7 +2883,7 @@ cannot be told from the outside.
 
 ## Cold start, step by step
 
-`of135/start.py` is the vendor's start as code; `tests/test_start.py` runs it
+`optiscan/start.py` is the vendor's start as code; `tests/test_start.py` runs it
 against four recordings of the vendor application (three with a holder, one
 without) with the recording standing in for the scanner. Every transfer the
 code makes is the next one in the recording, reads included, and every pause of
@@ -2925,7 +2934,7 @@ read; without a holder it does not arrive.
 
 ### On the scanner, no holder (2026-12-07)
 
-`python -m of135 start`, scanner just switched on, holder out
+`python -m optiscan start`, scanner just switched on, holder out
 (gpio 00, 0x01 = 00, 0x03 = 8f, 0x101 = 40). **[hw]**
 
 - The sequence ran to its end: every reply was one the recordings have. Reg
@@ -3027,9 +3036,9 @@ the load. The start had sent no move; state left: 0x01 = 22, 0x31 = f7,
 
 The vendor driver does not look at that read (`CScanApi::Register`: the
 loader sensor is the only condition for the start-up move) **[mac]**.
-`of135/start.py` now goes on as well; the one transfer that differs is the
+`optiscan/start.py` now goes on as well; the one transfer that differs is the
 write that selects the loader sensor again, 0x32 = 9b for 9f (9b is what the
-vendor writes there with no holder). `python -m of135 eject` is that start
+vendor writes there with no holder). `python -m optiscan eject` is that start
 under another name.
 
 On the scanner, after off and on, about 19:42: reg 0x101 d8, d0 (home sensor), d8
@@ -3071,7 +3080,7 @@ the motor bit (`WaitMotorStop(1500)`). It does not write reg 0x0F. None of the
 recordings has a write of `0f = 00`. **[mac]** The config's `RegStop = 0x3a,0`
 is used by the scan stop and status functions, not by this.
 
-`of135/sequence.py` now stops that way (reg 0x02 read, written back without
+`optiscan/sequence.py` now stops that way (reg 0x02 read, written back without
 bit 4; FEEDL = 1). Tested the same way on 2026-12-07, 0.5 s into the start-up
 move: reg 0x101 read f9 (feed finished) 1 ms after the stop and f8 (motor bit
 clear) after 0.14 s, steady for 3 s, no second count. After: 0x02 = 08,
@@ -3079,11 +3088,11 @@ clear) after 0.14 s, steady for 3 s, no second count. After: 0x02 = 08,
 
 ## Whole session
 
-`of135/session.py` holds every transfer of a vendor session after the holder
+`optiscan/session.py` holds every transfer of a vendor session after the holder
 load as functions: scan set-up, the seven calibration scans, the two shading
 uploads, the pass, the return of the holder, quit. `tests/test_session.py`
-builds the session from the start (`of135/start.py`), the holder load
-(`of135/load.py`) and the measured values of
+builds the session from the start (`optiscan/start.py`), the holder load
+(`optiscan/load.py`) and the measured values of
 each trace (front-end codes, shading tables) and compares it with the trace: all control-OUT transfers, all
 bulk OUT payloads and the size of every image read are equal in both traces,
 4847 and 4851 items.
@@ -3103,14 +3112,14 @@ The offset codes for the dark lines are the second offset result plus 14, 19,
 the config's `LINEDARK` and `PIXELDARK` levels turned into offset steps (see
 "From levels to codes").
 
-`of135/calibrate.py` and `of135/scan.py` run that session as sequences: they
+`optiscan/calibrate.py` and `optiscan/scan.py` run that session as sequences: they
 read what the vendor read, wait as it waited, and work the codes and tables
-out from the data they get (`of135/afe.py`, `of135/shading.py`).
+out from the data they get (`optiscan/afe.py`, `optiscan/shading.py`).
 `tests/test_calibrate.py` and `tests/test_scan.py` play both recordings back
 to them: every transfer equals the recorded one, and the codes they compute
 from the recorded levels are the recorded codes.
 
-On the scanner (2026-12-07, `python -m of135 calibrate` after the holder load
+On the scanner (2026-12-07, `python -m optiscan calibrate` after the holder load
 of the night before, lamp off until then): all five scans answered as in the
 recordings (reg 0x101 dc, cd, ed, fd/bd, dc around each). Black at unit gain
 2513, 2611, 2516 at offset 0x80 and 5119, 5117, 5094 at 0xff, offsets 6, -4,
@@ -3121,7 +3130,7 @@ The author heard no motor; the lamp cannot be seen from outside, the button
 blinked as it does during a scan. Afterwards 0x01 = 02, 0x02 = 00, 0x03 = 20,
 0x101 = d8.
 
-The whole scan on the scanner (2026-12-07, `python -m of135 scan` from the
+The whole scan on the scanner (2026-12-07, `python -m optiscan scan` from the
 state the holder load leaves, a strip of six colour negatives in the holder):
 it ran to the end at the first attempt. Gain codes 46, 37, 43, offsets 15,
 20, 18 for the dark lines and 24, 32, 28 for the pass; 36219 lines of 36219
@@ -3137,7 +3146,7 @@ afterwards.
 A scan with motor power off (the seven calibration scans) is refused unless
 the run itself wrote reg 0x02 = 00 last. If the image data stops during the
 pass or the holder is not back 25 s after the last data, the motor stop of
-"Motor stop" is sent. `of135/frames.py` cuts the stored pass into pictures
+"Motor stop" is sent. `optiscan/frames.py` cuts the stored pass into pictures
 (see "Image data").
 
 End of the pass: `0x8d` (index 0, data 00), `03 = 20`, `01 = 22`; the chip then
@@ -3147,7 +3156,7 @@ follow every move (`36 = fc`, `3a = 00`, `36 = fc`, `33 = 0e`).
 
 ### Quit after a scan
 
-`of135/quit.py` (`python -m of135 quit`) is the end of both recordings as a
+`optiscan/quit.py` (`python -m optiscan quit`) is the end of both recordings as a
 sequence: `03 = 00` twice, 0x31 f7 written back as 77, the sensor block
 (`32 = 9d`, `36 = fc`, `33 = 8e`, `32 = 9f`) with reg 0x101 reading f8
 throughout, `09 = 08`, `02 = 18` with 3090 steps, the fast table of the scan
@@ -3176,12 +3185,12 @@ in, and no load follows that one. **[hw] [cfg]**
 Pushed in with the scanner initialised and no application running, the holder
 is not moved by the scanner itself (see "On the scanner, no holder"). **[hw]**
 
-`of135/load.py` is the load as code; `tests/test_load.py` runs it against the
+`optiscan/load.py` is the load as code; `tests/test_load.py` runs it against the
 two recordings of a scan the same way as the start, reads and pauses included.
 **[trace]**
 
-Run on the scanner 2026-12-07 after `of135 start` (which found one byte 08 on
-the interrupt endpoint and read it): `of135 load` waited, the owner pushed the
+Run on the scanner 2026-12-07 after `optiscan start` (which found one byte 08 on
+the interrupt endpoint and read it): `optiscan load` waited, the owner pushed the
 holder in, the byte 08 came, and both moves ran: forward 1.666 s (vendor
 1.666), back 1.165 s (vendor 1.11 and 1.12) with the sensor bit back after
 1.044 s (vendor 0.99 and 1.01). Reg 0x101 went d8, d9, d1, f1, f0, d1, d9, d8,
@@ -3284,13 +3293,13 @@ start with a holder (the holder taken out since, nothing listening in between),
 the interrupt endpoint returned 08 at once and then nothing for 3 s. **[hw]**
 Whether that byte was the one from the start or one from taking the holder out
 is not known. The vendor's listening thread reads the byte of the start right
-away; `of135 start` therefore empties the endpoint when it is done, so that
-`of135 load` does not take an old byte for a push. `load` also reads the
+away; `optiscan start` therefore empties the endpoint when it is done, so that
+`optiscan load` does not take an old byte for a push. `load` also reads the
 scanner's state again after the signal and before its first write.
 
 ## Our init, first writes (2026-12-07)
 
-`python -m of135 init` sends the vendor's first block (soft reset `0x0e = 00`,
+`python -m optiscan init` sends the vendor's first block (soft reset `0x0e = 00`,
 base table, 0x114/0x115, two `0x8c` requests, 0x0b/0x13/0x0b, 0x0a, eight AFE
 writes), then `0x03 = 00` and `0x02 = 58`, the values the vendor keeps while
 idle. `tests/test_init.py` checks the block against the trace byte for byte.
@@ -3312,15 +3321,15 @@ Result on the scanner, started from a cold state (reg 0x01 = 00, 0x101 = 48):
 The scanner reports no holder position; the driver counts motor steps from a
 known start. A wrong move can drive the holder against the end of its travel.
 **[135i]** This project sends register writes only through a guard
-(`of135/usbio.py`, `check_no_motion`) that refuses a motor start (reg 0x0F), a
+(`optiscan/usbio.py`, `check_no_motion`) that refuses a motor start (reg 0x0F), a
 scan start (reg 0x01 bit 0) and the SPI flash and reset requests unless the
 caller names the write as a start. The sequences that do: the start-up move of
-`of135/start.py`, the two moves of `of135/load.py`, and the scans of
-`of135/calibrate.py` and `of135/scan.py` (only the pass has motor power on).
+`optiscan/start.py`, the two moves of `optiscan/load.py`, and the scans of
+`optiscan/calibrate.py` and `optiscan/scan.py` (only the pass has motor power on).
 
 ### Unwanted motor run, 2026-12-07
 
-`python -m of135 startup-move` (the command of that day, since replaced by
+`python -m optiscan startup-move` (the command of that day, since replaced by
 `start`) was run with the holder out. State read before any
 write: gpio 01, 0x01 = 22, 0x31 = ff, 0x32 = 9b, **0x101 = d0** (initialised earlier
 by our own `init` with a holder in and not switched off since; loader sensor bit
@@ -3386,7 +3395,7 @@ holder still in.
 
 Rule since then: no register is written unless the scanner is in its power-on
 state (gpio 00, 0x01 = 00, 0x03 = 8f, 0x101 = 48 or 40). `start` checks this
-before its first write (`cold_state_problem` in `of135/start.py`), and the
+before its first write (`cold_state_problem` in `optiscan/start.py`), and the
 sequence itself stops before any write if reg 0x03 does not read 8f; run
 against the recording of the vendor's faulty restart it sends nothing. `init`
 also wants the loader sensor bit set (`why_not_writable`), the only state it

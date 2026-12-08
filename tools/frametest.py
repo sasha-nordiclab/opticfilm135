@@ -1,4 +1,4 @@
-"""Read the passes of `of135 frametest` (of135/frametest.py): for every
+"""Read the passes of `optiscan frametest` (optiscan/frametest.py): for every
 exposure the noise, the places past the converter's range and the level
 against the first pass, per channel; and whether two passes fall on the same
 pixels.

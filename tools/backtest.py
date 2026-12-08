@@ -1,4 +1,4 @@
-"""Read the passes of `of135 backtest` (of135/backtest.py): did a pass run
+"""Read the passes of `optiscan backtest` (optiscan/backtest.py): did a pass run
 backwards over the lines of the first, and how well does it fall on the same
 pixels?
 

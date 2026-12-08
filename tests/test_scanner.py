@@ -13,7 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 import scanner  # noqa: E402
-from of135 import driver, frames, session  # noqa: E402
+from optiscan import driver, frames, session  # noqa: E402
 
 LINES = 400
 OPTS = {"dpi": 300, "exposure": 1, "mirror": False}
@@ -141,7 +141,7 @@ class Scanning(Base):
     def test_wide_pass_gives_strip_rows_of_the_same_width_and_is_developed(self):
         """A pass at sensor speed 1: lines of 62208 bytes, progress in lines,
         the rows brought together before the scan is offered."""
-        import of135.picture.wide as wide
+        import optiscan.picture.wide as wide
         n, seen, order = 40, {}, []
         data = np.random.default_rng(2).integers(0, 65536, (n, 2 * frames.WIDTH, 3), dtype="<u2")
 

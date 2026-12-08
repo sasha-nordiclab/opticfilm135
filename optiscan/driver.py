@@ -1,5 +1,5 @@
 """The driver as a program calls it: the checks and the sequences of `start`,
-`load`, `scan` and `quit` (of135/__main__.py prints them for the command
+`load`, `scan` and `quit` (optiscan/__main__.py prints them for the command
 line), returning data and printing nothing.
 
 Nothing here changes what is sent to the scanner. Each method reads the same
@@ -41,7 +41,7 @@ STATUS_BITS = (
     ("motor running (MOTORENB)", 0x01),
 )
 
-WAIT_SLICE_SECONDS = 0.5  # one read of the interrupt endpoint (of135/load.py reads it for 500 ms)
+WAIT_SLICE_SECONDS = 0.5  # one read of the interrupt endpoint (optiscan/load.py reads it for 500 ms)
 
 
 class Refused(Exception):
@@ -120,7 +120,7 @@ class ScanOptions(NamedTuple):
     exposure: int = scan_seq.EXPOSURE
     dpi: int = 3600
     after_pass: bool = False
-    sensor_speed: int = 2  # 1: of135/widescan.py, lines of 10368 pixels in sensor.raw
+    sensor_speed: int = 2  # 1: optiscan/widescan.py, lines of 10368 pixels in sensor.raw
     motor_current: int | None = None  # a trial: Scan.pass_current
 
 
@@ -193,7 +193,7 @@ class Driver:
             self._lock.release()
 
     def start(self) -> dict:
-        """The cold start of of135/start.py, for a scanner just switched on."""
+        """The cold start of optiscan/start.py, for a scanner just switched on."""
         self._enter(True)
         try:
             io, rq = self.io, start_seq.BREQUEST
@@ -234,7 +234,7 @@ class Driver:
         return False
 
     def load(self, wait_seconds: float) -> dict:
-        """The holder load of of135/load.py; waits for the holder to be pushed in."""
+        """The holder load of optiscan/load.py; waits for the holder to be pushed in."""
         self._enter(True)
         try:
             io, rq = self.io, start_seq.BREQUEST
@@ -265,12 +265,12 @@ class Driver:
             self._lock.release()
 
     def scan(self, out: Path, options: ScanOptions = ScanOptions(), on_data=None) -> dict:
-        """The scan of of135/scan.py up to the files of the pass: pass.raw and
+        """The scan of optiscan/scan.py up to the files of the pass: pass.raw and
         the calibration .bin files in `out`. The frames are cut by the caller
-        (of135/frames.py). With `options.sensor_speed` 1 the pass is that of
-        of135/widescan.py: the file is sensor.raw, lines of 10368 pixels as the
+        (optiscan/frames.py). With `options.sensor_speed` 1 the pass is that of
+        optiscan/widescan.py: the file is sensor.raw, lines of 10368 pixels as the
         sensor gives them, with sensor.json beside it, and
-        of135/picture/wide.py makes pass.raw of it (the caller's to run). The
+        optiscan/picture/wide.py makes pass.raw of it (the caller's to run). The
         result is the run's, with "raw", "line_bytes", "lines" (the
         lines of the pass in pass.raw; the calibration lines are in
         "calibration_lines"), "of_lines" and "after".
@@ -334,7 +334,7 @@ class Driver:
             self._lock.release()
 
     def quit(self) -> dict:
-        """The quit move of of135/quit.py: the holder out, the scanner to standby."""
+        """The quit move of optiscan/quit.py: the holder out, the scanner to standby."""
         self._enter(True)
         try:
             io, rq = self.io, start_seq.BREQUEST

@@ -13,7 +13,7 @@ and 2026-12-07-full-strip-3600); tests/test_load.py replays both. In the second
 the vendor switched the lamp on with the load and rewrote the whole register
 table for it; `lamp_on` reproduces that, the default is the first recording.
 
-The moves are made in the step of of135/moves.py (the vendor's half steps in
+The moves are made in the step of optiscan/moves.py (the vendor's half steps in
 the replays, eighth steps in the commands; `--half-step-moves`): reg 0xa0, the
 ramp 0xae/0xaf, the feed lengths and the tables change with it, nothing else.
 
@@ -24,7 +24,7 @@ not verified on this scanner.
 
 Run on the scanner once (2026-12-07), with the times of the recordings. It is
 only for a scanner left by the cold start
-with a holder (of135/start.py); `after_start_problem` checks that.
+with a holder (optiscan/start.py); `after_start_problem` checks that.
 """
 
 from __future__ import annotations

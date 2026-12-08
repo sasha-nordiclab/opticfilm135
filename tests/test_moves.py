@@ -1,4 +1,4 @@
-"""The step size of the fast holder moves (of135/moves.py): the vendor's half
+"""The step size of the fast holder moves (optiscan/moves.py): the vendor's half
 steps leave every sequence as recorded, eighth steps change the step select,
 the ramp, the feed length and the table, and nothing else. No recording has an
 eighth-step move; these tests pin down what is sent against a model."""
@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from of135 import __main__ as cli
-from of135 import load, moves, motor_tables, quit, scan, sequence, start
+from optiscan import __main__ as cli
+from optiscan import load, moves, motor_tables, quit, scan, sequence, start
 from test_framescan import PASSES, Model as ScanModel
 from test_load import Model as LoadModel
 from test_quit import Model as QuitModel
@@ -223,11 +223,11 @@ class ScanAndFrames(unittest.TestCase):
 
 class ShortestMove(unittest.TestCase):
     def test_framescan_ramp_is_the_vendor_one(self):
-        from of135 import framescan
+        from optiscan import framescan
         self.assertEqual(framescan.RAMP_STEPS, moves.VENDOR_RAMP)
 
     def test_shortest_frame_move_keeps_both_ramps(self):
-        from of135 import framescan
+        from optiscan import framescan
         for value in (moves.HALF, moves.EIGHTH):
             select(self, value)
             steps = moves.feed_steps(framescan.feed_steps(framescan.LEAST_FIRST_LINE))

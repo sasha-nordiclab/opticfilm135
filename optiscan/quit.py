@@ -4,12 +4,12 @@ BACKSCAN set, standby.
 
 Written from the two recordings of a scan; tests/test_quit.py replays both,
 reads and pauses included. The move is the driver's `HolderHomeCarriage`, the
-same as the start-up move of of135/start.py, with the step count and the table
-the driver has after a scan. It follows a whole scan (of135/scan.py);
+same as the start-up move of optiscan/start.py, with the step count and the table
+the driver has after a scan. It follows a whole scan (optiscan/scan.py);
 `after_scan_problem` checks that. The three clear-halt requests the vendor
 sends last are left out.
 
-The move is made in the step of of135/moves.py (half steps as recorded, eighth
+The move is made in the step of optiscan/moves.py (half steps as recorded, eighth
 steps in the commands; `--half-step-moves`).
 
 Run on the scanner once, 2026-12-07: the move took 0.915 s and brought the

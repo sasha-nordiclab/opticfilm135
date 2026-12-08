@@ -4,7 +4,7 @@ their neighbours all the way down a pass.
     python3 tools/stripes.py local/scans/<time>/pass.raw [another pass.raw ...]
 
 Needs numpy (the system python3 has it). Nothing here talks to the scanner.
-How the streaks are found and corrected: of135/picture/stripes.py.
+How the streaks are found and corrected: optiscan/picture/stripes.py.
 
 Printed: how strong the streaks are (rms and the worst pixels, per cent of
 the level) and, with several passes, how alike their streaks are: streaks of
@@ -20,8 +20,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from of135 import frames  # noqa: E402
-from of135.picture.stripes import EDGE, MOST, streaks  # noqa: E402
+from optiscan import frames  # noqa: E402
+from optiscan.picture.stripes import EDGE, MOST, streaks  # noqa: E402
 
 
 def load(path: Path) -> tuple[np.ndarray, int]:

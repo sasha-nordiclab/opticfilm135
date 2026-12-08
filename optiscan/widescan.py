@@ -6,9 +6,9 @@ whole; its parts have been, one by one:
   sensor speed 1 (`calibrate --sensor-speed 1`, 2026-12-07);
 - a pass at speed 1 read without the shading table, 1600 lines at the vendor's
   line period, and the registers of speed 2 written back afterwards
-  (of135/speedtest.py, 2026-12-08);
+  (optiscan/speedtest.py, 2026-12-08);
 - lines without the motor at a longer line period, lamp off and lamp on
-  (Scan._still_lines: of135/sweep.py and the dark lines of a longer exposure,
+  (Scan._still_lines: optiscan/sweep.py and the dark lines of a longer exposure,
   2026-12-07, all at speed 2).
 
 What no run has had yet: the lines without the motor at speed 1 (64 lines of
@@ -16,19 +16,19 @@ What no run has had yet: the lines without the motor at speed 1 (64 lines of
 pass at speed 1 longer than 1600 lines or at a longer line period, and `quit`
 right after the registers of speed 2 are written back.
 
-`WideFramePasses` is the scan frame by frame (of135/framescan.py) made the
+`WideFramePasses` is the scan frame by frame (optiscan/framescan.py) made the
 same way: one calibration, the dark lines once for every exposure of the plan,
 the open light once, then per frame the fast move, the pass and the chip's
 return, and the registers of speed 2 at the end. Forward passes with the
 chip's return only: a pass backwards would see the two rows in the other
-order. Not run on the scanner; of135/speedtest.py ran one such pass of 1600
+order. Not run on the scanner; optiscan/speedtest.py ran one such pass of 1600
 lines.
 
 The chip's shading table has 5184 entries, and where it would keep one of
 twice the length is not known. So nothing is uploaded and every scan is read
 with scan mode 03 (no shading): 64 dark lines at the vendor's line period, 64
 more at the line period of the pass if that is longer, 64 lines of open light,
-then the pass. of135/picture/wide.py does afterwards what the chip's table
+then the pass. optiscan/picture/wide.py does afterwards what the chip's table
 does in the vendor's scan, with the same arithmetic, and brings the two rows
 of the sensor to the same line.
 
@@ -144,7 +144,7 @@ class WideFramePasses(Wide, FramePasses):
 
 
 def info(run) -> dict:
-    """What of135/picture/wide.py needs to know of a run: the files of the
+    """What optiscan/picture/wide.py needs to know of a run: the files of the
     still lines and the counts open light at the vendor's line period is
     brought to, per channel. At the top those of the run's own exposure, under
     "by_exposure" those of every exposure it has dark lines for (a scan frame

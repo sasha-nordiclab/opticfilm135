@@ -21,7 +21,7 @@ Not a vendor sequence. Run on the scanner once, 2026-12-08 (docs/protocol.md,
   under black cover). The run ends with the registers of speed 2, as every
   vendor session, so that `quit` finds the state it checks for.
 
-Everything else is the scan frame by frame (of135/framescan.py): one
+Everything else is the scan frame by frame (optiscan/framescan.py): one
 calibration, per pass the fast move, the pass, the chip's own return. No dark
 or white lines and no shading upload.
 
@@ -45,7 +45,7 @@ from .scan import LINEDARK
 
 NO_SHADING = {"001=22": "001=02"}
 # The line of the pass at speed 1: session.SPEED1_LINE's window and MAXWD
-# (its reg 0x2b is the pass's own, of135/scan.py buffer_select).
+# (its reg 0x2b is the pass's own, optiscan/scan.py buffer_select).
 WIDE = {**NO_SHADING, "086=14 087=63": "086=28 087=a3", "029=34 02a=97": "029=3e 02a=b7"}
 SPEED1_LINE_BYTES = session.SPEED1_LINE_PIXELS * 6
 SPEEDS = (1, 2)  # the order of the passes

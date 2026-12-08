@@ -4,8 +4,8 @@ vendor driver did in the two recordings of a scan."""
 import unittest
 from pathlib import Path
 
-from of135 import load, motor_tables, sequence, start
-from of135.usbio import check_no_motion
+from optiscan import load, motor_tables, sequence, start
+from optiscan.usbio import check_no_motion
 from trace_io import TraceIo, interrupts
 
 CAPTURES = Path(__file__).parent.parent / "captures"

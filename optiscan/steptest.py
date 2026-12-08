@@ -11,7 +11,7 @@ From the state the holder load leaves (lamp off), two moves:
    the step count doubles and the step period halves, which is what the
    driver's own arithmetic gives for that step select. The table is built as
    the driver builds the scan table: its curve, cut off at the pass period.
-2. reg 0xa0 back to 09, then the second load move unchanged (of135/load.py):
+2. reg 0xa0 back to 09, then the second load move unchanged (optiscan/load.py):
    back until the home sensor bit returns.
 
 `sensor_back_seconds` of the second move tells how far the first one went:

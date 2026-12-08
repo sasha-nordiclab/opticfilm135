@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from of135 import frames
+from optiscan import frames
 
 BLOCK = 256        # lines of a pass at 3600 in a block
 STEP = 3           # every third line of a block is read

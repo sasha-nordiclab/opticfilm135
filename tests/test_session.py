@@ -4,9 +4,9 @@ import re
 import unittest
 from pathlib import Path
 
-from of135 import load, session, shading, start
-from of135.sequence import Bulk, Write
-from of135.usbio import MotionRefused, check_no_motion
+from optiscan import load, session, shading, start
+from optiscan.sequence import Bulk, Write
+from optiscan.usbio import MotionRefused, check_no_motion
 from trace_io import TraceIo, interrupts
 
 CAPTURES = Path(__file__).parent.parent / "captures"

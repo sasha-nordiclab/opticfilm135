@@ -7,8 +7,8 @@ import struct
 import unittest
 from array import array
 
-from of135 import __main__ as cli
-from of135 import calibrate, frames, scan, session
+from optiscan import __main__ as cli
+from optiscan import calibrate, frames, scan, session
 
 W = frames.WIDTH
 

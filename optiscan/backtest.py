@@ -7,7 +7,7 @@ the scanner"): data came at the first attempt, the holder moved backwards, the
 chip went on to the home sensor afterwards; the turned-round backward pass
 lies on the forward one at a shift of 75 lines, equal in the channels, drifting
 by about 9 lines over 1200. It is the scan frame by
-frame (of135/framescan.py) with two passes over the same lines and one
+frame (optiscan/framescan.py) with two passes over the same lines and one
 calibration:
 
 1. pass 0 as framescan has it: the fast move to `first_line`, the pass of
@@ -26,7 +26,7 @@ What is not known:
 - the cause of the 75 lines (backlash, lines of the ramp, or both) and of the
   drift; whether the shift repeats from run to run;
 - the offsets between the channels in a backward pass (expected opposite to a
-  forward pass, the 12 lines of of135/frames.py going the other way; not
+  forward pass, the 12 lines of optiscan/frames.py going the other way; not
   measured: tools/backtest.py compares each channel with itself, so the shifts
   it finds are equal);
 - a backward pass starting right where a forward one ended, without the fast

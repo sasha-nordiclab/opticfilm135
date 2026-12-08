@@ -14,8 +14,8 @@ The input is a directory with frame-1.raw, frame-2.raw, ... and passes.json
 whose "passes" list has, per pass, "exposure" and "reverse" (ran backwards).
 Two layouts:
 
-* `of135 backtest`: all passes are of ONE stretch (one group);
-* `of135 scan --plan --per-channel`: each entry also has "frame" (1-based),
+* `optiscan backtest`: all passes are of ONE stretch (one group);
+* `optiscan scan --plan --per-channel`: each entry also has "frame" (1-based),
   "pass_of_frame" (0-based) and maybe "window_pixels"; passes with the same
   "frame" are one group over the same lines (pass 0 forward, then alternately
   backward and forward). Without "frame" all passes are one group.

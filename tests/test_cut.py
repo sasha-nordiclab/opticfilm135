@@ -7,7 +7,7 @@ import unittest
 from array import array
 from pathlib import Path
 
-from of135 import frames
+from optiscan import frames
 
 try:
     import numpy as np
@@ -16,7 +16,7 @@ except ImportError:  # the project's .venv has no numpy
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
     import cut
-    from of135.picture import stripes
+    from optiscan.picture import stripes
 
 W = frames.WIDTH
 LINES = 9000  # reaches past the first window of the holder

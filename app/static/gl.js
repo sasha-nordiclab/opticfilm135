@@ -1,5 +1,5 @@
 // The renderer: one fragment-shader pass draws the wheel (the centre and the
-// sectors) or the whole frame, and the background. The picture maths is the same as of135/picture/chain.py.
+// sectors) or the whole frame, and the background. The picture maths is the same as optiscan/picture/chain.py.
 
 const VERT = `#version 300 es
 in vec2 a;

@@ -3,7 +3,7 @@
 import unittest
 from pathlib import Path
 
-from of135 import shading
+from optiscan import shading
 
 OUT = Path(__file__).parent.parent / "captures/2026-12-06-usbtrace-3600/bulk-out"
 SAMPLES = 5184 * 3

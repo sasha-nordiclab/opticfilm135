@@ -3,7 +3,7 @@ driver sent in the recordings."""
 
 import unittest
 
-from of135 import motor_tables as mt
+from optiscan import motor_tables as mt
 
 
 class CurveGivesTheCapturedTables(unittest.TestCase):

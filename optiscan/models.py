@@ -12,7 +12,7 @@ For the 135i the package only reads (`status`). Every sequence here replays
 what the vendor's driver sent to a 135; the 135i differs in registers that
 are not understood (docs/protocol.md, "The 135i in the vendor driver of
 2025") and in its motor curve, and there is no recording of one. So writes
-to a 135i are refused (of135/usbio.py), with no switch to lift that: a switch
+to a 135i are refused (optiscan/usbio.py), with no switch to lift that: a switch
 would send the 135's tables.
 
 What is here for the 135i is the groundwork: `resolve` gives the registers

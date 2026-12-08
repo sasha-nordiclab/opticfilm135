@@ -1,5 +1,5 @@
-"""The two trials of gain codes and exposure (of135/sweep.py,
-of135/frametest.py) against the model of the scanner in test_framescan.py.
+"""The two trials of gain codes and exposure (optiscan/sweep.py,
+optiscan/frametest.py) against the model of the scanner in test_framescan.py.
 Neither has been run on the scanner: this shows that the sequences hang
 together and what they send, not that the scanner agrees."""
 
@@ -7,8 +7,8 @@ import contextlib
 import io
 import unittest
 
-from of135 import __main__ as cli
-from of135 import frametest, scan, session, sweep
+from optiscan import __main__ as cli
+from optiscan import frametest, scan, session, sweep
 from test_afe import TRACES
 from test_calibrate import image_data
 from test_framescan import DARK3, DARK8, Model

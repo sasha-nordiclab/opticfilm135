@@ -12,9 +12,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from of135 import __main__ as cli
-from of135 import framescan, scan, session, shading, tiff
-from of135.sequence import Aborted
+from optiscan import __main__ as cli
+from optiscan import framescan, scan, session, shading, tiff
+from optiscan.sequence import Aborted
 from test_afe import TRACES
 from test_calibrate import image_data
 from test_scan import DARK, WHITE, block

@@ -5,8 +5,8 @@ import unittest
 import zlib
 from array import array
 
-from of135 import calibrate, frames, meter, preview, scan
-from of135.sequence import Aborted
+from optiscan import calibrate, frames, meter, preview, scan
+from optiscan.sequence import Aborted
 
 W = frames.WIDTH
 LIT = [(302, 728), (750, 1175), (1198, 1623), (1646, 2070), (2094, 2517), (2540, 2964)]

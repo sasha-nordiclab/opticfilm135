@@ -1,4 +1,4 @@
-"""The whole pass at sensor speed 1 (of135/widescan.py) against the model of
+"""The whole pass at sensor speed 1 (optiscan/widescan.py) against the model of
 the scanner of test_speedtest.py. Not run on the scanner: this shows what the
 sequence sends and in which order, not that the scanner agrees. The pass is
 cut to LINES lines (the real one is 36219 lines of 62208 bytes)."""
@@ -10,9 +10,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from of135 import __main__ as cli
-from of135 import scan, session, shading, tiff, widescan
-from of135.speedtest import SPEED2_BACK
+from optiscan import __main__ as cli
+from optiscan import scan, session, shading, tiff, widescan
+from optiscan.speedtest import SPEED2_BACK
 from test_speedtest import SPEED1, SPEED2, Speed1Model
 
 LINES = 40

@@ -6,10 +6,10 @@ and the editor in app/.
 What it does, with the same numbers for every frame of the strip up to step 7,
 so that the frames keep their colour relative to each other:
 
-1. cuts the windows of the holder as `of135 frames` does (of135/frames.py),
+1. cuts the windows of the holder as `optiscan frames` does (optiscan/frames.py),
    and takes out the streaks along the holder: sensor pixels that read
    lighter or darker than their neighbours through the whole pass
-   (of135/picture/stripes.py; `--no-destripe` leaves them in);
+   (optiscan/picture/stripes.py; `--no-destripe` leaves them in);
 2. takes `--black` off (the black level a pass carries; zero for scans made
    with the default levels since the black level was left out of them, about
    1100 / exposure for the ones before, see docs/protocol.md);
@@ -74,7 +74,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from of135 import frames
+from optiscan import frames
 
 from . import stripes
 
@@ -98,7 +98,7 @@ def window(data: np.ndarray, x0: int, x1: int, y0: int, y1: int, dpi: int = fram
     picture = np.stack(
         [data[x0 + shift : x1 + shift, y0:y1, c].T for c, shift in enumerate(frames.shift(dpi))], axis=-1
     ).astype(np.float32)
-    if gains is not None:  # streaks of the sensor, a factor per pixel and colour (of135/picture/stripes.py)
+    if gains is not None:  # streaks of the sensor, a factor per pixel and colour (optiscan/picture/stripes.py)
         stripes.apply(picture, gains[y0:y1])
     rows = len(picture) // across * across
     picture = picture[:rows].reshape(rows // across, across, (x1 - x0) // along, along, 3).mean(axis=(1, 3))

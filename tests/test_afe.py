@@ -7,7 +7,7 @@ the driver then wrote to the front end. The image data is not in git.
 
 import unittest
 
-from of135 import afe
+from optiscan import afe
 
 LINEGAIN = [0x14000] * 3
 LINEDARK = 0x300

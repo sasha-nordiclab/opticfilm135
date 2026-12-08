@@ -7,8 +7,8 @@ import io
 import unittest
 from pathlib import Path
 
-from of135 import __main__ as cli
-from of135 import models, session, tables, usbio
+from optiscan import __main__ as cli
+from optiscan import models, session, tables, usbio
 
 FILES = Path(__file__).resolve().parent.parent / "local/vendor-copy/OpticFilm135i-2.8.8.2"
 HAVE_FILES = all((FILES / m.config).exists() for m in models.MODELS.values())

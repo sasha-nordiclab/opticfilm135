@@ -1,9 +1,9 @@
 """The vendor driver's front-end calibration, step for step: scan set-up and
 five single-line scans, with the gain and offset codes worked out from what
-the scans return (of135/afe.py).
+the scans return (optiscan/afe.py).
 
 Written from the two recordings of a scan; tests/test_calibrate.py replays
-both, reads and pauses included. It follows the holder load (of135/load.py)
+both, reads and pauses included. It follows the holder load (optiscan/load.py)
 and ends where the vendor switches the lamp off for its dark lines (`03 = 20`,
 sent here too, so the lamp is off afterwards).
 

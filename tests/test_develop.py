@@ -1,4 +1,4 @@
-"""The numbers of a strip and the export of a frame (of135/picture/develop.py)
+"""The numbers of a strip and the export of a frame (optiscan/picture/develop.py)
 on made-up data."""
 
 import json
@@ -7,21 +7,21 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from of135 import frames
+from optiscan import frames
 
 try:
     import numpy as np
 except ImportError:  # the project's .venv has no numpy
     np = None
 else:
-    from of135.picture import chain, develop, negative
+    from optiscan.picture import chain, develop, negative
 
 W = frames.WIDTH
 WINDOW = (200, 500, 1000, 1180)  # lines, then pixels of the sensor: 300 x 180 samples
 
 
 def read_tiff(path):
-    """(rows x columns x 3 uint16, as written by of135/tiff.py)."""
+    """(rows x columns x 3 uint16, as written by optiscan/tiff.py)."""
     raw = Path(path).read_bytes()
     at = struct.unpack_from("<L", raw, 4)[0]
     tags = {}
@@ -76,7 +76,7 @@ class WidePass(unittest.TestCase):
 
 
 def stripes_streaks(data):
-    from of135.picture import stripes
+    from optiscan.picture import stripes
     return stripes.streaks(data) is None
 
 

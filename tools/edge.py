@@ -1,5 +1,5 @@
 """Sharpness of the scanner from a pass over a razor blade lying in the holder
-(`of135 scan --open-light --exposure 1`, no film): the edge of the blade is a
+(`optiscan scan --open-light --exposure 1`, no film): the edge of the blade is a
 step from no light to open light in the plane of the film, sharper than
 anything the lens can pass, so the way the step comes out is the scanner's
 own blur, apart from film and camera.

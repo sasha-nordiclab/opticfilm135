@@ -6,7 +6,7 @@ Needs numpy, and Pillow for the preview (not in the project's .venv; the
 system python3 has both). Nothing here talks to the scanner.
 
 The steps (colour balance, density, tone, saturation, contrast) are described
-in of135/picture/negative.py. The same numbers are used for every frame of the
+in optiscan/picture/negative.py. The same numbers are used for every frame of the
 strip up to the tone step, so that the frames keep their colour relative to
 each other.
 
@@ -27,9 +27,9 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from of135 import frames, session, tiff  # noqa: E402
-from of135.picture import stripes  # noqa: E402
-from of135.picture.negative import (  # noqa: E402
+from optiscan import frames, session, tiff  # noqa: E402
+from optiscan.picture import stripes  # noqa: E402
+from optiscan.picture.negative import (  # noqa: E402
     CONTRAST, KNOTS, SATURATION, binned, levels, look, positive, window,
 )
 
@@ -50,7 +50,7 @@ def main(argv=None) -> int:
     parser.add_argument("--contrast", type=float, default=CONTRAST, help="contrast curve of each frame: slope at the middle brightness, 1 leaves the tones as they are (default %(default)s)")
     parser.add_argument("--cmy", default="0,0,0", help="filter pack as on an enlarger, on top of the neutral balance: cyan,magenta,yellow in CC units (10 = density 0.10), may be negative. More of a filter takes that colour out of the picture: 0,10,0 makes it greener, 0,0,10 bluer, 10,0,0 redder; 0,-10,0 more magenta")
     parser.add_argument("--strip-tone", action="store_true", help="the same black and white for every frame: no spreading of each frame from black to white by its own brightness")
-    parser.add_argument("--no-destripe", action="store_true", help="leave the streaks along the holder in (default: taken out, see of135/picture/stripes.py)")
+    parser.add_argument("--no-destripe", action="store_true", help="leave the streaks along the holder in (default: taken out, see optiscan/picture/stripes.py)")
     parser.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lay the other side up")
     parser.add_argument("--frame-levels", action="store_true", help="levels, balance and brightness from each frame alone")
     parser.add_argument("--no-tiff", action="store_true", help="the preview only")

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from of135 import frames, tiff
+from optiscan import frames, tiff
 
 from . import chain, negative
 

@@ -1,4 +1,4 @@
-"""of135/picture/wide.py on small synthetic arrays (16 pixels a line)."""
+"""optiscan/picture/wide.py on small synthetic arrays (16 pixels a line)."""
 
 import json
 import tempfile
@@ -8,15 +8,15 @@ from unittest import mock
 
 import numpy as np
 
-from of135 import shading
-from of135.picture import wide
+from optiscan import shading
+from optiscan.picture import wide
 
 PIXELS, STILL = 16, 8
 TARGETS = [40000.0, 30000.0, 20000.0]
 
 
 def directory_with(sensor, dark, white, dark_white=None, dpi=3600, targets=TARGETS, exposure_dark="dark lines"):
-    """A directory as of135/driver.py leaves it, the still blocks being
+    """A directory as optiscan/driver.py leaves it, the still blocks being
     constant over their lines."""
     d = tempfile.TemporaryDirectory()
     out = Path(d.name)

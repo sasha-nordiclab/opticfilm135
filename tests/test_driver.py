@@ -1,4 +1,4 @@
-"""The driver of of135/driver.py: what it refuses, what it sends (the same as
+"""The driver of optiscan/driver.py: what it refuses, what it sends (the same as
 the sequences it calls), what it reports, and how it is cancelled. The scan
 runs against the model of test_framescan; nothing here touches a scanner."""
 
@@ -12,11 +12,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from of135 import __main__ as cli
-from of135 import driver, load, models, quit, scan, session, widescan
-from of135.picture import wide
-from of135.sequence import Aborted, emergency_stop
-from of135.usbio import ScannerNotFound
+from optiscan import __main__ as cli
+from optiscan import driver, load, models, quit, scan, session, widescan
+from optiscan.picture import wide
+from optiscan.sequence import Aborted, emergency_stop
+from optiscan.usbio import ScannerNotFound
 from test_framescan import Model
 from test_speedtest import front_end_data
 

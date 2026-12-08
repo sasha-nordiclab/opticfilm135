@@ -53,8 +53,8 @@ build them later if installs turn out slow.
 Solved:
 
 - `pyproject.toml` has a build system, package list, console script and a single version
-  (`of135.__version__`, read dynamically).
-- `of135/usbio.py` no longer needs `libusb-package`: it uses it if installed (extra
+  (`optiscan.__version__`, read dynamically).
+- `optiscan/usbio.py` no longer needs `libusb-package`: it uses it if installed (extra
   `bundled-libusb`), else pyusb's lookup, else `/opt/homebrew/lib` and `/usr/local/lib`.
   The formula has no `libusb-package` resource and relies on `depends_on "libusb"`.
 - `optiscan --version` exists; the formula test uses it.
@@ -65,7 +65,7 @@ Remaining:
   and use `__file__`-relative paths (`app/static`), so they do not work from an installed
   wheel. The formula installs only the `optiscan` driver and its commands. Packaging them
   would mean installing into `pkgshare`/`libexec` or restructuring; not done.
-- `numpy` (of135/picture, app, tools), Pillow and scipy are in extras (`picture`, `editor`),
+- `numpy` (optiscan/picture, app, tools), Pillow and scipy are in extras (`picture`, `editor`),
   not in the formula; `optiscan` core commands do not need them. Adding them means
   `depends_on "numpy"` and resources, untested.
 - Nothing here was installed or built: the formula only passed `ruby -c`; resource

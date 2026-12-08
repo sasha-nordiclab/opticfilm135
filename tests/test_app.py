@@ -1,4 +1,4 @@
-"""The picture maths and the ring of the editor (of135/picture/chain.py) on made-up data."""
+"""The picture maths and the ring of the editor (optiscan/picture/chain.py) on made-up data."""
 
 import unittest
 
@@ -7,8 +7,8 @@ try:
 except ImportError:  # the project's .venv has no numpy
     np = None
 else:
-    from of135.picture import chain
-    from of135.picture import negative as positive
+    from optiscan.picture import chain
+    from optiscan.picture import negative as positive
 
 
 @unittest.skipIf(np is None, "numpy is not installed")

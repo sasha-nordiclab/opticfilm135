@@ -1,6 +1,6 @@
 """The scanner side of the film scanner application: no HTTP in here.
 
-A Station owns one Driver (of135/driver.py), or a SimulatedDriver, and one
+A Station owns one Driver (optiscan/driver.py), or a SimulatedDriver, and one
 worker thread. The worker runs one job at a time and all USB access happens
 on it. The page polls snapshot() and strip_rows(). A job runs exactly the one
 driver method its button names: nothing is chained, and nothing is sent to
@@ -22,9 +22,9 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from of135 import frames, scan as scan_seq, session  # noqa: E402
-from of135.driver import Busy, Driver, Refused, ScanOptions, Stopped, VendorAppRunning  # noqa: E402
-from of135.usbio import ScannerNotFound  # noqa: E402
+from optiscan import frames, scan as scan_seq, session  # noqa: E402
+from optiscan.driver import Busy, Driver, Refused, ScanOptions, Stopped, VendorAppRunning  # noqa: E402
+from optiscan.usbio import ScannerNotFound  # noqa: E402
 
 SCANS = ROOT / "local" / "scans"
 STRIP_PIXELS = 43          # every 43rd pixel of the sensor, as app/server.py's strip
@@ -306,7 +306,7 @@ class Station:
         if result is not None and speed == 1:
             self._say("Bringing the rows together...")
             try:
-                from of135.picture import wide  # numpy; the rest of the station does not need it
+                from optiscan.picture import wide  # numpy; the rest of the station does not need it
 
                 wide.develop(out, report=lambda text: None)
             except Exception as e:

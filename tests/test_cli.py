@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from of135 import __main__ as cli
-from of135 import scan
+from optiscan import __main__ as cli
+from optiscan import scan
 
 
 def session(codes: dict) -> tuple[int, list]:
@@ -223,7 +223,7 @@ class PerChannel(unittest.TestCase):
             path = self.plan(d, sweep=False)
             with self.assertRaises(ValueError) as e:
                 cli.plan_sweeps(path)
-            self.assertIn("of135 meter", str(e.exception))
+            self.assertIn("optiscan meter", str(e.exception))
             self.assertIn(d, str(e.exception))
             self.assertEqual(len(cli.plan_sweeps(path, [2, 3, 3])), 4)
 

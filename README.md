@@ -60,10 +60,10 @@ scanner's state and sends nothing if it is not the state the step was tested
 from.
 
 ```bash
-.venv/bin/python -m of135 status   # read-only, any time
-.venv/bin/python -m of135 start    # scanner just switched on; brings the holder to the slot if one is in
-.venv/bin/python -m of135 load     # waits for the holder to be pushed in, then draws it in
-.venv/bin/python -m of135 scan     # calibration, pass, holder back; writes local/scans/<time>/; then the holder comes out and the scanner goes to standby
+.venv/bin/python -m optiscan status   # read-only, any time
+.venv/bin/python -m optiscan start    # scanner just switched on; brings the holder to the slot if one is in
+.venv/bin/python -m optiscan load     # waits for the holder to be pushed in, then draws it in
+.venv/bin/python -m optiscan scan     # calibration, pass, holder back; writes local/scans/<time>/; then the holder comes out and the scanner goes to standby
 ```
 
 `scan` makes its passes, and every fast holder move (`start`, `load`, `quit`,
@@ -74,7 +74,7 @@ and the moves and the passes frame by frame (`scan --plan`), all gave the same
 frames at the same places; a whole pass with the return in eighth steps, the
 passes backwards and the load with the lamp on have not been run this way. `scan --half-steps` makes the pass as the vendor does,
 `scan --quarter-steps` is the default of before, and the global
-`--half-step-moves` (before the command, e.g. `python -m of135
+`--half-step-moves` (before the command, e.g. `python -m optiscan
 --half-step-moves load`) makes the moves as the vendor does. Steps finer than
 an eighth do not work on this scanner, and the motor current registers make no
 audible difference.
@@ -106,7 +106,7 @@ once.
 Plustek's exposure (17 s and the way back), the holder left inside, and then
 for every frame the thinnest and the densest place and the longest exposure
 the film can take before its thinnest place runs out of the converter's range
-(`of135/meter.py`; `meter <pass.raw>` does the same for a stored pass). The
+(`optiscan/meter.py`; `meter <pass.raw>` does the same for a stored pass). The
 exposure is the one thing a pass can be given: there is one lamp and one line
 period for the three colours, and the gains of the front end do not change the
 noise. It also writes `preview.png`, the frames turned positive roughly, to
@@ -115,7 +115,7 @@ the state the prescan leaves; `scan --after-pass --plan <prescan directory>`
 scans frame by frame instead, each frame with the exposure of the plan
 (`--exposures 3,3,6,3,3,8` to give them by hand): one calibration, then for
 every frame a fast move to it, a pass over it alone and the return of the
-holder (`of135/framescan.py`; not a sequence of Plustek's). On the one strip
+holder (`optiscan/framescan.py`; not a sequence of Plustek's). On the one strip
 measured so far the exposure that cuts nothing off is the same for every
 frame, because the deep shadows of every picture are clear film. Neither `prescan` nor a second scan without a
 new load has been run on the scanner yet, and no recording has a second scan.
@@ -143,7 +143,7 @@ the holder inside; `quit` then brings it out.
 Or all of it in one go, with the scanner just switched on:
 
 ```bash
-.venv/bin/python -m of135 session  # start, load (push the holder in when asked), scan, quit
+.venv/bin/python -m optiscan session  # start, load (push the holder in when asked), scan, quit
 ```
 
 Switch the scanner off and on before the next `start`: the start-up registers
@@ -153,10 +153,10 @@ sent to a scanner that is already initialised can run the motor on their own
 Other commands:
 
 ```bash
-.venv/bin/python -m of135 init       # start-up registers only, no motion
-.venv/bin/python -m of135 calibrate  # after load: front-end calibration only, nothing moves; no scan can follow it
-.venv/bin/python -m of135 frames local/scans/<time>/pass.raw   # cut a stored pass again, no scanner
-.venv/bin/python -m of135 meter local/scans/<time>/pass.raw    # frames of a stored pass and the exposure they can take, no scanner
+.venv/bin/python -m optiscan init       # start-up registers only, no motion
+.venv/bin/python -m optiscan calibrate  # after load: front-end calibration only, nothing moves; no scan can follow it
+.venv/bin/python -m optiscan frames local/scans/<time>/pass.raw   # cut a stored pass again, no scanner
+.venv/bin/python -m optiscan meter local/scans/<time>/pass.raw    # frames of a stored pass and the exposure they can take, no scanner
 .venv/bin/python -m unittest discover -s tests
 ```
 
@@ -165,30 +165,30 @@ scanner off and on before trying again.
 
 ## Contents
 
-- `of135/usbio.py`: USB transport and the motion guard
-- `of135/init.py`, `of135/tables.py`: start-up sequence and register tables
-- `of135/sequence.py`: what the sequences share: replies checked against the
+- `optiscan/usbio.py`: USB transport and the motion guard
+- `optiscan/init.py`, `optiscan/tables.py`: start-up sequence and register tables
+- `optiscan/sequence.py`: what the sequences share: replies checked against the
   recordings, motor start with limits, motor stop
-- `of135/start.py`, `of135/motor_tables.py`: the vendor's cold start with its
+- `optiscan/start.py`, `optiscan/motor_tables.py`: the vendor's cold start with its
   start-up move
-- `of135/load.py`: the vendor's holder load
-- `of135/afe.py`: gain and offset codes of the analog front end from measured
+- `optiscan/load.py`: the vendor's holder load
+- `optiscan/afe.py`: gain and offset codes of the analog front end from measured
   levels
-- `of135/shading.py`: shading tables from the dark and white lines
-- `of135/session.py`: every transfer of a vendor scan session after the holder
+- `optiscan/shading.py`: shading tables from the dark and white lines
+- `optiscan/session.py`: every transfer of a vendor scan session after the holder
   load, checked against two traces
-- `of135/calibrate.py`, `of135/scan.py`: that session as sequences that read the
+- `optiscan/calibrate.py`, `optiscan/scan.py`: that session as sequences that read the
   scanner's answers: calibration, shading, pass, return of the holder
-- `of135/quit.py`: what the vendor does on quit after a scan (one holder move,
+- `optiscan/quit.py`: what the vendor does on quit after a scan (one holder move,
   standby)
-- `of135/meter.py`: the frames of a prescan measured, and the exposure the
+- `optiscan/meter.py`: the frames of a prescan measured, and the exposure the
   film can take
-- `of135/preview.py`: a small positive picture of a prescan
-- `of135/framescan.py`: a scan frame by frame, each frame with its own
+- `optiscan/preview.py`: a small positive picture of a prescan
+- `optiscan/framescan.py`: a scan frame by frame, each frame with its own
   exposure
-- `of135/frames.py`, `of135/tiff.py`: the windows of the holder cut out of a
+- `optiscan/frames.py`, `optiscan/tiff.py`: the windows of the holder cut out of a
   pass and written as 16-bit TIFF
-- `of135/__main__.py`: the commands
+- `optiscan/__main__.py`: the commands
 - `tests/`: every sequence compared with the vendor traces (`trace_io.py` plays a
   recording back in place of the scanner); guard tests
 - `tools/vendor_config.py`: decodes the vendor's per-model config file

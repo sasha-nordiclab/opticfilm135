@@ -4,7 +4,7 @@ the vendor driver did at the end of the two recordings of a scan."""
 import unittest
 from pathlib import Path
 
-from of135 import motor_tables, quit, sequence, session
+from optiscan import motor_tables, quit, sequence, session
 from test_session import flatten
 from trace_io import TraceIo
 
