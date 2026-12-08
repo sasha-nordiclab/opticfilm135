@@ -47,7 +47,7 @@ import time
 from . import afe, session
 from .calibrate import PAUSE_SETTLE, STATUS_IDLE
 from .framescan import FramePasses
-from .scan import FLAT, LINEDARK, LPERIOD, PAUSE_LAMP_DARK, QUARTER, Scan
+from .scan import DEFAULT_STEPS, FLAT, LINEDARK, LPERIOD, PAUSE_LAMP_DARK, Scan
 from .sequence import REG_STATUS
 from .speedtest import REG32_SPEED1, REG32_SPEED2, SPEED2_BACK, WIDE
 
@@ -103,7 +103,7 @@ def pass_offsets(result: dict) -> list:
 
 class WideScan(Wide, Scan):
     def __init__(self, io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
-                 step_select: int = QUARTER, levels=FLAT, exposure: int = 1, dpi: int = 3600, after_pass: bool = False):
+                 step_select: int = DEFAULT_STEPS, levels=FLAT, exposure: int = 1, dpi: int = 3600, after_pass: bool = False):
         """As scan.Scan; `sink` gets lines of 62208 bytes, as the sensor gives
         them. `levels` may not be None (the vendor's)."""
         if levels is None:

@@ -92,7 +92,7 @@ class TheTwoPasses(unittest.TestCase):
         self.assertEqual(ones[-2:], [0x02, 0x03])
         self.assertEqual((wide[0x86], wide[0x87], wide[0x29], wide[0x2A]), (0x28, 0xA3, 0x3E, 0xB7))
         # reg 0x2b from the lines taken while the motor comes up to speed, for lines of 62208 bytes
-        table = scan.scan_table(scan.QUARTER, 1, 3600)
+        table = scan.scan_table(scan.DEFAULT_STEPS, 1, 3600)
         want = scan.buffer_select(table, wide_lperiod := self.model.passes[0]["lperiod"], 62208)
         self.assertEqual(wide[0x2B], want)
         self.assertEqual(wide_lperiod, 14000)

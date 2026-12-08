@@ -2560,6 +2560,61 @@ pass above. **[hw]**
   0.93 after `of135/picture/wide.py`, the level of even over odd pixels
   1.000, 0.999, 1.004. The pictures were not looked at.
 
+#### A quieter motor on the scanner (2026-12-08)
+
+The owner finds the hum of the pass the main nuisance of the scanner. Two
+things were tried: a finer step and less motor current. **[hw]**
+
+- Registers: reg 0xa0 bits 0-2 are the step select of the pass (STEPSEL),
+  bits 3-5 that of fast moves (FSTPSEL); 1 is a half step (the vendor's only
+  value), 2 a quarter, 3 an eighth. Reg 0x3b bits 6-7 are VRSCAN, bits 2-3
+  VRMOVE (the motor reference voltage for the pass and for fast moves); the
+  vendor writes 3 in both (reg 0x3b = ff).
+- Short moves with `steptest` (`of135/steptest.py`: 6.35 mm forward at the
+  speed of the pass, then back to the home sensor; it uses the fast-move step
+  select and so VRMOVE), each run twice, after `load`:
+  - half: forward 5.082 s, home sensor back after 0.442 s.
+  - quarter: forward 5.061 s, sensor back after 0.442-0.444 s.
+  - eighth (reg 0xa0 = 19): forward 5.051 s, sensor back after 0.442-0.444 s.
+  - quarter with current 2, 1, 0: forward 5.061 s, sensor back 0.442-0.444 s.
+  - eighth with current 2, 1, 0 (run twice): forward 5.051 s, sensor back
+    0.442-0.443 s.
+
+  The same time home in every variant: the same distance, so the scanner does
+  eighth steps and no steps were lost at any current value.
+- To the owner's ear eighth steps were the quietest of the three step sizes;
+  the current values made no audible difference at all, at quarter or at
+  eighth steps. Whether VRMOVE reaches the motor driver on this board is not
+  known. VRSCAN (`scan --motor-current N`) was never run in a pass; the owner
+  dropped the current as a lever.
+- A whole pass in eighth steps (reg 0xa0 = 0b),
+  `scan --sensor-speed 1 --eighth-steps`, exposure 2, ran once, first try:
+  `local/scans/20261208-wide-eighth`. 36219 lines in 405.6 s, holder back
+  15.5 s after the last data (the same numbers as the quarter-step pass of
+  the same morning, `local/scans/20261208-wide`); gain codes 28, 12, 22; six
+  frames. Frame sizes (lines along x pixel pairs across), eighth: 5097x3492,
+  5102x3488, 5095x3485, 5097x3483, 5095x3480, 5110x3484; quarter that
+  morning: 5101x3491, 5093x3487, 5094x3484, 5103x3483, 5100x3480, 5115x3484.
+  Lengths within 9 lines (the frame edges are found to a few lines), widths
+  within one pixel. The pictures themselves were not looked at. The quit
+  move after this pass was not sent: the owner had switched the scanner off
+  before it (usb error "No such device"); the next cold start was normal.
+- Step select 4 (reg 0xa0 = 21 in the short move, computed as 1/16 step: a
+  table of half the eighth-step periods, 13890 feed steps) tried once: the
+  motor hummed very loudly ("hellishly" in the owner's words), the home
+  sensor bit never cleared (reg 0x101: d8, d9, f9, f8), the command stopped
+  there and sent nothing more; state after: 0x02 = 18, 0x101 = f8, motor not
+  running. So eighth steps are the finest this scanner does. One guess, not
+  checked: the chip takes 4 as some coarser step and the motor stalls at many
+  times the speed. Values 5-7 were not tried.
+- Decision of the owner, 2026-12-08: eighth steps are the default of every
+  pass (the whole pass and the passes frame by frame; `scan.DEFAULT_STEPS`);
+  `scan --quarter-steps` gives the former default for the whole pass,
+  `--half-steps` the vendor's. Not run in eighth steps: any pass frame by
+  frame (`scan --plan`), a pass at 7200 lines per inch, passes backwards, a
+  pass at sensor speed 2. The fast moves (start, load, quit, the move to a
+  frame, the chip's return) are still the vendor's half steps.
+
 #### The pass at 7200 lines per inch on the scanner (2026-12-07 19:46)
 
 `scan --dpi 7200` after `load`, film in the holder, everything else at its

@@ -58,10 +58,15 @@ from.
 .venv/bin/python -m of135 scan     # calibration, pass, holder back; writes local/scans/<time>/; then the holder comes out and the scanner goes to standby
 ```
 
-`scan` makes the pass in quarter steps instead of the vendor's half steps: the
-motor is quieter. Plustek's driver does not do this; it has been run on the
-scanner once and gave the same frames at the same places. `scan --half-steps`
-makes the pass as the vendor does.
+`scan` makes its passes in eighth steps instead of the vendor's half steps:
+the motor is quieter. Plustek's driver does not do this; a whole pass has been
+run on the scanner once and gave the same frames at the same places, the
+passes frame by frame (`scan --plan`) have not been run this way yet.
+`scan --quarter-steps` is the default of before for the whole pass (also run
+on the scanner), `scan --half-steps` makes it as the vendor does. Steps finer
+than an eighth do
+not work on this scanner, and the motor current registers make no audible
+difference.
 
 `scan` also keeps the white lines of its calibration below full scale, so that
 the scanner evens out the light across the film (Plustek's levels leave a fall

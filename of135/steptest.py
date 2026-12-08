@@ -28,7 +28,7 @@ Run on the scanner 2026-12-07, half then quarter: forward 5.082 and 5.061 s,
 the sensor back after 0.442 and 0.444 s. Twice the steps in the same time
 over the same distance: the scanner does quarter steps.
 
-Two more things to hear, written 2026-12-08 at the owner's wish and not run:
+Two more things to hear, written 2026-12-08 at the owner's wish:
 `eighth` (reg 0xa0 = 19, step select 3: four times the steps at a quarter of
 the period; whether the motor driver on the board does eighth steps is not
 known, and if it does not the move goes further than 6.35 mm, 25.4 mm at the
@@ -37,6 +37,17 @@ voltage of fast moves, which this move is) for the forward move only, ff
 written back before the move home. The vendor's is 3; which value is less
 current is not known. With too little the motor loses steps and the move ends
 short, which the time of the move home shows.
+
+Run on the scanner 2026-12-08: eighth steps work (forward 5.051 s, the sensor
+back after 0.442 s) and are the quietest of the three to the owner's ear; the
+current makes no audible difference at quarter or at eighth steps and no move
+came short (docs/protocol.md, "A quieter motor on the scanner").
+
+Step select 4 (reg 0xa0 = 21, computed as 1/16 of a step) was tried once on
+the scanner 2026-12-08 and does not work: the motor hummed loudly, the home
+sensor bit never cleared (reg 0x101 d9, f9, f8) and the move was stopped there
+with nothing more sent. Eighth steps are the finest the scanner does. The
+value stays in the command as `code4`; 5 to 7 are not offered.
 """
 
 from __future__ import annotations
@@ -51,8 +62,8 @@ from .sequence import (
     Aborted,
 )
 
-HALF, QUARTER, EIGHTH = 1, 2, 3  # step select values (reg 0xa0 bits 3-5 for fast moves)
-REG_A0 = {HALF: 0x09, QUARTER: 0x11, EIGHTH: 0x19}
+HALF, QUARTER, EIGHTH, CODE4 = 1, 2, 3, 4  # step select values (reg 0xa0 bits 3-5 for fast moves)
+REG_A0 = {HALF: 0x09, QUARTER: 0x11, EIGHTH: 0x19, CODE4: 0x21}
 REG_CURRENT, CURRENT_FULL = 0x3B, 0xFF  # bits 2-3: VRMOVE
 HALF_STEPS = 1800                # 6.35 mm at 7200 half steps per inch
 RAMP_STEPS = 255                 # at each end, off the feed length (reg 0xae/0xaf = 00ff)
@@ -91,7 +102,7 @@ def after_load_problem(state: tuple, reg03: int, status: int) -> str | None:
 class StepTest(Load):
     def __init__(self, io, step_select: int, sleep=time.sleep, clock=time.monotonic, current: int | None = None):
         if step_select not in REG_A0:
-            raise ValueError("step select must be 1 (half), 2 (quarter) or 3 (eighth)")
+            raise ValueError("step select must be 1 (half), 2 (quarter), 3 (eighth) or 4")
         if current is not None and current not in (0, 1, 2, 3):
             raise ValueError("current is 0 to 3")
         super().__init__(io, sleep, clock)

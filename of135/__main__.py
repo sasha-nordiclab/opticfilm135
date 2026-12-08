@@ -590,7 +590,7 @@ def run_prescan(io: UsbIo, out: Path, after_pass: bool = False) -> int:
     return code
 
 
-def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT, exposure: int = scan.EXPOSURE,
+def run_scan(io: UsbIo, out: Path, step_select: int = scan.DEFAULT_STEPS, levels=scan.FLAT, exposure: int = scan.EXPOSURE,
              dpi: int = 3600, after_pass: bool = False, mirror: bool = False, strip: bool = False,
              sensor_speed: int = 2, motor_current: int | None = None) -> int:
     seen = [0]
@@ -694,7 +694,7 @@ def run_steptest(io: UsbIo, step_select: int, current: int | None = None) -> int
     return 0
 
 
-def run_scan_and_eject(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT,
+def run_scan_and_eject(io: UsbIo, out: Path, step_select: int = scan.DEFAULT_STEPS, levels=scan.FLAT,
                        exposure: int = scan.EXPOSURE, dpi: int = 3600, after_pass: bool = False,
                        mirror: bool = False, strip: bool = False, sensor_speed: int = 2,
                        motor_current: int | None = None) -> int:
@@ -708,7 +708,7 @@ def run_scan_and_eject(io: UsbIo, out: Path, step_select: int = scan.QUARTER, le
     return run_scan(io, out, step_select, levels, exposure, dpi, **more) or run_quit(io)
 
 
-def run_session(io: UsbIo, out: Path, wait_seconds: float, steps=None, step_select: int = scan.QUARTER,
+def run_session(io: UsbIo, out: Path, wait_seconds: float, steps=None, step_select: int = scan.DEFAULT_STEPS,
                 levels=scan.FLAT, exposure: int = scan.EXPOSURE, dpi: int = 3600, mirror: bool = False) -> int:
     """start, load, scan and quit one after the other; the first step that
     does not end well ends the session. Each step checks the scanner's state
@@ -753,9 +753,9 @@ def main(argv: list[str] | None = None) -> int:
     cal.add_argument("--channel-exposure", type=_percents, metavar="R,G,B", help="a trial: one more white line with the chip's exposure per colour switched on (TGMODE 1, EXPR/EXPG/EXPB), per cent for red, green, blue, e.g. 100,50,100; tells whether the sensor has a shutter per colour (never sent by the vendor, run on the scanner twice)")
     sc = sub.add_parser("scan", help="the vendor's whole scan, after load (moves the holder through and back), then the holder comes out")
     sc.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
-    sc.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: quarter steps, a quieter motor)")
-    sc.add_argument("--eighth-steps", action="store_true", help="a trial, not run: the pass in eighth steps (not known whether the motor driver does them); a whole pass only, at 3600 or 7200 dpi")
-    sc.add_argument("--motor-current", type=int, choices=(0, 1, 2, 3), help="a trial, not run: the motor's reference voltage during the pass (reg 0x3b bits 6-7; the vendor's is 3, which end is less current is not known); a whole pass only")
+    sc.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: eighth steps, a quieter motor)")
+    sc.add_argument("--quarter-steps", action="store_true", help="the whole pass in quarter steps, the default before 2026-12-08 (the passes of --plan are always made in eighth steps)")
+    sc.add_argument("--motor-current", type=int, choices=(0, 1, 2, 3), help="a trial, not run in a pass (in short moves the current made no audible difference): the motor's reference voltage during the pass (reg 0x3b bits 6-7; the vendor's is 3, which end is less current is not known); a whole pass only")
     sc.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move after the scan")
     sc.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them (default: white lines kept below full scale, so that the scanner evens out the light across the film)")
     sc.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
@@ -781,14 +781,14 @@ def main(argv: list[str] | None = None) -> int:
     se = sub.add_parser("session", help="start, load, scan and quit in one go (scanner just switched on)")
     se.add_argument("--wait", type=float, default=120.0, help="seconds to wait for the holder")
     se.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
-    se.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: quarter steps, a quieter motor)")
+    se.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: eighth steps, a quieter motor)")
     se.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them")
     se.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
     se.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lies in the holder the other side up (the .raw files stay as scanned)")
     se.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="resolution of the pictures (default 3600); below it the holder moves faster, in half steps")
     sub.add_parser("quit", help="the vendor's quit after a scan (one holder move, standby)")
     stp = sub.add_parser("steptest", help="trial, not a vendor move: 6 mm at the speed of the pass and back, after load")
-    stp.add_argument("steps", choices=("half", "quarter", "eighth"), help="eighth: not run, and not known whether the motor driver does it")
+    stp.add_argument("steps", choices=("half", "quarter", "eighth", "code4"), help="eighth is the finest the scanner does; code4 is step select 4, which only made the motor hum (2026-12-08)")
     stp.add_argument("--current", type=int, choices=(0, 1, 2, 3), help="reference voltage of the forward move (reg 0x3b bits 2-3; the vendor's is 3, which end is less current is not known; not run)")
     sw = sub.add_parser("sweep", help="trial, not a vendor sequence, run on the scanner once: open light at several gain codes and line periods, 128 lines dark and 128 lit each, after load (no motion, no film needed)")
     sw.add_argument("--gains", type=_triple, action="append", metavar="R,G,B", help="gain codes of a round, 0 to 63; may be given several times (default 0,0,0 and 27,12,22)")
@@ -857,11 +857,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.exposure is None:
             args.exposure = 1 if other_levels else scan.EXPOSURE
         if args.dpi > 3600 and args.half_steps:
-            parser.error("--dpi 7200 is made in quarter steps")
+            parser.error("--dpi 7200 is not made in half steps")
 
-    if args.cmd == "scan" and (args.eighth_steps or args.motor_current is not None):
-        if args.plan or args.half_steps and args.eighth_steps or args.dpi < 3600:
-            parser.error("--eighth-steps and --motor-current are for a whole pass at 3600 or 7200 dpi, and --eighth-steps not with --half-steps")
+    if args.cmd == "scan" and args.half_steps and args.quarter_steps:
+        parser.error("--half-steps or --quarter-steps, not both")
+    if args.cmd == "scan" and args.motor_current is not None and (args.plan or args.dpi < 3600):
+        parser.error("--motor-current is for a whole pass at 3600 or 7200 dpi")
 
     if args.cmd == "scan" and args.sensor_speed == 1:
         if args.dpi not in (3600, 7200):
@@ -902,7 +903,7 @@ def main(argv: list[str] | None = None) -> int:
             return run_calibrate(io, Path("local/captures") / name, args.sensor_speed, args.channel_exposure)
         if args.cmd == "scan":
             out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
-            select = scan.HALF if args.half_steps or args.dpi < 3600 else scan.EIGHTH if args.eighth_steps else scan.QUARTER
+            select = scan.HALF if args.half_steps or args.dpi < 3600 else scan.QUARTER if args.quarter_steps else scan.DEFAULT_STEPS
             levels = scan.OPEN_LIGHT if args.open_light else None if args.vendor_levels else scan.FLAT
             if args.per_channel or args.ultra:
                 wanted = [int(e) for e in args.channel_exposures.split(",")] if args.channel_exposures else None
@@ -942,12 +943,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "session":
             out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
             return run_session(io, out, args.wait,
-                               step_select=scan.HALF if args.half_steps or args.dpi < 3600 else scan.QUARTER,
+                               step_select=scan.HALF if args.half_steps or args.dpi < 3600 else scan.DEFAULT_STEPS,
                                levels=None if args.vendor_levels else scan.FLAT, exposure=args.exposure, dpi=args.dpi, mirror=mirror)
         if args.cmd == "quit":
             return run_quit(io)
         if args.cmd == "steptest":
-            select = {"half": steptest.HALF, "quarter": steptest.QUARTER, "eighth": steptest.EIGHTH}[args.steps]
+            select = {"half": steptest.HALF, "quarter": steptest.QUARTER, "eighth": steptest.EIGHTH, "code4": steptest.CODE4}[args.steps]
             return run_steptest(io, select, *(() if args.current is None else (args.current,)))
         if args.cmd == "init":
             reason = why_not_writable(io.read_gpio(), io.read_reg(0x01), io.read_reg(0x101))

@@ -115,7 +115,7 @@ def collect(io, brequest: int) -> dict:
 
 
 class ScanOptions(NamedTuple):
-    step_select: int = scan_seq.QUARTER
+    step_select: int = scan_seq.DEFAULT_STEPS
     levels: object = scan_seq.FLAT
     exposure: int = scan_seq.EXPOSURE
     dpi: int = 3600

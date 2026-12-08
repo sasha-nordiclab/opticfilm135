@@ -63,7 +63,7 @@ import time
 
 from . import motor_tables, session, shading
 from .load import _steps
-from .scan import _HALF_SCALE, EXPOSURES, FLAT, QUARTER, Scan
+from .scan import _HALF_SCALE, DEFAULT_STEPS, EXPOSURES, FLAT, Scan
 from .sequence import BUFEMPTY, FEEDFSH, LAMP, LOADER, MOTORENB, PAUSE_AFTER_STOP, PWRBIT, REG_STATUS, SCANFSH, Aborted
 
 RAMP_STEPS = 255          # at each end of a fast move, not counted in its feed length
@@ -92,7 +92,7 @@ class FramePasses(Scan):
         """`passes`: one dict per pass with "first_line" and "lines" (of a
         whole pass at 3600 dpi) and "exposure". `sink(number, data)` takes the
         image data of pass `number` (from 0) as it arrives."""
-        super().__init__(io, None, sleep, clock, lamp_on, QUARTER, FLAT, 1, 3600, after_pass)
+        super().__init__(io, None, sleep, clock, lamp_on, DEFAULT_STEPS, FLAT, 1, 3600, after_pass)
         self.line_gain = _HALF_SCALE
         self.passes = list(passes)
         end = session.pass_lines(3600)

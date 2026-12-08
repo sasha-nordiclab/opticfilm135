@@ -49,7 +49,7 @@ class Session(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(calls, [
             ("run_start", ("io",)), ("run_load", ("io", 7.0)),
-            ("run_scan", ("io", Path("out"), 2, scan.FLAT, 2, 3600)), ("run_quit", ("io",)),
+            ("run_scan", ("io", Path("out"), scan.DEFAULT_STEPS, scan.FLAT, 2, 3600)), ("run_quit", ("io",)),
         ])
 
 
@@ -66,10 +66,10 @@ class ScanAndEject(unittest.TestCase):
         return code, calls
 
     def test_quit_follows_a_good_scan(self):
-        self.assertEqual(self.run_with(0), (0, [("scan", ("io", Path("out"), 2, scan.FLAT, 2, 3600)), ("quit", ("io",))]))
+        self.assertEqual(self.run_with(0), (0, [("scan", ("io", Path("out"), scan.DEFAULT_STEPS, scan.FLAT, 2, 3600)), ("quit", ("io",))]))
 
     def test_nothing_follows_a_scan_that_failed(self):
-        self.assertEqual(self.run_with(5), (5, [("scan", ("io", Path("out"), 2, scan.FLAT, 2, 3600))]))
+        self.assertEqual(self.run_with(5), (5, [("scan", ("io", Path("out"), scan.DEFAULT_STEPS, scan.FLAT, 2, 3600))]))
 
 
 class Flags(unittest.TestCase):
@@ -96,12 +96,12 @@ class Flags(unittest.TestCase):
         return calls
 
     def test_defaults(self):
-        self.assertEqual(self.asked("scan"), [("scan and eject", scan.QUARTER, scan.FLAT, 2, 3600)])
-        self.assertEqual(self.asked("session"), [("session", scan.QUARTER, scan.FLAT, 2, 3600)])
+        self.assertEqual(self.asked("scan"), [("scan and eject", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600)])
+        self.assertEqual(self.asked("session"), [("session", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600)])
 
     def test_the_vendors_pass(self):
         self.assertEqual(self.asked("scan", "--half-steps", "--vendor-levels", "--keep"), [("scan", scan.HALF, None, 1, 3600)])
-        self.assertEqual(self.asked("scan", "--exposure", "1"), [("scan and eject", scan.QUARTER, scan.FLAT, 1, 3600)])
+        self.assertEqual(self.asked("scan", "--exposure", "1"), [("scan and eject", scan.DEFAULT_STEPS, scan.FLAT, 1, 3600)])
 
     def test_a_lower_resolution_is_made_in_half_steps(self):
         self.assertEqual(self.asked("scan", "--dpi", "300", "--exposure", "1"),
@@ -111,7 +111,7 @@ class Flags(unittest.TestCase):
             self.asked("scan", "--dpi", "500")
 
     def test_open_light_keeps_the_vendors_exposure(self):
-        self.assertEqual(self.asked("scan", "--open-light"), [("scan and eject", scan.QUARTER, scan.OPEN_LIGHT, 1, 3600)])
+        self.assertEqual(self.asked("scan", "--open-light"), [("scan and eject", scan.DEFAULT_STEPS, scan.OPEN_LIGHT, 1, 3600)])
 
     def test_longer_exposure_needs_the_default_levels(self):
         with self.assertRaises(SystemExit):
@@ -143,13 +143,13 @@ class SecondScan(unittest.TestCase):
 
     def test_scan_after_a_pass(self):
         self.assertEqual(self.asked("scan", "--after-pass", "--exposure", "3"),
-                         [("scan", scan.QUARTER, scan.FLAT, 3, 3600, {"after_pass": True}), ("quit",)])
-        self.assertEqual(self.asked("scan", "--keep"), [("scan", scan.QUARTER, scan.FLAT, 2, 3600, {})])
+                         [("scan", scan.DEFAULT_STEPS, scan.FLAT, 3, 3600, {"after_pass": True}), ("quit",)])
+        self.assertEqual(self.asked("scan", "--keep"), [("scan", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600, {})])
 
     def test_scan_at_sensor_speed_1_is_asked_for_by_name_and_only_where_it_goes(self):
         self.assertEqual(self.asked("scan", "--sensor-speed", "1", "--exposure", "2"),
-                         [("scan", scan.QUARTER, scan.FLAT, 2, 3600, {"sensor_speed": 1}), ("quit",)])
-        self.assertEqual(self.asked("scan", "--sensor-speed", "2"), [("scan", scan.QUARTER, scan.FLAT, 2, 3600, {}), ("quit",)])
+                         [("scan", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600, {"sensor_speed": 1}), ("quit",)])
+        self.assertEqual(self.asked("scan", "--sensor-speed", "2"), [("scan", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600, {}), ("quit",)])
 
     def test_prescan_is_a_quick_pass_that_keeps_the_holder_and_measures(self):
         quick = ("scan", scan.HALF, scan.FLAT, 1, 300)

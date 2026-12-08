@@ -96,7 +96,7 @@ class Flags(unittest.TestCase):
         return calls
 
     def test_7200_is_made_in_quarter_steps(self):
-        self.assertEqual(self.asked("scan", "--dpi", "7200", "--exposure", "1"), [("scan", scan.QUARTER, scan.FLAT, 1, 7200)])
+        self.assertEqual(self.asked("scan", "--dpi", "7200", "--exposure", "1"), [("scan", scan.DEFAULT_STEPS, scan.FLAT, 1, 7200)])
         with self.assertRaises(SystemExit):
             self.asked("scan", "--dpi", "7200", "--half-steps")
 

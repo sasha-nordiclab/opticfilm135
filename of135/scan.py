@@ -17,7 +17,7 @@ ends; the holder then stays where it is.
 Run on the scanner once, 2026-12-07: 36219 lines in 202.8 s, the holder back
 15.4 s after the last data (docs/protocol.md, "Whole session").
 
-`step_select=2`, the default of the `scan` command, is not the vendor's scan: the pass is made in quarter steps to
+`step_select=2` is not the vendor's scan: the pass is made in quarter steps to
 make the motor quieter (docs/protocol.md, "Motor tables"). Reg 0xa0 goes from
 09 to 0a before the tables are sent and back to 09 when the holder is back,
 and the scan table is the one the driver's own arithmetic gives for that step
@@ -25,6 +25,15 @@ select: half the step period, four steps per line. Nothing else differs. The
 holder must then be back within 17 s instead of 25, in case the chip counts
 the way back in steps of the pass. Run on the scanner once, 2026-12-07:
 36219 lines in 202.8 s, the holder back after 15.4 s, as with half steps.
+
+`step_select=3`, eighth steps, is the default of the whole pass of the `scan`
+command since 2026-12-08: reg 0xa0 = 0b, a quarter of the step period, eight
+steps per line. Run on the scanner once, 2026-12-08, at sensor speed 1 and
+exposure 2: 36219 lines in 405.6 s, the holder back after 15.5 s, the frames
+where the quarter-step pass has them; the quietest of the three to the owner's
+ear. Step select 4 only makes the motor hum (of135/steptest.py). The passes
+frame by frame (of135/framescan.py) are made in eighth steps too, which has
+not been run on the scanner.
 """
 
 from __future__ import annotations
@@ -42,7 +51,8 @@ PAUSE_LAMP_DARK = 0.3      # after the lamp is switched off
 PAUSE_AFTER_WHITE = 0.1    # before the scan bit is cleared
 RETURN_LIMIT_SECONDS = 25.0  # the holder was back 15.4 s after the last data in both recordings
 RETURN_LIMIT_QUARTER_SECONDS = 17.0
-HALF, QUARTER, EIGHTH = 1, 2, 3  # step select of the pass (reg 0xa0 bits 0-2); EIGHTH is not run
+HALF, QUARTER, EIGHTH = 1, 2, 3  # step select of the pass (reg 0xa0 bits 0-2)
+DEFAULT_STEPS = EIGHTH  # of every pass at 3600 and 7200 dpi; the finest the scanner does
 REG_A0 = {HALF: 0x09, QUARTER: 0x0A, EIGHTH: 0x0B}  # bits 3-5, the step select of fast moves, stay 1
 REG_CURRENT, CURRENT_FULL = 0x3B, 0xFF  # bits 6-7: VRSCAN, the motor's reference voltage in a scan
 # Not the vendor's: (level the gain codes bring open light to, level the

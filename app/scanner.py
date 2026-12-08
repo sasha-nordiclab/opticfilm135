@@ -288,7 +288,7 @@ class Station:
             self._rows, self._pending, self._lines = [], bytearray(), 0
             self._pass = {"got": 0, "total": session.pass_lines(dpi), "of_rows": -(-session.pass_lines(dpi) // k),
                           "dpi": dpi, "start": time.monotonic()}
-        options = ScanOptions(scan_seq.HALF if dpi < 3600 else scan_seq.QUARTER, scan_seq.FLAT, exposure, dpi,
+        options = ScanOptions(scan_seq.HALF if dpi < 3600 else scan_seq.DEFAULT_STEPS, scan_seq.FLAT, exposure, dpi,
                               sensor_speed=speed)
 
         def finish() -> None:
