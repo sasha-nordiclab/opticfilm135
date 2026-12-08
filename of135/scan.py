@@ -81,14 +81,15 @@ def step_count(table) -> int:
     return table.index(table[-1]) + 1
 
 
-def buffer_select(table, lperiod: int) -> int:
+def buffer_select(table, lperiod: int, line_bytes: int = session.LINE_BYTES) -> int:
     """Reg 0x2b for the pass (CAsic::SetBUFSEL with FWDSTEP 0): the lines taken
     while the motor comes up to speed, in units of 0x2000 bytes."""
     lines = (sum(table[: step_count(table)]) + lperiod) // lperiod
-    return max(1, (lines * session.LINE_BYTES + 0x1FFF) // 0x2000)
+    return max(1, (lines * line_bytes + 0x1FFF) // 0x2000)
 
 
-def pass_registers(table, exposure: int, dpi: int = 3600, lines: int | None = None) -> tuple:
+def pass_registers(table, exposure: int, dpi: int = 3600, lines: int | None = None,
+                   line_bytes: int = session.LINE_BYTES) -> tuple:
     """session.PASS with the line period, step count and buffer select of a
     longer exposure, and the line count of another resolution along the
     holder or of a part of it (`lines`)."""
@@ -98,7 +99,7 @@ def pass_registers(table, exposure: int, dpi: int = 3600, lines: int | None = No
         "07d=00 07e=36 07f=b0": "07d=%02x 07e=%02x 07f=%02x" % tuple(lperiod.to_bytes(3, "big")),
         "0a4=00 0a5=03": "0a4=00 0a5=%02x" % steps,
         "0aa=00 0ab=03": "0aa=00 0ab=%02x" % steps,
-        "02b=10": "02b=%02x" % buffer_select(table, lperiod),
+        "02b=10": "02b=%02x" % buffer_select(table, lperiod, line_bytes),
     }
     out = []
     for line in session.PASS:
@@ -144,6 +145,12 @@ def samples(data: bytes) -> list:
 
 class Scan(FrontEnd):
     pass_reg02 = 0x30  # reg 0x02 of the pass; of135/framescan.py sets other values for the trials of of135/backtest.py only
+    # of135/speedtest.py only: a pass read without the shading table (scan mode
+    # 03, as the calibration scans, for 23), other registers of the pass and
+    # another length of a line. Not the vendor's.
+    pass_mode = 0x23
+    pass_swap: dict = {}
+    pass_line_bytes = session.LINE_BYTES
 
     @property
     def motor_reverse(self) -> bool:
@@ -307,9 +314,11 @@ class Scan(FrontEnd):
         if self.exposure > 1 or self.dpi != 3600 or self.pass_lines != session.pass_lines(self.dpi):
             table = scan_table(self.step_select, self.exposure, self.dpi)
             slow = motor_tables.pack(table)
-            registers = pass_registers(table, self.exposure, self.dpi, self.pass_lines)
+            registers = pass_registers(table, self.exposure, self.dpi, self.pass_lines, self.pass_line_bytes)
         if self.pass_reg02 != 0x30:  # of135/backtest.py: MTRREV (0x04) and/or no AGOHOME (0x20) in the pass's reg 0x02 = 30; not the vendor's
             registers = session.swapped(registers, {"002=30": "002=%02x" % self.pass_reg02})
+        if self.pass_swap:
+            registers = session.swapped(registers, self.pass_swap)
         for address in session.TABLE_FAST:
             self.upload(address, fast)
         self.expect(REG_STATUS, self.lit)
@@ -317,10 +326,10 @@ class Scan(FrontEnd):
             self.upload(address, slow)
         self.sleep(0.014)
         self.text("003=30", *registers)
-        t0 = self.start_scan("pass", 0x23, motor_power=True)
+        t0 = self.start_scan("pass", self.pass_mode, motor_power=True)
         try:
             self.wait_data("pass", t0, 3)
-            left = self.pass_lines * session.LINE_BYTES
+            left = self.pass_lines * self.pass_line_bytes
             while left:
                 n = min(left, session.READ_CHUNK)
                 self.send(session._read(n)[:1])

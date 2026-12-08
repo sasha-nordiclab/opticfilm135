@@ -38,7 +38,6 @@ from __future__ import annotations
 import argparse
 import json
 import mmap
-import subprocess
 import sys
 import time
 
@@ -47,51 +46,14 @@ import usb.core
 from . import init as init_seq
 from pathlib import Path
 
-from . import backtest, calibrate, frames, framescan, frametest, load, meter, models, preview, quit, scan, session, start, steptest, sweep, tiff
+from . import backtest, calibrate, frames, framescan, frametest, load, meter, models, preview, quit, scan, session, speedtest, start, steptest, sweep, tiff
+from .driver import STATUS_BITS, STATUS_REGS, Busy, Driver, Refused, ScanOptions, Stopped, collect, vendor_app_running
 from .sequence import Aborted
 from .tables import BASE_REGS, EXT_REGS
 from .usbio import ProtocolError, ScannerNotFound, UsbIo, why_not_writable
 
-# Registers the vendor driver itself reads while idle (config keys in
-# ScanInfoVID_07B3_PID_1422.plist name the bits).
-STATUS_REGS = (0x01, 0x31, 0x32, 0x35, 0x101)
-STATUS_BITS = (
-    ("initialised (PWRBIT)", 0x80),
-    ("buffer empty (BUFEMPTY)", 0x40),
-    ("feed finished (FEEDFSH)", 0x20),
-    ("scan finished (SCANFSH)", 0x10),
-    ("loader sensor (HOMESNR)", 0x08),
-    ("lamp on (LAMPSTS)", 0x04),
-    ("front end busy (FEBUSY)", 0x02),
-    ("motor running (MOTORENB)", 0x01),
-)
-
-
 def _vendor_app_running() -> bool:
-    try:
-        out = subprocess.run(
-            ["ps", "-axo", "comm="], capture_output=True, text=True, check=True
-        ).stdout
-    except (OSError, subprocess.CalledProcessError):
-        return False
-    return any("QuickScan Plus" in line for line in out.splitlines())
-
-
-def collect(io: UsbIo, brequest: int) -> dict:
-    dev = io.dev
-    regs = {f"0x{r:03x}": io.read_reg(r, brequest) for r in STATUS_REGS}
-    r101 = regs["0x101"]
-    return {
-        "usb": {
-            "id": f"{dev.idVendor:04x}:{dev.idProduct:04x}",
-            "bcdDevice": f"0x{dev.bcdDevice:04x}",
-            "model": io.model.name,
-        },
-        "gpio": io.read_gpio(),
-        "regs": regs,
-        # Status bits of reg 0x101, named as in SANE's genesys backend (GL124).
-        "decoded": {name: bool(r101 & bit) for name, bit in STATUS_BITS},
-    }
+    return vendor_app_running()
 
 
 def run_init(io: UsbIo) -> dict:
@@ -126,22 +88,31 @@ def run_init(io: UsbIo) -> dict:
     }
 
 
+def _hx(d: dict) -> str:
+    return " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
+
+
+def _refused(e: Refused) -> int:
+    """What a command prints when the driver sent nothing, and its code."""
+    if e.kind == "model":
+        print(e, file=sys.stderr)
+        return 5
+    print(f"nothing sent: {e}", file=sys.stderr)
+    return 8 if e.kind == "no_signal" else 7
+
+
 def run_start(io: UsbIo) -> int:
-    rq = start.BREQUEST
-    state = (io.read_gpio(rq), io.read_reg(0x01, rq), io.read_reg(0x03, rq), io.read_reg(0x101, rq))
-    reason = start.cold_state_problem(*state)
-    if reason:
-        print(f"nothing sent: {reason}", file=sys.stderr)
-        return 7
-    print("before: gpio=%02x 001=%02x 003=%02x 101=%02x" % state)
-    io.open_like_vendor()
-    time.sleep(start.PAUSE_AFTER_OPEN)
-    run = start.ColdStart(io)
+    def report(e: dict) -> None:
+        if e["event"] == "state":
+            print("before: gpio=%02x 001=%02x 003=%02x 101=%02x" % e["state"])
+
     try:
-        r = run.run()
-    except start.StartAborted as e:
+        r = Driver.over(io, report=report).start()
+    except Refused as e:
+        return _refused(e)
+    except Stopped as e:
         print(f"stopped: {e}", file=sys.stderr)
-        print("reg 0x101: " + "  ".join(f"{v:02x} ({where})" for where, v in run.status), file=sys.stderr)
+        print(_status_trail(e.status), file=sys.stderr)
         print("switch the scanner off and on before the next try", file=sys.stderr)
         return 5
     if r["holder"]:
@@ -153,15 +124,9 @@ def run_start(io: UsbIo) -> int:
         )
     else:
         print("no holder at the slot: no move, as the vendor driver")
-    print("reg 0x101: " + "  ".join(f"{v:02x} ({where})" for where, v in r["status"]))
-    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
-    print("after:  " + hx({reg: io.read_reg(reg, rq) for reg in (*STATUS_REGS, 0x02, 0x03, 0x09)}))
-    # The vendor's listening thread takes the byte the scanner sends at start;
-    # left unread it waits in the scanner and `load` would take it for a push.
-    waiting = []
-    while (byte := io.read_interrupt(300)) is not None and len(waiting) < 8:
-        waiting.append(byte)
-    print("interrupt endpoint: " + (" ".join(f"{b:02x}" for b in waiting) or "nothing waiting"))
+    print(_status_trail(r["status"]))
+    print("after:  " + _hx(r["after"]))
+    print("interrupt endpoint: " + (" ".join(f"{b:02x}" for b in r["interrupt"]) or "nothing waiting"))
     return 0
 
 
@@ -170,30 +135,18 @@ def _status_trail(status) -> str:
 
 
 def run_load(io: UsbIo, wait_seconds: float) -> int:
-    rq = start.BREQUEST
-    read_state = lambda: tuple(io.read_reg(reg, rq) for reg in load.AFTER_START_REGS)
-    reason = load.after_start_problem(read_state())
-    if reason:
-        print(f"nothing sent: {reason}", file=sys.stderr)
-        return 7
-    io.join()
-    run = None
-    print(f"push the holder in until it stops (waiting {wait_seconds:.0f} s for the scanner's signal)")
+    def report(e: dict) -> None:
+        if e["event"] == "waiting":
+            print(f"push the holder in until it stops (waiting {wait_seconds:.0f} s for the scanner's signal)")
+
     try:
-        if not load.wait_for_insert(io, wait_seconds):
-            print("nothing sent: no insert signal came", file=sys.stderr)
-            return 8
-        time.sleep(load.PAUSE_AFTER_SIGNAL)
-        reason = load.after_start_problem(read_state())
-        if reason:
-            print(f"nothing sent: {reason}", file=sys.stderr)
-            return 7
-        run = load.Load(io)
-        r = run.run()
-    except Aborted as e:
+        r = Driver.over(io, report=report).load(wait_seconds)
+    except Refused as e:
+        return _refused(e)
+    except Stopped as e:
         print(f"stopped: {e}", file=sys.stderr)
-        if run:
-            print(_status_trail(run.status), file=sys.stderr)
+        if e.status is not None:
+            print(_status_trail(e.status), file=sys.stderr)
         print("switch the scanner off and on before the next try", file=sys.stderr)
         return 5
     print(
@@ -202,8 +155,7 @@ def run_load(io: UsbIo, wait_seconds: float) -> int:
            r["sensor_back_seconds"])
     )
     print(_status_trail(r["status"]))
-    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
-    print("after:  " + hx({reg: io.read_reg(reg, rq) for reg in (*load.AFTER_START_REGS, 0x33)}))
+    print("after:  " + _hx(r["after"]))
     return 0
 
 
@@ -282,13 +234,12 @@ def run_calibrate(io: UsbIo, out: Path, sensor_speed: int = 2, channel_exposure=
     return 0
 
 
-STRIP = False   # --strip: the whole pass as one picture instead of the frames (tools/cut.py cuts it)
-MIRROR = False  # --mirror: the pictures of a film that lies the other side up, turned back
-
-
-def run_frames(raw: Path, out: Path, offset: int = 0, dpi: int | None = None) -> int:
+def run_frames(raw: Path, out: Path, offset: int = 0, dpi: int | None = None, mirror: bool = False,
+               strip: bool = False) -> int:
     """Cut the windows of the holder out of a stored pass. Without `dpi` the
-    resolution along the holder is told from the number of lines."""
+    resolution along the holder is told from the number of lines. `mirror`: the
+    pictures of a film that lies the other side up, turned back. `strip`: the
+    whole pass as one picture instead of the frames (tools/cut.py cuts it)."""
     size = raw.stat().st_size - offset
     if size < session.LINE_BYTES:
         print(f"{raw}: no image data", file=sys.stderr)
@@ -300,10 +251,10 @@ def run_frames(raw: Path, out: Path, offset: int = 0, dpi: int | None = None) ->
         try:
             dpi = dpi or frames.dpi_of(samples)
             print(f"{raw}: {frames.line_count(samples)} lines of {session.pass_lines(dpi)}, {dpi} dpi")
-            if STRIP:
+            if strip:
                 saved = [frames.save_strip(samples, out, dpi=dpi)]
             else:
-                saved = frames.save(samples, out, dpi=dpi, mirror=MIRROR)
+                saved = frames.save(samples, out, dpi=dpi, mirror=mirror)
         finally:
             samples.release()
             view.release()
@@ -391,14 +342,15 @@ def plan_sweeps(path: Path, channel_exposures=None, only=None, ultra: bool = Fal
     return [p for p in framescan.frame_sweeps(frames, forward=ultra) if only is None or p["frame"] in only]
 
 
-def run_scan_per_channel(io: UsbIo, out: Path, passes: list, after_pass: bool = False, keep: bool = False) -> int:
+def run_scan_per_channel(io: UsbIo, out: Path, passes: list, after_pass: bool = False, keep: bool = False,
+                         mirror: bool = False) -> int:
     """`scan --plan --per-channel` and `--ultra`: every frame by its group of
     passes (framescan.ChannelPasses), then the holder out unless `keep`."""
     frames = len({p["frame"] for p in passes})
     print("%d frames, %d passes, %.1f minutes of passes (moves and returns not counted)"
           % (frames, len(passes), framescan.sweep_seconds(passes) / 60))
     make = lambda io, sink, **more: framescan.ChannelPasses(io, sink, passes, **more)
-    code = run_scan_frames(io, out, passes, after_pass, make)
+    code = run_scan_frames(io, out, passes, after_pass, make, mirror)
     if code == 0:
         print(f"next: python3 tools/merge.py {out}")
     return code or (0 if keep else run_quit(io))
@@ -408,7 +360,8 @@ def _channel_means(level) -> list:
     return [round(sum(level[c::3]) / len(level[c::3]), 1) for c in range(3)]
 
 
-def run_scan_frames(io: UsbIo, out: Path, passes: list, after_pass: bool = False, make=framescan.FramePasses) -> int:
+def run_scan_frames(io: UsbIo, out: Path, passes: list, after_pass: bool = False, make=framescan.FramePasses,
+                    mirror: bool = False) -> int:
     """The scan frame by frame (of135/framescan.py): frame-N.raw for every
     pass of the plan, and frame-N.tif where the plan says which pixels are
     the picture. `make(io, sink, lamp_on=, after_pass=)` builds the run."""
@@ -470,7 +423,7 @@ def run_scan_frames(io: UsbIo, out: Path, passes: list, after_pass: bool = False
             print("frame %d: exposure %d, move %.1f s, pass %.1f s, holder back %.1f s after the last data"
                   % (number, p["exposure"], d["move_seconds"], d["pass_seconds"], d["return_seconds"]))
         if "pixels" in p:
-            frame_tiff(out / f"frame-{number}.raw", out / f"frame-{number}.tif", p)
+            frame_tiff(out / f"frame-{number}.raw", out / f"frame-{number}.tif", p, mirror)
     return 0
 
 
@@ -481,6 +434,58 @@ def run_frametest(io: UsbIo, out: Path, exposures, first_line: int, lines: int, 
     if code == 0:
         print(f"next: python3 tools/frametest.py {out}")
     return code
+
+
+def run_speedtest(io: UsbIo, out: Path, first_line: int, lines: int) -> int:
+    """The trial of of135/speedtest.py: frame-1.raw is the pass at sensor speed 1 (lines of
+    62208 bytes), frame-2.raw the pass at speed 2 (31104)."""
+    rq = start.BREQUEST
+    state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
+    reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
+    reason = calibrate.after_load_problem(state, reg03, status)
+    if reason:
+        print(f"nothing sent: {reason}", file=sys.stderr)
+        return 7
+    io.join()
+    out.mkdir(parents=True, exist_ok=True)
+    plan = speedtest.passes(first_line, lines)
+    files = [open(out / f"frame-{n}.raw", "wb") for n in range(1, len(plan) + 1)]
+    got = [0] * len(plan)
+    r = None
+
+    def sink(number: int, data: bytes) -> None:
+        files[number].write(data)
+        total = plan[number]["lines"] * speedtest.line_bytes(plan[number]["sensor_speed"])
+        before, got[number] = got[number], got[number] + len(data)
+        if got[number] * 10 // total != before * 10 // total:
+            print(f"frame {number + 1}: {got[number] * 100 // total} %", flush=True)
+
+    run = speedtest.SpeedTest(io, sink, first_line, lines, lamp_on=reg03 == 0x30)
+    try:
+        r = run.run()
+    except Aborted as e:
+        print(f"stopped: {e}", file=sys.stderr)
+        print(_status_trail(run.status), file=sys.stderr)
+    finally:
+        for f in files:
+            f.close()
+    for name, data in {**run.lines, **run.blocks}.items():
+        (out / (name.replace(",", "").replace(" ", "-") + ".bin")).write_bytes(data)
+    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
+    print("after:  " + hx({reg: io.read_reg(reg, rq) for reg in (*calibrate.AFTER_LOAD_REGS, 0x03, 0x101)}))
+    if r is None:
+        print("switch the scanner off and on before the next try; if the holder is not at the slot afterwards, start brings it out", file=sys.stderr)
+        return 5
+    print("gain codes %s, offsets %s for the passes" % (r["gains"], r["pass_offsets"]))
+    (out / "passes.json").write_text(json.dumps({
+        "passes": plan, "done": r["passes"], "gains": list(r["gains"]), "white": list(r["white"]),
+        "offsets": list(r["pass_offsets"]), "line_pixels": [session.SPEED1_LINE_PIXELS, session.LINE_PIXELS],
+    }, indent=1) + "\n")
+    for number, (p, d) in enumerate(zip(plan, r["passes"]), 1):
+        print("frame %d: sensor speed %d, move %.1f s, pass %.1f s, holder back %.1f s after the last data"
+              % (number, p["sensor_speed"], d["move_seconds"], d["pass_seconds"], d["return_seconds"]))
+    print(f"next: python3 tools/speedtest.py {out}")
+    return 0
 
 
 def run_backtest(io: UsbIo, out: Path, first_line: int, lines: int, exposure: int, after_pass: bool = False,
@@ -531,7 +536,7 @@ def run_sweep(io: UsbIo, out: Path, gain_sets, periods) -> int:
     return 0
 
 
-def frame_tiff(raw: Path, path: Path, p: dict) -> None:
+def frame_tiff(raw: Path, path: Path, p: dict, mirror: bool = False) -> None:
     """The picture of one frame's pass: all its lines, the pixels of the
     plan, the three colours brought to the same line."""
     with open(raw, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
@@ -540,15 +545,15 @@ def frame_tiff(raw: Path, path: Path, p: dict) -> None:
         try:
             width = frames.line_count(samples) - frames.SHIFT[0]
             y0, y1 = p["pixels"]
-            tiff.write(path, width, y1 - y0, frames.rows(samples, 0, width, y0, y1, mirror=MIRROR), frames.DPI)
-            print(f"{path}: {width} x {y1 - y0}, lines from {p['first_line']} of a whole pass" + (", mirrored" if MIRROR else ""))
+            tiff.write(path, width, y1 - y0, frames.rows(samples, 0, width, y0, y1, mirror=mirror), frames.DPI)
+            print(f"{path}: {width} x {y1 - y0}, lines from {p['first_line']} of a whole pass" + (", mirrored" if mirror else ""))
         finally:
             samples.release()
             view.release()
 
 
-def run_scan_frames_and_eject(io: UsbIo, out: Path, passes: list, after_pass: bool = False) -> int:
-    return run_scan_frames(io, out, passes, after_pass) or run_quit(io)
+def run_scan_frames_and_eject(io: UsbIo, out: Path, passes: list, after_pass: bool = False, mirror: bool = False) -> int:
+    return run_scan_frames(io, out, passes, after_pass, mirror=mirror) or run_quit(io)
 
 
 def run_prescan(io: UsbIo, out: Path, after_pass: bool = False) -> int:
@@ -559,54 +564,38 @@ def run_prescan(io: UsbIo, out: Path, after_pass: bool = False) -> int:
         return code
     code = run_meter(out / "pass.raw", out)
     if code == 0:
-        print("the holder is inside; next: scan --after-pass --plan %s (frame by frame) or scan --after-pass --exposure N (one pass); neither has been run on the scanner yet" % out)
+        print("the holder is inside; next: scan --after-pass --plan %s (frame by frame, run on the scanner once) or scan --after-pass --exposure N (one pass, not yet run on the scanner)" % out)
     return code
 
 
 def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT, exposure: int = scan.EXPOSURE,
-             dpi: int = 3600, after_pass: bool = False) -> int:
-    rq = start.BREQUEST
-    state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
-    reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
-    problem = calibrate.after_pass_problem if after_pass else calibrate.after_load_problem
-    reason = problem(state, reg03, status)
-    if reason:
-        print(f"nothing sent: {reason}", file=sys.stderr)
-        return 7
-    io.join()
-    out.mkdir(parents=True, exist_ok=True)
-    raw = out / "pass.raw"
-    lines = session.pass_lines(dpi)
-    total = lines * session.LINE_BYTES
-    got = 0
-    r = None
-    with open(raw, "wb") as f:
-        def sink(data: bytes) -> None:
-            nonlocal got
-            f.write(data)
-            before, got = got, got + len(data)
+             dpi: int = 3600, after_pass: bool = False, mirror: bool = False, strip: bool = False) -> int:
+    seen = [0]
+
+    def report(e: dict) -> None:
+        if e["event"] == "data":
+            got, total = e["got"], e["total"]
+            before, seen[0] = seen[0], got
             if got * 20 // total != before * 20 // total:
                 print(f"pass: {got * 100 // total} %", flush=True)
 
-        run = scan.Scan(io, sink, lamp_on=reg03 == 0x30, step_select=step_select, levels=levels, exposure=exposure, dpi=dpi,
-                        after_pass=after_pass)
-        try:
-            r = run.run()
-        except Aborted as e:
-            print(f"stopped: {e}", file=sys.stderr)
-            print(_status_trail(run.status), file=sys.stderr)
-    for name, data in {**run.lines, **run.blocks}.items():
-        (out / (name.replace(",", "").replace(" ", "-") + ".bin")).write_bytes(data)
-    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
-    print("after:  " + hx({reg: io.read_reg(reg, rq) for reg in (*calibrate.AFTER_LOAD_REGS, 0x03, 0x101)}))
-    print(f"{raw}: {got // session.LINE_BYTES} lines of {lines}")
-    if r is None:
+    try:
+        r = Driver.over(io, report=report).scan(out, ScanOptions(step_select, levels, exposure, dpi, after_pass))
+    except Refused as e:
+        return _refused(e)
+    except Stopped as e:
+        print(f"stopped: {e}", file=sys.stderr)
+        print(_status_trail(e.status), file=sys.stderr)
+        print("after:  " + _hx(e.after))
+        print(f"{e.raw}: {e.lines} lines of {e.of_lines}")
         print("switch the scanner off and on before the next try", file=sys.stderr)
         return 5
+    print("after:  " + _hx(r["after"]))
+    print(f"{r['raw']}: {r['lines']} lines of {r['of_lines']}")
     print("gain codes %s, offsets %s for the dark lines and %s for the pass" % (r["gains"], r["dark_offsets"], r["scan_offsets"]))
     _dark_report(r)
     print("pass %.1f s, holder back %.1f s after the last data" % (r["pass_seconds"], r["return_seconds"]))
-    return run_frames(raw, out, dpi=dpi)
+    return run_frames(r["raw"], out, dpi=dpi, mirror=mirror, strip=strip)
 
 
 def _dark_report(r: dict) -> None:
@@ -621,25 +610,18 @@ def _dark_report(r: dict) -> None:
 
 
 def run_quit(io: UsbIo) -> int:
-    rq = start.BREQUEST
-    read_state = lambda: tuple(io.read_reg(reg, rq) for reg in quit.AFTER_SCAN_REGS)
-    reason = quit.after_scan_problem(read_state())
-    if reason:
-        print(f"nothing sent: {reason}", file=sys.stderr)
-        return 7
-    io.join()
-    run = quit.Quit(io)
-    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
     try:
-        r = run.run()
-    except Aborted as e:
+        r = Driver.over(io).quit()
+    except Refused as e:
+        return _refused(e)
+    except Stopped as e:
         print(f"stopped: {e}", file=sys.stderr)
-        print(_status_trail(run.status), file=sys.stderr)
-        print("after:  " + hx(dict(zip(quit.AFTER_SCAN_REGS, read_state()))), file=sys.stderr)
+        print(_status_trail(e.status), file=sys.stderr)
+        print("after:  " + _hx(e.after), file=sys.stderr)
         return 5
     print("move %.3f s (vendor %.2f)" % (r["move_seconds"], quit.MOVE_SECONDS))
     print(_status_trail(r["status"]))
-    print("after:  " + hx(dict(zip(quit.AFTER_SCAN_REGS, read_state()))))
+    print("after:  " + _hx(r["after"]))
     print("switch the scanner off and on before the next start")
     return 0
 
@@ -676,22 +658,23 @@ def run_steptest(io: UsbIo, step_select: int) -> int:
 
 
 def run_scan_and_eject(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT,
-                       exposure: int = scan.EXPOSURE, dpi: int = 3600, after_pass: bool = False) -> int:
+                       exposure: int = scan.EXPOSURE, dpi: int = 3600, after_pass: bool = False,
+                       mirror: bool = False, strip: bool = False) -> int:
     """The scan, then the quit move that brings the holder out. After a scan
     that did not end well nothing more is sent."""
-    more = {"after_pass": True} if after_pass else {}
+    more = {key: True for key, on in (("after_pass", after_pass), ("mirror", mirror), ("strip", strip)) if on}
     return run_scan(io, out, step_select, levels, exposure, dpi, **more) or run_quit(io)
 
 
 def run_session(io: UsbIo, out: Path, wait_seconds: float, steps=None, step_select: int = scan.QUARTER,
-                levels=scan.FLAT, exposure: int = scan.EXPOSURE, dpi: int = 3600) -> int:
+                levels=scan.FLAT, exposure: int = scan.EXPOSURE, dpi: int = 3600, mirror: bool = False) -> int:
     """start, load, scan and quit one after the other; the first step that
     does not end well ends the session. Each step checks the scanner's state
     itself before it sends anything."""
     steps = steps or (
         ("start", lambda: run_start(io)),
         ("load", lambda: run_load(io, wait_seconds)),
-        ("scan", lambda: run_scan(io, out, step_select, levels, exposure, dpi)),
+        ("scan", lambda: run_scan(io, out, step_select, levels, exposure, dpi, **({"mirror": True} if mirror else {}))),
         ("quit", lambda: run_quit(io)),
     )
     for name, step in steps:
@@ -724,8 +707,8 @@ def main(argv: list[str] | None = None) -> int:
     ld = sub.add_parser("load", help="the vendor's holder load, after start (two moves)")
     ld.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the holder")
     cal = sub.add_parser("calibrate", help="the vendor's front-end calibration, after load (no motion)")
-    cal.add_argument("--sensor-speed", type=int, choices=(1, 2), default=2, help="1: a trial with the config's register set for sensor speed 1 and a white line of twice the pixels, to see whether the sensor gives 7200 per inch across (never sent by the vendor, not yet run; 2 is the vendor's)")
-    cal.add_argument("--channel-exposure", type=_percents, metavar="R,G,B", help="a trial: one more white line with the chip's exposure per colour switched on (TGMODE 1, EXPR/EXPG/EXPB), per cent for red, green, blue, e.g. 100,50,100; tells whether the sensor has a shutter per colour (never sent by the vendor, not yet run)")
+    cal.add_argument("--sensor-speed", type=int, choices=(1, 2), default=2, help="1: a trial with the config's register set for sensor speed 1 and a white line of twice the pixels, to see whether the sensor gives 7200 per inch across (never sent by the vendor, run on the scanner once; 2 is the vendor's)")
+    cal.add_argument("--channel-exposure", type=_percents, metavar="R,G,B", help="a trial: one more white line with the chip's exposure per colour switched on (TGMODE 1, EXPR/EXPG/EXPB), per cent for red, green, blue, e.g. 100,50,100; tells whether the sensor has a shutter per colour (never sent by the vendor, run on the scanner twice)")
     sc = sub.add_parser("scan", help="the vendor's whole scan, after load (moves the holder through and back), then the holder comes out")
     sc.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
     sc.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: quarter steps, a quieter motor)")
@@ -736,10 +719,10 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--open-light", action="store_true", help="for a pass over an empty holder: open light brought to 3/4 of full scale instead of above it (not a vendor setting)")
     sc.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lies in the holder the other side up (the .raw files stay as scanned)")
     sc.add_argument("--strip", action="store_true", help="write the whole pass as one picture, strip.tif, instead of cutting the frames; python3 tools/cut.py cuts and turns them afterwards (not with --plan)")
-    sc.add_argument("--after-pass", action="store_true", help="start from the state a pass leaves with the holder inside (after prescan or scan --keep) instead of after load. Not seen in a recording and not yet run on the scanner")
-    sc.add_argument("--plan", type=Path, help="scan frame by frame, each frame with the exposure a prescan gave it: prescan.json or its directory (of135/framescan.py; not the vendor's sequence, not yet run on the scanner)")
+    sc.add_argument("--after-pass", action="store_true", help="start from the state a pass leaves with the holder inside (after prescan or scan --keep) instead of after load. Not seen in a recording; run on the scanner once, with --plan, and not without it")
+    sc.add_argument("--plan", type=Path, help="scan frame by frame, each frame with the exposure a prescan gave it: prescan.json or its directory (of135/framescan.py; not the vendor's sequence, run on the scanner once)")
     sc.add_argument("--exposures", help="with --plan: the exposure of each frame instead of the plan's, as 3,3,6,3,3,8")
-    sc.add_argument("--per-channel", action="store_true", help="with --plan: scan every frame by there-and-back passes, one per exposure of its sweep from `meter`, one calibration, the holder home after each frame; merge them with tools/merge.py (not the vendor's sequence, not yet run on the scanner)")
+    sc.add_argument("--per-channel", action="store_true", help="with --plan: scan every frame by there-and-back passes, one per exposure of its sweep from `meter`, one calibration, the holder home after each frame; merge them with tools/merge.py (not the vendor's sequence, run on the scanner once, on one frame)")
     sc.add_argument("--ultra", action="store_true", help="with --plan: every frame twice, both passes forward: the ordinary pass, then one at the exposure blue can take (from `meter`; --channel-exposures R,G,B by hand); tools/merge.py joins them, which lowers the scanner's noise in blue and in the dense places of green (not the vendor's sequence)")
     sc.add_argument("--repeat", type=int, default=0, metavar="N", help="with --ultra: N forward passes (2 to 8) at the frame's ordinary exposure instead of the pair, so that all three colours gain")
     sc.add_argument("--frames", type=_numbers, metavar="N,N,...", help="with --per-channel or --ultra: scan only these frames of the plan, numbered from 1")
@@ -761,11 +744,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("quit", help="the vendor's quit after a scan (one holder move, standby)")
     stp = sub.add_parser("steptest", help="trial, not a vendor move: 6 mm at the speed of the pass and back, after load")
     stp.add_argument("steps", choices=("half", "quarter"))
-    sw = sub.add_parser("sweep", help="trial, not a vendor sequence, not yet run: open light at several gain codes and line periods, 128 lines dark and 128 lit each, after load (no motion, no film needed)")
+    sw = sub.add_parser("sweep", help="trial, not a vendor sequence, run on the scanner once: open light at several gain codes and line periods, 128 lines dark and 128 lit each, after load (no motion, no film needed)")
     sw.add_argument("--gains", type=_triple, action="append", metavar="R,G,B", help="gain codes of a round, 0 to 63; may be given several times (default 0,0,0 and 27,12,22)")
     sw.add_argument("--periods", type=_numbers, default=sweep.PERIODS, help="line periods in per cent of the vendor's (default 100,125,150,175,200,250)")
     sw.add_argument("--out", type=Path, help="directory for the blocks (default local/captures/sweep-<time>)")
-    ft = sub.add_parser("frametest", help="trial, not a vendor sequence, not yet run: the start of the first frame scanned several times with different exposures at fixed gain codes, after load (moves the holder), then the holder comes out")
+    ft = sub.add_parser("frametest", help="trial, not a vendor sequence, run on the scanner once: the start of the first frame scanned several times with different exposures at fixed gain codes, after load (moves the holder), then the holder comes out")
     ft.add_argument("--exposures", type=_numbers, default=frametest.DEFAULT, help="exposure of each pass in units of the vendor's, from %s; the same twice gives the noise (default %s)" % (frametest.EXPOSURES, ",".join(map(str, frametest.DEFAULT))))
     ft.add_argument("--gains", type=_triple, default=frametest.UNIT_GAIN, metavar="R,G,B", help="gain codes, 0 to 63 (default 0,0,0: unit gain)")
     ft.add_argument("--first-line", type=int, default=frametest.FIRST_LINE, help="first line of the passes, counted in a whole pass at 3600 dpi (default %d)" % frametest.FIRST_LINE)
@@ -773,12 +756,17 @@ def main(argv: list[str] | None = None) -> int:
     ft.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move")
     ft.add_argument("--after-pass", action="store_true", help="start from the state a pass leaves instead of after load (not yet run on the scanner)")
     ft.add_argument("--out", type=Path, help="directory for the passes (default local/scans/<time>-frametest)")
+    st = sub.add_parser("speedtest", help="trial, not a vendor sequence, run on the scanner once: the same lines read at sensor speed 1 (10368 pixels across) and at speed 2, after load (moves the holder), a blade or film in the holder, then the holder comes out")
+    st.add_argument("--first-line", type=int, default=speedtest.FIRST_LINE, help="first line of the passes, counted in a whole pass at 3600 dpi (default %d)" % speedtest.FIRST_LINE)
+    st.add_argument("--lines", type=int, default=speedtest.LINES, help="lines of each pass (default %d)" % speedtest.LINES)
+    st.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move")
+    st.add_argument("--out", type=Path, help="directory for the passes (default local/scans/<time>-speedtest)")
     bt = sub.add_parser("backtest", help="trial, not a vendor sequence, run once: the start of the first frame scanned forwards, then backwards (reg 0x02 = 34), after load (moves the holder), then the holder comes out")
     bt.add_argument("--first-line", type=int, default=backtest.FIRST_LINE, help="first line of the forward pass, counted in a whole pass at 3600 dpi (default %d)" % backtest.FIRST_LINE)
     bt.add_argument("--lines", type=int, default=backtest.LINES, help="lines of each pass (default %d; first line + 2 x lines must stay within a whole pass)" % backtest.LINES)
     bt.add_argument("--exposure", type=int, default=backtest.EXPOSURE, help="exposure of both passes in units of the vendor's (default %d)" % backtest.EXPOSURE)
     bt.add_argument("--sweeps", type=_numbers, metavar="E1,E2,...", help="instead: one pass per exposure over the same lines, forward and backward in turn, without the return and the fast move in between (at least two, each one of %s; run once on the scanner with 2,2,2,2)" % (framescan.FramePasses.exposures,))
-    bt.add_argument("--pause", type=float, default=0.0, metavar="SECONDS", help="with --sweeps: wait this long with the motor stopped before each pass that starts where the last one stopped (not yet run on the scanner)")
+    bt.add_argument("--pause", type=float, default=0.0, metavar="SECONDS", help="with --sweeps: wait this long with the motor stopped before each pass that starts where the last one stopped (run on the scanner once)")
     bt.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move")
     bt.add_argument("--after-pass", action="store_true", help="start from the state a pass leaves instead of after load (not yet run on the scanner)")
     bt.add_argument("--out", type=Path, help="directory for the passes (default local/scans/<time>-backtest)")
@@ -825,13 +813,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.dpi > 3600 and args.half_steps:
             parser.error("--dpi 7200 is made in quarter steps")
 
-    global MIRROR, STRIP
-    MIRROR = getattr(args, "mirror", False)
-    STRIP = getattr(args, "strip", False)
-    if STRIP and getattr(args, "plan", None):
+    mirror = getattr(args, "mirror", False)
+    strip = getattr(args, "strip", False)
+    if strip and getattr(args, "plan", None):
         parser.error("--strip is for a whole pass, not for a scan frame by frame (--plan)")
     if args.cmd == "frames":
-        return run_frames(args.raw, args.out or args.raw.parent, args.offset, args.dpi)
+        return run_frames(args.raw, args.out or args.raw.parent, args.offset, args.dpi, mirror, strip)
     if args.cmd == "meter":
         return run_meter(args.raw, args.out)
 
@@ -863,12 +850,12 @@ def main(argv: list[str] | None = None) -> int:
             if args.per_channel or args.ultra:
                 wanted = [int(e) for e in args.channel_exposures.split(",")] if args.channel_exposures else None
                 passes = plan_sweeps(args.plan, wanted, args.frames, args.ultra, args.repeat)
-                return run_scan_per_channel(io, out, passes, args.after_pass, args.keep)
+                return run_scan_per_channel(io, out, passes, args.after_pass, args.keep, mirror)
             if args.plan:
                 wanted = [int(e) for e in args.exposures.split(",")] if args.exposures else None
                 passes = plan_passes(args.plan, wanted)
-                return (run_scan_frames if args.keep else run_scan_frames_and_eject)(io, out, passes, args.after_pass)
-            more = {"after_pass": True} if args.after_pass else {}
+                return (run_scan_frames if args.keep else run_scan_frames_and_eject)(io, out, passes, args.after_pass, mirror=mirror)
+            more = {key: True for key, on in (("after_pass", args.after_pass), ("mirror", mirror), ("strip", strip)) if on}
             return (run_scan if args.keep else run_scan_and_eject)(io, out, select, levels, args.exposure, args.dpi, **more)
         if args.cmd == "sweep":
             out = args.out or Path("local/captures") / ("sweep-" + time.strftime("%Y%m%d-%H%M%S"))
@@ -876,6 +863,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "frametest":
             out = args.out or Path("local/scans") / (time.strftime("%Y%m%d-%H%M%S") + "-frametest")
             code = run_frametest(io, out, args.exposures, args.first_line, args.lines, args.gains, args.after_pass)
+            return code if code or args.keep else run_quit(io)
+        if args.cmd == "speedtest":
+            out = args.out or Path("local/scans") / (time.strftime("%Y%m%d-%H%M%S") + "-speedtest")
+            code = run_speedtest(io, out, args.first_line, args.lines)
             return code if code or args.keep else run_quit(io)
         if args.cmd == "backtest":
             out = args.out or Path("local/scans") / (time.strftime("%Y%m%d-%H%M%S") + "-backtest")
@@ -890,7 +881,7 @@ def main(argv: list[str] | None = None) -> int:
             out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
             return run_session(io, out, args.wait,
                                step_select=scan.HALF if args.half_steps or args.dpi < 3600 else scan.QUARTER,
-                               levels=None if args.vendor_levels else scan.FLAT, exposure=args.exposure, dpi=args.dpi)
+                               levels=None if args.vendor_levels else scan.FLAT, exposure=args.exposure, dpi=args.dpi, mirror=mirror)
         if args.cmd == "quit":
             return run_quit(io)
         if args.cmd == "steptest":

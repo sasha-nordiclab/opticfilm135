@@ -1,0 +1,304 @@
+"""The driver of of135/driver.py: what it refuses, what it sends (the same as
+the sequences it calls), what it reports, and how it is cancelled. The scan
+runs against the model of test_framescan; nothing here touches a scanner."""
+
+import contextlib
+import io
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from of135 import __main__ as cli
+from of135 import driver, load, models, quit, scan, session
+from of135.sequence import Aborted, emergency_stop
+from of135.usbio import ScannerNotFound
+from test_framescan import Model
+
+OPTIONS = driver.ScanOptions(scan.HALF, scan.FLAT, 1, 300)  # the short pass, as `prescan` makes it
+
+
+class ScanModel(Model):
+    """The model of test_framescan in the state the holder load leaves, with
+    what is sent to it kept."""
+
+    def __init__(self):
+        super().__init__(long_darks=())
+        self.regs[0x33] = 0x0E
+        self.sent = []
+        self.reads = 0
+
+    def control_out(self, value, index, data, allow_motor_start=False, allow_scan_start=False):
+        self.sent.append(("OUT", value, index, bytes(data)))
+        super().control_out(value, index, data, allow_motor_start, allow_scan_start)
+
+    def bulk_out(self, data):
+        self.sent.append(("BULKOUT", bytes(data)))
+        super().bulk_out(data)
+
+    def bulk_in(self, length, timeout_ms=None):
+        self.reads += 1
+        return super().bulk_in(length, timeout_ms)
+
+    def join(self):
+        pass
+
+    def read_reg(self, reg, brequest=0x04):
+        return self.control_in((reg & 0x100) | 0x8E, ((reg & 0xFF) << 8) | 0x22, 2)[0]
+
+
+class Silent:
+    """A scanner in a state no sequence starts from, which fails on any write."""
+
+    def __init__(self, model=models.OF135, regs=None):
+        self.model, self.regs, self.reads = model, regs or {}, 0
+
+    def read_reg(self, reg, brequest=0x04):
+        self.reads += 1
+        return self.regs.get(reg, 0x55)
+
+    def read_gpio(self, brequest=0x0C):
+        self.reads += 1
+        return 0x55
+
+    def join(self):
+        raise AssertionError("joined")
+
+    def control_out(self, *a, **k):
+        raise AssertionError("a write")
+
+    bulk_out = open_like_vendor = control_out
+
+
+def direct_scan(model):
+    got = []
+    scan.Scan(model, got.append, sleep=model.sleep, clock=model.clock, step_select=OPTIONS.step_select,
+              levels=OPTIONS.levels, exposure=OPTIONS.exposure, dpi=OPTIONS.dpi).run()
+    return model.sent
+
+
+class Refusals(unittest.TestCase):
+    def test_wrong_state_sends_nothing(self):
+        for name, call in (("start", lambda d: d.start()), ("load", lambda d: d.load(0)),
+                           ("scan", lambda d: d.scan(Path("unused"))), ("quit", lambda d: d.quit())):
+            with self.subTest(name):
+                silent = Silent()
+                with self.assertRaises(driver.Refused) as raised:
+                    call(driver.Driver.over(silent))
+                self.assertEqual(raised.exception.kind, "state")
+                self.assertTrue(str(raised.exception))
+                self.assertGreater(silent.reads, 0)
+
+    def test_a_model_that_is_not_written_to(self):
+        for name, call in (("start", lambda d: d.start()), ("load", lambda d: d.load(0)),
+                           ("scan", lambda d: d.scan(Path("unused"))), ("quit", lambda d: d.quit())):
+            with self.subTest(name):
+                silent = Silent(models.OF135I)
+                with self.assertRaises(driver.Refused) as raised:
+                    call(driver.Driver.over(silent))
+                self.assertEqual(str(raised.exception), models.NOT_WRITABLE % models.OF135I.name)
+                self.assertEqual(raised.exception.kind, "model")
+                self.assertEqual(silent.reads, 0)
+
+    def test_the_command_prints_what_it_printed(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.run_quit(Silent(regs={0x101: 0xD8}))
+        self.assertEqual((code, out.getvalue()), (7, ""))
+        self.assertTrue(err.getvalue().startswith("nothing sent: the scanner is not as a whole scan leaves it: "))
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.run_load(Waiting.Holder(), 0)
+        self.assertEqual(code, 8)
+        self.assertIn("push the holder in until it stops (waiting 0 s for the scanner's signal)", out.getvalue())
+        self.assertTrue(err.getvalue().endswith("nothing sent: no insert signal came\n"))
+
+
+class FullScan(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.model, cls.events, cls.chunks = ScanModel(), [], []
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.out = Path(cls.directory.name)
+        d = driver.Driver.over(cls.model, report=cls.events.append, sleep=cls.model.sleep, clock=cls.model.clock)
+        cls.result = d.scan(cls.out, OPTIONS, cls.chunks.append)
+        cls.expected = direct_scan(ScanModel())
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def test_sends_what_the_sequence_sends(self):
+        self.assertEqual(self.model.sent, self.expected)
+
+    def test_data_events_add_up(self):
+        total = session.pass_lines(300) * session.LINE_BYTES
+        data = [e for e in self.events if e["event"] == "data"]
+        self.assertEqual(len(data), len(self.chunks))
+        self.assertEqual([e["got"] for e in data], [sum(map(len, self.chunks[: i + 1])) for i in range(len(data))])
+        self.assertEqual({e["total"] for e in data}, {total})
+        self.assertEqual(data[-1]["got"], total)
+        self.assertEqual([e["event"] for e in self.events if e["event"] != "data"], ["begin", "done"])
+        self.assertEqual({e["step"] for e in self.events}, {"scan"})
+
+    def test_the_files_and_the_result(self):
+        total = session.pass_lines(300) * session.LINE_BYTES
+        self.assertEqual((self.out / "pass.raw").stat().st_size, total)
+        self.assertEqual(self.result["raw"], self.out / "pass.raw")
+        self.assertEqual((self.result["lines"], self.result["of_lines"]), (session.pass_lines(300),) * 2)
+        self.assertEqual(self.result["after"][0x101], 0xF8)  # feed finished, as after a pass
+        self.assertTrue(list(self.out.glob("*.bin")))
+        self.assertIn("gains", self.result)
+
+
+class CancelInThePass(unittest.TestCase):
+    def test_the_motor_stop_is_the_last_thing_sent(self):
+        model, events = ScanModel(), []
+        d = driver.Driver.over(model, report=events.append, sleep=model.sleep, clock=model.clock)
+        seen = {}
+
+        def on_data(chunk):
+            seen["chunks"] = seen.get("chunks", 0) + 1
+            if seen["chunks"] == 3:
+                seen.update(sent=len(model.sent), reads=model.reads, reg02=model.regs[0x02])
+                d.cancel()
+
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(driver.Stopped) as raised:
+            d.scan(Path(directory), OPTIONS, on_data)
+        e = raised.exception
+        self.assertTrue(e.cancelled)
+        self.assertEqual(seen["chunks"], 3)
+        self.assertEqual(model.sent[seen["sent"]:],
+                         [("OUT", t.value, t.index, bytes(t.data)) for t in emergency_stop(seen["reg02"])])
+        self.assertEqual(model.reads, seen["reads"])  # no more image data was asked for
+        self.assertEqual(e.lines, 3 * session.READ_CHUNK // session.LINE_BYTES)
+        self.assertEqual(e.of_lines, session.pass_lines(300))
+        self.assertIsNotNone(e.after)
+        self.assertEqual(events[-1]["event"], "stopped")
+
+    def test_a_fault_is_not_a_cancel(self):
+        model = ScanModel()
+        model.comes_home = False
+        d = driver.Driver.over(model, sleep=model.sleep, clock=model.clock)
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(driver.Stopped) as raised:
+            d.scan(Path(directory), OPTIONS)
+        self.assertFalse(raised.exception.cancelled)
+        self.assertIn("holder coming back", raised.exception.reason)
+
+
+class Waiting(unittest.TestCase):
+    class Holder(Silent):
+        """No holder is pushed in; each read of the interrupt endpoint takes its 500 ms on a clock of its own."""
+
+        def __init__(self, on_read=None):
+            super().__init__(regs=dict(zip(load.AFTER_START_REGS, load.AFTER_START)))
+            self.now, self.timeouts, self.on_read = 0.0, [], on_read
+
+        def join(self):
+            pass
+
+        def read_interrupt(self, timeout_ms):
+            self.timeouts.append(timeout_ms)
+            self.now += timeout_ms / 1000
+            if self.on_read:
+                return self.on_read(self)
+            return None
+
+    def driver_for(self, holder, events=None):
+        return driver.Driver.over(holder, report=events.append if events is not None else None,
+                                  sleep=lambda s: None, clock=lambda: holder.now)
+
+    def test_cancel_sends_nothing(self):
+        events = []
+        holder = self.Holder()
+        d = self.driver_for(holder, events)
+        holder.on_read = lambda h: d.cancel() if len(h.timeouts) == 3 else None
+        with self.assertRaises(driver.Refused) as raised:
+            d.load(1000)
+        self.assertEqual(str(raised.exception), "cancelled before anything was sent")
+        self.assertEqual(raised.exception.kind, "cancelled")
+        self.assertEqual(holder.timeouts, [500] * 3)
+        self.assertEqual(events, [{"step": "load", "event": "waiting", "seconds": 1000}])  # a write would have raised
+
+    def test_the_slices_read_what_one_long_wait_reads(self):
+        for signal_at in (None, 4):
+            with self.subTest(signal_at=signal_at):
+                reply = lambda h: load.INSERT_SIGNAL if len(h.timeouts) == signal_at else None
+                whole, sliced = self.Holder(reply), self.Holder(reply)
+                got_whole = load.wait_for_insert(whole, 3, clock=lambda: whole.now)
+                got_sliced = self.driver_for(sliced)._wait_for_holder(3)
+                self.assertEqual((got_sliced, sliced.timeouts), (got_whole, whole.timeouts))
+        self.assertEqual(len(whole.timeouts), 4)
+
+    def test_another_byte_stops_the_load(self):
+        holder = self.Holder(lambda h: 0x20)
+        with self.assertRaises(driver.Stopped) as raised:
+            self.driver_for(holder).load(3)
+        self.assertIsNone(raised.exception.status)
+        self.assertFalse(raised.exception.cancelled)
+
+
+class OneAtATime(unittest.TestCase):
+    def test_busy(self):
+        entered = threading.Event()
+
+        class Holder(Waiting.Holder):
+            def read_interrupt(self, timeout_ms):
+                entered.set()
+                time.sleep(0.01)
+                return None
+
+        d = driver.Driver.over(Holder())
+        result = []
+
+        def run():
+            try:
+                d.load(30)
+            except driver.Refused as e:
+                result.append(e)
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(5))
+            for call in (d.status, d.start, d.quit, lambda: d.scan(Path("unused")), lambda: d.load(1)):
+                with self.assertRaises(driver.Busy):
+                    call()
+        finally:
+            d.cancel()
+            thread.join(10)
+        self.assertEqual([e.kind for e in result], ["cancelled"])
+        with self.assertRaises(driver.Refused):  # free again; this one fails on the state, not on the lock
+            d.quit()
+
+
+class Connecting(unittest.TestCase):
+    def test_the_vendor_program_runs(self):
+        d = driver.Driver(open_io=lambda: self.fail("opened"), app_running=lambda: True)
+        with self.assertRaises(driver.VendorAppRunning):
+            d.connect()
+
+    def test_no_scanner(self):
+        def nothing():
+            raise ScannerNotFound("no scanner on USB")
+
+        with self.assertRaises(ScannerNotFound):
+            driver.Driver(open_io=nothing, app_running=lambda: False).connect()
+
+    def test_process_names(self):
+        def ps(output):
+            return mock.Mock(stdout=output)
+
+        for output, want in (("launchd\nQuickScan Plus\n", True), ("/Applications/QUICKSCAN Plus.app/x\n", True),
+                             ("quickscanhelper\n", True), ("launchd\nPython\n", False)):
+            with self.subTest(output), mock.patch.object(driver.subprocess, "run", return_value=ps(output)):
+                self.assertIs(driver.vendor_app_running(), want)
+        with mock.patch.object(driver.subprocess, "run", side_effect=OSError):
+            self.assertFalse(driver.vendor_app_running())
+        with mock.patch.object(cli, "vendor_app_running", return_value=True):
+            self.assertTrue(cli._vendor_app_running())
+
+
+if __name__ == "__main__":
+    unittest.main()

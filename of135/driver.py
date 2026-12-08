@@ -1,0 +1,339 @@
+"""The driver as a program calls it: the checks and the sequences of `start`,
+`load`, `scan` and `quit` (of135/__main__.py prints them for the command
+line), returning data and printing nothing.
+
+Nothing here changes what is sent to the scanner. Each method reads the same
+registers as the command did, refuses on the same state, runs the same
+sequence of the same module, and reads the same registers afterwards. What the
+command printed on the way comes out as events: `report(event)` is called with
+a dict that has "step" ("start", "load", "scan", "quit") and "event" ("begin",
+"state", "waiting", "data", "done", "stopped").
+
+One call at a time: the scanner has one user. A call that finds another one
+running raises Busy. `cancel()` is honoured in two places only (see Stopped
+and Driver.load); everywhere else the running call goes on to the end.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import NamedTuple
+
+from . import calibrate, load as load_seq, models, quit as quit_seq, scan as scan_seq, session, start as start_seq
+from .sequence import Aborted
+from .usbio import UsbIo
+
+# Registers the vendor driver itself reads while idle (config keys in
+# ScanInfoVID_07B3_PID_1422.plist name the bits).
+STATUS_REGS = (0x01, 0x31, 0x32, 0x35, 0x101)
+STATUS_BITS = (
+    ("initialised (PWRBIT)", 0x80),
+    ("buffer empty (BUFEMPTY)", 0x40),
+    ("feed finished (FEEDFSH)", 0x20),
+    ("scan finished (SCANFSH)", 0x10),
+    ("loader sensor (HOMESNR)", 0x08),
+    ("lamp on (LAMPSTS)", 0x04),
+    ("front end busy (FEBUSY)", 0x02),
+    ("motor running (MOTORENB)", 0x01),
+)
+
+WAIT_SLICE_SECONDS = 0.5  # one read of the interrupt endpoint (of135/load.py reads it for 500 ms)
+
+
+class Refused(Exception):
+    """Nothing was sent; str(e) is the reason. `kind`: "state" (the scanner is
+    not as the sequence needs it), "no_signal" (the holder was not pushed in
+    in time), "cancelled" (cancel() came while waiting for the holder) or
+    "model" (a scanner this driver does not write to)."""
+
+    def __init__(self, reason: str, kind: str = "state"):
+        super().__init__(reason)
+        self.kind = kind
+
+
+class Stopped(Exception):
+    """A sequence stopped part-way. `reason`: what the Aborted said. `status`:
+    the run's trail of (where, reg 0x101), or None if the run had not begun.
+    `after`: registers read afterwards (a dict), where the command prints one,
+    else None. `cancelled`: it was cancel(), not a fault. For a scan, `raw`,
+    `lines` and `of_lines` say what pass.raw holds.
+
+    After a cancelled or an aborted pass the driver sends nothing more, no
+    quit and no eject: the motor stop that the sequence sends itself is the
+    last transfer. The way out is to switch the scanner off and on and then
+    `eject`."""
+
+    def __init__(self, reason: str, status=None, after=None, cancelled: bool = False,
+                 raw=None, lines=None, of_lines=None):
+        super().__init__(reason)
+        self.reason, self.status, self.after, self.cancelled = reason, status, after, cancelled
+        self.raw, self.lines, self.of_lines = raw, lines, of_lines
+
+
+class VendorAppRunning(Exception):
+    pass
+
+
+class Busy(Exception):
+    """Another call of this Driver is running."""
+
+
+class Cancelled(Aborted):
+    """Raised from the sink of the pass, so that the sequence sends its motor
+    stop and ends."""
+
+
+def vendor_app_running() -> bool:
+    try:
+        out = subprocess.run(
+            ["ps", "-axo", "comm="], capture_output=True, text=True, check=True
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    return any("quickscan" in line.lower() for line in out.splitlines())
+
+
+def collect(io, brequest: int) -> dict:
+    dev = io.dev
+    regs = {f"0x{r:03x}": io.read_reg(r, brequest) for r in STATUS_REGS}
+    r101 = regs["0x101"]
+    return {
+        "usb": {
+            "id": f"{dev.idVendor:04x}:{dev.idProduct:04x}",
+            "bcdDevice": f"0x{dev.bcdDevice:04x}",
+            "model": io.model.name,
+        },
+        "gpio": io.read_gpio(),
+        "regs": regs,
+        # Status bits of reg 0x101, named as in SANE's genesys backend (GL124).
+        "decoded": {name: bool(r101 & bit) for name, bit in STATUS_BITS},
+    }
+
+
+class ScanOptions(NamedTuple):
+    step_select: int = scan_seq.QUARTER
+    levels: object = scan_seq.FLAT
+    exposure: int = scan_seq.EXPOSURE
+    dpi: int = 3600
+    after_pass: bool = False
+
+
+class Driver:
+    def __init__(self, report=None, open_io=UsbIo.open, app_running=vendor_app_running, sleep=time.sleep,
+                 clock=time.monotonic):
+        self._report = report
+        self._open_io, self._app_running = open_io, app_running
+        self._sleep, self._clock = sleep, clock
+        self.io = None
+        self._owns = False
+        self._lock = threading.Lock()
+        self._cancel = threading.Event()
+        self._scan_class = scan_seq.Scan  # tests put a model-friendly subclass here
+
+    @classmethod
+    def over(cls, io, **kwargs) -> "Driver":
+        """A driver on an io that is already open; close() leaves it open."""
+        driver = cls(**kwargs)
+        driver.io = io
+        return driver
+
+    # connection
+
+    def connect(self) -> dict:
+        if self.io is None:
+            if self._app_running():
+                raise VendorAppRunning("QuickScan Plus is running; quit it first.")
+            self.io = self._open_io()
+            self._owns = True
+        return self.status()
+
+    def close(self) -> None:
+        if self.io is not None and self._owns:
+            self.io.close()
+        self.io, self._owns = None, False
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    # helpers
+
+    def _emit(self, step: str, event: str, **more) -> None:
+        if self._report:
+            self._report({"step": step, "event": event, **more})
+
+    def _model(self):
+        return getattr(self.io, "model", models.OF135)
+
+    def _enter(self, write: bool) -> None:
+        if self.io is None:
+            raise Refused("not connected", "state")
+        if write and not self._model().writable:
+            raise Refused(models.NOT_WRITABLE % self._model().name, "model")
+        if not self._lock.acquire(blocking=False):
+            raise Busy("another call is running")
+        self._cancel.clear()
+
+    def _regs(self, regs) -> dict:
+        return {reg: self.io.read_reg(reg, start_seq.BREQUEST) for reg in regs}
+
+    # calls
+
+    def status(self, brequest: int = 0x04) -> dict:
+        self._enter(False)
+        try:
+            return collect(self.io, brequest)
+        finally:
+            self._lock.release()
+
+    def start(self) -> dict:
+        """The cold start of of135/start.py, for a scanner just switched on."""
+        self._enter(True)
+        try:
+            io, rq = self.io, start_seq.BREQUEST
+            state = (io.read_gpio(rq), io.read_reg(0x01, rq), io.read_reg(0x03, rq), io.read_reg(0x101, rq))
+            reason = start_seq.cold_state_problem(*state)
+            if reason:
+                raise Refused(reason)
+            self._emit("start", "state", state=state)
+            self._emit("start", "begin")
+            io.open_like_vendor()
+            self._sleep(start_seq.PAUSE_AFTER_OPEN)
+            run = start_seq.ColdStart(io, self._sleep, self._clock)
+            try:
+                r = run.run()
+            except Aborted as e:
+                self._emit("start", "stopped")
+                raise Stopped(str(e), run.status) from e
+            after = self._regs((*STATUS_REGS, 0x02, 0x03, 0x09))
+            # The vendor's listening thread takes the byte the scanner sends at start;
+            # left unread it waits in the scanner and `load` would take it for a push.
+            waiting = []
+            while (byte := io.read_interrupt(300)) is not None and len(waiting) < 8:
+                waiting.append(byte)
+            self._emit("start", "done")
+            return {**r, "state": state, "after": after, "interrupt": waiting}
+        finally:
+            self._lock.release()
+
+    def _wait_for_holder(self, seconds: float) -> bool:
+        """load.wait_for_insert in slices of one read each: the same reads of
+        the interrupt endpoint, nothing written, and the wait can end early."""
+        end = self._clock() + seconds
+        while self._clock() < end:
+            if self._cancel.is_set():
+                raise Refused("cancelled before anything was sent", "cancelled")
+            if load_seq.wait_for_insert(self.io, WAIT_SLICE_SECONDS, self._clock):
+                return True
+        return False
+
+    def load(self, wait_seconds: float) -> dict:
+        """The holder load of of135/load.py; waits for the holder to be pushed in."""
+        self._enter(True)
+        try:
+            io, rq = self.io, start_seq.BREQUEST
+            read_state = lambda: tuple(io.read_reg(reg, rq) for reg in load_seq.AFTER_START_REGS)
+            reason = load_seq.after_start_problem(read_state())
+            if reason:
+                raise Refused(reason)
+            io.join()
+            run = None
+            self._emit("load", "waiting", seconds=wait_seconds)
+            try:
+                if not self._wait_for_holder(wait_seconds):
+                    raise Refused("no insert signal came", "no_signal")
+                self._sleep(load_seq.PAUSE_AFTER_SIGNAL)
+                reason = load_seq.after_start_problem(read_state())
+                if reason:
+                    raise Refused(reason)
+                self._emit("load", "begin")
+                run = load_seq.Load(io, self._sleep, self._clock)
+                r = run.run()
+            except Aborted as e:
+                self._emit("load", "stopped")
+                raise Stopped(str(e), run.status if run else None) from e
+            after = self._regs((*load_seq.AFTER_START_REGS, 0x33))
+            self._emit("load", "done")
+            return {**r, "after": after}
+        finally:
+            self._lock.release()
+
+    def scan(self, out: Path, options: ScanOptions = ScanOptions(), on_data=None) -> dict:
+        """The scan of of135/scan.py up to the files of the pass: pass.raw and
+        the calibration .bin files in `out`. The frames are cut by the caller
+        (of135/frames.py). The result is the run's, with "raw", "lines" (the
+        lines of the pass in pass.raw; the calibration lines are in
+        "calibration_lines"), "of_lines" and "after".
+
+        Cancelling a pass has never been run on the scanner."""
+        self._enter(True)
+        try:
+            io, rq = self.io, start_seq.BREQUEST
+            state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
+            reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
+            problem = calibrate.after_pass_problem if options.after_pass else calibrate.after_load_problem
+            reason = problem(state, reg03, status)
+            if reason:
+                raise Refused(reason)
+            io.join()
+            out.mkdir(parents=True, exist_ok=True)
+            raw = out / "pass.raw"
+            of_lines = session.pass_lines(options.dpi)
+            total = of_lines * session.LINE_BYTES
+            got = 0
+            r = None
+            stopped = None
+            self._emit("scan", "begin", total=total)
+            with open(raw, "wb") as f:
+                def sink(data: bytes) -> None:
+                    nonlocal got
+                    f.write(data)
+                    got += len(data)
+                    if on_data:
+                        on_data(data)
+                    self._emit("scan", "data", got=got, total=total)
+                    if self._cancel.is_set():
+                        raise Cancelled("cancelled")
+
+                run = self._scan_class(io, sink, sleep=self._sleep, clock=self._clock, lamp_on=reg03 == 0x30,
+                                       step_select=options.step_select, levels=options.levels,
+                                       exposure=options.exposure, dpi=options.dpi, after_pass=options.after_pass)
+                try:
+                    r = run.run()
+                except Aborted as e:
+                    stopped = e
+            for name, data in {**run.lines, **run.blocks}.items():
+                (out / (name.replace(",", "").replace(" ", "-") + ".bin")).write_bytes(data)
+            after = self._regs((*calibrate.AFTER_LOAD_REGS, 0x03, 0x101))
+            lines = got // session.LINE_BYTES
+            if stopped is not None:
+                self._emit("scan", "stopped")
+                raise Stopped(str(stopped), run.status, after, isinstance(stopped, Cancelled), raw, lines, of_lines) from stopped
+            self._emit("scan", "done")
+            return {**r, "calibration_lines": r["lines"], "raw": raw, "lines": lines, "of_lines": of_lines, "after": after}
+        finally:
+            self._lock.release()
+
+    def quit(self) -> dict:
+        """The quit move of of135/quit.py: the holder out, the scanner to standby."""
+        self._enter(True)
+        try:
+            io, rq = self.io, start_seq.BREQUEST
+            read_state = lambda: dict(zip(quit_seq.AFTER_SCAN_REGS, (io.read_reg(reg, rq) for reg in quit_seq.AFTER_SCAN_REGS)))
+            reason = quit_seq.after_scan_problem(tuple(read_state().values()))
+            if reason:
+                raise Refused(reason)
+            io.join()
+            run = quit_seq.Quit(io, self._sleep, self._clock)
+            self._emit("quit", "begin")
+            try:
+                r = run.run()
+            except Aborted as e:
+                self._emit("quit", "stopped")
+                raise Stopped(str(e), run.status, read_state()) from e
+            self._emit("quit", "done")
+            return {**r, "after": read_state()}
+        finally:
+            self._lock.release()

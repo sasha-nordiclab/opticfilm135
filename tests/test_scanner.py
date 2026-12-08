@@ -1,0 +1,208 @@
+"""The scanner side of the application (app/scanner.py) over a simulated
+driver and a recording one. No scanner and no USB; passes are written under a
+temporary directory."""
+
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+import scanner  # noqa: E402
+from of135 import driver, frames, session  # noqa: E402
+
+LINES = 400
+OPTS = {"dpi": 300, "exposure": 1, "mirror": False}
+
+
+def write_pass(path: Path) -> np.ndarray:
+    data = np.random.default_rng(1).integers(0, 65536, (LINES, frames.WIDTH, 3), dtype="<u2")
+    path.write_bytes(data.tobytes())
+    return data
+
+
+def wait(station, timeout=10.0):
+    end = time.time() + timeout
+    while station.snapshot()["busy"] and time.time() < end:
+        time.sleep(0.01)
+    assert not station.snapshot()["busy"], "job did not end"
+    return station.snapshot()
+
+
+class Recording:
+    """Records which method is called; every one succeeds."""
+
+    def __init__(self, report=None):
+        self.calls, self.io = [], None
+
+    def connect(self):
+        self.calls.append("connect")
+        return {"usb": {"model": "Fake"}}
+
+    def status(self):
+        self.calls.append("status")
+        return {"usb": {"model": "Fake"}}
+
+    def start(self): self.calls.append("start"); return {}
+    def load(self, s): self.calls.append("load"); return {}
+    def quit(self): self.calls.append("quit"); return {}
+    def cancel(self): self.calls.append("cancel")
+    def close(self): self.calls.append("close")
+
+    def scan(self, out, options, on_data=None):
+        self.calls.append("scan")
+        out.mkdir(parents=True)
+        (out / "pass.raw").write_bytes(b"")
+        return {"lines": 0}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.data = write_pass(self.dir / "stored.raw")
+        self.scans = self.dir / "scans"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def simulated(self, seconds=0.5, load=0.05):
+        return scanner.Station(lambda report: scanner.SimulatedDriver(self.dir / "stored.raw", report, seconds, load), self.scans)
+
+
+class Order(Base):
+    def test_each_job_calls_exactly_one_method(self):
+        made, fake = [], Recording()
+        station = scanner.Station(lambda report: made.append(1) or fake, self.scans)
+        self.assertEqual(station.snapshot()["status"], None)
+        self.assertEqual(made, [])  # nothing made before Connect
+        made = [fake]
+        steps = [("connect", station.connect, ["connect"]), ("start", station.start, ["start", "status"]),
+                 ("load", station.load, ["load", "status"]), ("scan", lambda: station.scan(OPTS), ["scan", "status"]),
+                 ("eject", station.eject, ["quit", "status"])]
+        for name, button, calls in steps:
+            made[0].calls.clear()
+            self.assertTrue(button())
+            wait(station)
+            self.assertEqual(made[0].calls, calls, name)
+
+    def test_simulated_order_and_wrong_order(self):
+        station = self.simulated()
+        station.connect(); self.assertTrue(wait(station)["connected"])
+        station.load(); s = wait(station)
+        self.assertEqual(s["error"]["kind"], "refused")
+        self.assertIn("Nothing was sent", s["error"]["text"])
+        for button in (station.start, station.load):
+            button(); self.assertIsNone(wait(station)["error"])
+        station.scan(OPTS); s = wait(station)
+        self.assertIsNone(s["error"])
+        self.assertTrue(Path(s["last_scan"], "pass.raw").is_file())
+        self.assertEqual(s["pass"]["got"], LINES)
+        station.start(); self.assertEqual(wait(station)["error"]["kind"], "refused")
+        station.eject(); s = wait(station)
+        self.assertIsNone(s["error"])
+        self.assertIn("off and on", s["message"])
+
+    def test_snapshot_touches_no_driver(self):
+        made = []
+        station = scanner.Station(lambda report: made.append(1), self.scans)
+        station.snapshot(); station.strip_rows(0)
+        self.assertEqual((made, station.snapshot()["connected"]), ([], False))
+
+    def test_real_driver_opens_no_usb_when_made(self):
+        def no_usb():
+            raise AssertionError("USB opened")
+        station = scanner.Station(lambda report: driver.Driver(report=report, open_io=no_usb), self.scans)
+        self.assertIsInstance(station._driver_for_job(), driver.Driver)
+        station.snapshot()
+
+
+class Scanning(Base):
+    def test_live_rows_are_the_subsampling_of_the_file(self):
+        station = self.simulated()
+        for button in (station.connect, station.start, station.load):
+            button(); wait(station)
+        station.scan(OPTS); s = wait(station)
+        k = scanner.strip_step(300)
+        first, rows = station.strip_rows(0)
+        expected = self.data[::k, ::scanner.STRIP_PIXELS]
+        self.assertEqual((first, rows.shape), (0, expected.shape))
+        self.assertTrue((rows == expected).all())
+        self.assertEqual(s["pass"]["rows"], len(expected))
+        first, tail = station.strip_rows(5)
+        self.assertTrue(first == 5 and (tail == expected[5:]).all())
+        self.assertEqual(Path(s["last_scan"], "pass.raw").read_bytes(), self.data.tobytes())
+        self.assertEqual(__import__("json").loads(Path(s["last_scan"], "scan.json").read_text())["dpi"], 300)
+
+    def test_cancel_during_scan(self):
+        station = self.simulated(seconds=30)
+        for button in (station.connect, station.start, station.load):
+            button(); wait(station)
+        station.scan(OPTS)
+        end = time.time() + 5
+        while station.snapshot()["pass"] is None or not station.snapshot()["pass"]["got"]:
+            self.assertLess(time.time(), end); time.sleep(0.01)
+        station.cancel()
+        s = wait(station)
+        self.assertEqual(s["error"]["kind"], "stopped")
+        self.assertIn("off for ten seconds and on, then press Eject", s["error"]["text"])
+        self.assertIsNone(s["last_scan"])
+
+    def test_no_status_read_after_stopped(self):
+        station = self.simulated(seconds=30)
+        reads = []
+        for button in (station.connect, station.start, station.load):
+            button(); wait(station)
+        sim = station._driver
+        orig = sim.status
+        sim.status = lambda *a: reads.append(1) or orig(*a)
+        station.scan(OPTS)
+        while not station.snapshot()["pass"] or not station.snapshot()["pass"]["got"]:
+            time.sleep(0.01)
+        station.cancel(); wait(station)
+        self.assertEqual(reads, [])
+
+    def test_second_job_while_one_runs_is_busy(self):
+        station = self.simulated(seconds=30)
+        for button in (station.connect, station.start, station.load):
+            button(); wait(station)
+        self.assertTrue(station.scan(OPTS))
+        self.assertFalse(station.eject())
+        self.assertFalse(station.scan(OPTS))
+        self.assertEqual(station.snapshot()["busy"], "scan")
+        while not (station.snapshot()["pass"] or {}).get("got"):
+            time.sleep(0.01)
+        station.cancel(); wait(station)
+
+    def test_options_are_validated(self):
+        recorder = []
+        station = scanner.Station(lambda report: recorder.append(Recording()) or recorder[0], self.scans)
+        station.connect(); wait(station)
+        recorder[0].calls.clear()
+        for bad in ({"dpi": 300, "exposure": 2}, {"dpi": 600, "exposure": 1}, {"dpi": 3600, "exposure": 4},
+                    {"dpi": 3600, "exposure": 2, "mirror": "yes"}, {}):
+            station.scan(bad)
+            s = station.snapshot()
+            self.assertEqual(s["error"]["kind"], "refused", bad)
+            self.assertIsNone(s["busy"])
+        self.assertEqual(recorder[0].calls, [])
+        self.assertFalse(self.scans.exists())
+
+    def test_cancel_while_loading_sends_nothing(self):
+        station = self.simulated(load=5)
+        for button in (station.connect, station.start):
+            button(); wait(station)
+        station.load()
+        time.sleep(0.1)
+        station.cancel()
+        s = wait(station)
+        self.assertIsNone(s["error"])
+        self.assertIn("Cancelled", s["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()

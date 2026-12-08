@@ -557,6 +557,44 @@ once: gain codes 27, 11, 21 (the vendor's levels gave 47, 37, 43), offsets 28,
   ratio; more light per pixel (a longer line period, several passes, or
   averaging neighbouring pixels) does.
 
+#### The green streak of the vendor's scans (2026-12-08)
+
+The author's scans by QuickScan Plus of 2026-12-06 (38 frames, negatives as
+16-bit TIFF) carry a streak along the whole frame, in the positive a light
+green line. Measured in them and in our passes; nothing sent to the scanner.
+**[hw]**
+
+- In the vendor's scans green is 4.0 % below red and blue in ten rows of the
+  picture, 395 to 404, in 30 of the 38 frames, and in rows 385 to 390 in the
+  others (the frame is cut a few rows differently); red and blue are within
+  0.5 % there. No other band of ten rows is beyond 0.45 %. (The mean of a
+  row over blocks of 256 lines, green against the mean of red and blue, the
+  ten rows against 30 on either side, the median over the blocks and over
+  the frames.)
+- On the sensor these are pixels 1343 to 1352, the green row alone. The one
+  white line taken at gain code 0, which is not cut off, has green there
+  3.9 % and 4.9 % below its neighbours in two scans, red and blue within
+  0.4 %. What sits on those ten pixels (dust, a flaw of the filter) is not
+  known; it is about 70 um wide on the film.
+- The vendor's levels cannot see it: its 128 white lines are cut off at full
+  scale, 64923 at those pixels against 64919 beside them, so the table gets
+  the same gain there as everywhere. Our two passes made with the vendor's
+  levels (`20261207-113606`, `20261207-123550`) have the streak as the
+  vendor's scans do, 4.2 % in green.
+- With our default levels the white lines stay below full scale and show it
+  (43830 against 45825, 4.35 % down, in `20261208-flip-7200`), the table
+  takes it out, and on film the ten pixels are within 0.04 to 0.13 % of
+  their neighbours in every pass since `20261207-125411`. `--vendor-levels`
+  brings the streak back.
+- No dead or hot pixel in any of the passes. What is left along the holder
+  with our levels is 0.2 % rms of the level, the worst pixels about 1 %,
+  mostly in blue, and it goes more with the film than with the sensor (the
+  streaks of two passes are alike 0.3 to 0.6 with the film the same way up,
+  0 to 0.26 with it turned over). `tools/stripes.py` measures this and
+  gives the factors that take it out; a colour of a pixel more than 5 % off
+  is drawn from its neighbours instead. `tools/positive.py` applies it by
+  default, `tools/cut.py` with `--destripe`.
+
 ### Longer exposure in the vendor driver (read 2026-12-07, not tried)
 
 From `CScan::StartScan1`, `CAsic::AdjustTG` and `CAsic::SetSTEPNO`. **[mac]**
@@ -2359,6 +2397,57 @@ wide and as long exposed as at 3600 and the holder moves half as far during
 it; `of135/frames.py` averages two lines to a pixel, which gives the light of
 the pass with twice the exposure without any place running out sooner. Quarter
 steps only. Not the vendor's (`PhysicalDpi` 3600).
+
+#### A pass at sensor speed 1 on the scanner (2026-12-08 10:30)
+
+`speedtest` (`of135/speedtest.py`) after `start` and `load`, film in the
+holder: the calibration of `calibrate --sensor-speed 1`, then lines 3338 to
+4937 of the whole pass twice, first at sensor speed 1 (10368 pixels a line,
+62208 bytes), then, with the `Speed2` values written back (regs 0x18, 0x52 to
+0x57, 0x5a, 0x5b, 0x70 to 0x73, bit 7 of reg 0x32), at speed 2. Both passes
+without the chip's shading table: reg 0x01 = 02 in the registers of the pass
+and the start with 03, as the calibration scans, for 22 and 23; the window
+and MAXWD of the wide white line (0x86/0x87 = 28a3, 0x29/0x2a = 3eb7), reg
+0x2b for lines of 62208 bytes. No dark or white lines, no table upload. Not
+the vendor's. Data in `local/scans/20261208-speedtest`. **[hw]**
+
+- Both passes came whole: 1600 lines each in 9.0 s, the move to the lines
+  1.6 s, the holder back 2.3 s after the last data, the same for both. The
+  chip and the USB keep up with twice the data of a pass. Gain codes 3, 0, 0
+  (the half-scale target of the passes frame by frame), offsets 38, 41, 43.
+- After the run: 0x01 = 22, 0x02 = 30, 0x03 = 20, 0x32 = 9d, 0x100 = f0,
+  0x101 = f8, what a pass leaves; `quit` ran from it (move 0.915 s). Reg 0x32
+  read 1d before the `Speed2` values went back, as on 2026-12-07.
+- The even pixels are a row of their own, read two lines apart from the odd
+  ones. The high pass along the sensor of the even pixels against the mean of
+  their two odd neighbours correlates best with the even pixels taken two
+  lines earlier: 0.80, 0.74, 0.63 (red, green, blue) against 0.36, 0.27, 0.23
+  on the same line and 0.18, 0.13, 0.10 two lines later. Two lines of a pass
+  at 3600 are the config's `StaggeredLine` 4 at 7200.
+- Across, the even pixels sit half way between the odd ones: against the odd
+  picture resampled at k + s the correlation is highest at s = 0.5 (0.77,
+  0.71, 0.59; 0.59, 0.53, 0.44 at s = 0 and at s = 1). A row that only
+  repeated the mean of its neighbours would give the same s; the row
+  distance above is what says these are other pixels. So the sensor has two
+  rows of 3600 per inch half a pixel apart: 7200 per inch across.
+- Level: even over odd 1.000, 0.998, 1.025. Blue again reads higher on the
+  even pixels (1.5 % on the white line of 2026-12-07).
+- What it adds on film: the power along the sensor above 1800 cycles per
+  inch (3600 dpi), against the power of the difference of adjacent lines (an
+  upper bound of the noise), is 1.22, 1.16, 1.11 times in 1800 to 2250 and
+  1.07, 1.05, 1.03 and less above. The picture ends at about 4500 dpi, as the
+  blade said ("The blade on the scanner"): the lens, not the sensor.
+- Below 1800 cycles per inch the picture of 10368 pixels has twice the power
+  of the odd pixels alone, which read the same as the pass at speed 2 (within
+  1 %): twice the pixels in the same time. Summed in pairs they should give
+  the noise of twice the exposure without a longer pass; the noise of the
+  pairs has not been measured.
+
+Not done: a shading table for this mode (the unevenness of the columns is
+1.2 to 1.3 % rms and was taken out from the pass itself), a whole pass, the
+colours brought to the same line in the pictures `tools/speedtest.py` writes
+(they show colour fringes), and any measure of noise. One run on one stretch
+of one frame.
 
 #### The pass at 7200 lines per inch on the scanner (2026-12-07 19:46)
 

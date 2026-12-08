@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Film editor</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="controls">
+    <section>
+      <h2>Open scan</h2>
+      <div class="row"><select id="scan-list"></select><button id="open-scan">Open</button></div>
+    </section>
+    <section id="scanner">
+      <h2>Scanner</h2>
+      <div id="sc-status" class="text"></div>
+      <div id="sc-progress" class="note"></div>
+      <div class="row"><button id="sc-connect">Connect</button><button id="sc-start">Start</button><button id="sc-load">Load</button></div>
+      <div id="sc-confirm" class="confirm" hidden>
+        <div>Is the film in the holder, and was the scanner just switched on with the holder resting in the slot?</div>
+        <div class="row"><button id="sc-yes">Yes</button><button id="sc-no">No</button></div>
+      </div>
+      <label class="field">Length resolution <select id="sc-dpi"><option value="300">300 dpi (preview)</option><option value="3600" selected>3600 dpi</option><option value="7200">7200 dpi</option></select></label>
+      <label class="field">Exposure <select id="sc-exposure"><option>1</option><option selected>2</option><option>3</option></select></label>
+      <label class="field">Film side <select id="sc-side"><option value="down">Emulsion down</option><option value="up">Emulsion up</option></select></label>
+      <div class="row"><button id="sc-scan">Scan</button><button id="sc-cancel">Cancel</button><button id="sc-eject">Eject</button></div>
+    </section>
+    <section id="frame-section">
+      <h2 id="frame-title">Frame</h2>
+      <div class="slider"><span>Brightness</span><input id="brightness" type="range" min="-60" max="60" step="1"><output></output></div>
+      <div class="slider"><span>Contrast</span><input id="contrast" type="range" min="1" max="3" step="0.05"><output></output></div>
+      <div class="slider"><span>Saturation</span><input id="saturation" type="range" min="0" max="2" step="0.05"><output></output></div>
+      <div class="pack" id="pack"></div>
+      <div class="field">Wheel step <span class="seg" id="step"></span></div>
+      <div class="field">Wheel mode <span class="seg" id="mode"><button data-v="colour">Colour</button><button data-v="tone">Tone</button></span></div>
+      <div class="field">Sectors show <span class="seg" id="fill"><button data-v="1" title="One picture across the wheel, a version of it in each sector">Picture</button><button data-v="0" title="The same patch in every sector">Patch</button></span></div>
+      <div class="field">Wheel <span class="seg" id="wheel"><button data-v="1">On</button><button data-v="0">Off</button></span></div>
+      <div class="row"><button id="rot-left" title="Rotate left">&#8634; Left</button><button id="rot-right" title="Rotate right">Right &#8635;</button></div>
+      <div class="row"><button id="reset">Reset frame</button><button id="copy">Copy to all frames</button></div>
+    </section>
+    <div class="spacer"></div>
+    <footer>
+      <span id="saved">Saved</span>
+      <button id="export" title="Export this frame at full size; shift-click: all frames">Export</button>
+    </footer>
+  </aside>
+  <nav id="strip"><div id="strip-box"><img id="strip-img" alt=""></div></nav>
+  <main id="editor">
+    <canvas id="gl"></canvas>
+    <div id="labels"></div>
+    <div id="navigator"><img id="nav-img" alt=""><div id="nav-patch"></div></div>
+    <div id="message">Loading…</div>
+  </main>
+  <div id="filmstrip"></div>
+</div>
+<script type="module" src="main.js"></script>
+<script type="module" src="scanner.js"></script>
+</body>
+</html>
