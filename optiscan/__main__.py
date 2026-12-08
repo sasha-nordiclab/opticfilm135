@@ -53,7 +53,7 @@ from . import backtest, calibrate, frames, framescan, frametest, load, meter, mo
 from .driver import STATUS_BITS, STATUS_REGS, Busy, Driver, Refused, ScanOptions, Stopped, collect, vendor_app_running
 from .sequence import Aborted
 from .tables import BASE_REGS, EXT_REGS
-from .usbio import ProtocolError, ScannerNotFound, UsbIo, why_not_writable
+from .usbio import LibusbNotFound, ProtocolError, ScannerNotFound, UsbIo, why_not_writable
 
 def _vendor_app_running() -> bool:
     return vendor_app_running()
@@ -731,6 +731,25 @@ def run_session(io: UsbIo, out: Path, wait_seconds: float, steps=None, step_sele
     return 0
 
 
+# Commands that write nothing or begin with the start-up registers, which set
+# reg 0xa0 = 09 themselves.
+COLD_COMMANDS = ("status", "init", "start", "eject", "session")
+
+
+def half_step_moves_problem(reg_a0: int) -> str | None:
+    """Reason not to make fast moves in the vendor's half steps, or None.
+    With `--half-step-moves` nothing writes reg 0xa0 before a move, as in the
+    recordings; if an earlier command left the step select of fast moves at
+    another value, the half-step table and its ramp of 255 steps would run in
+    those steps: four times the acceleration with eighth steps."""
+    fast = reg_a0 >> 3 & 7
+    if fast == moves.HALF:
+        return None
+    return ("reg 0x0a0 reads %02x: an earlier command left the fast moves in other than half steps "
+            "(step select %d); run this command without --half-step-moves, or switch the scanner "
+            "off and on and use --half-step-moves from the start" % (reg_a0, fast))
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
@@ -901,7 +920,7 @@ def _main(argv: list[str] | None = None) -> int:
         return 3
     try:
         io = UsbIo.open()
-    except ScannerNotFound as e:
+    except (ScannerNotFound, LibusbNotFound) as e:
         print(e, file=sys.stderr)
         return 2
     try:
@@ -909,6 +928,11 @@ def _main(argv: list[str] | None = None) -> int:
         if args.cmd != "status" and not model.writable:
             print(models.NOT_WRITABLE % model.name, file=sys.stderr)
             return 5
+        if args.half_step_moves and args.cmd not in COLD_COMMANDS:
+            reason = half_step_moves_problem(io.read_reg(0xA0, start.BREQUEST))
+            if reason:
+                print(f"nothing sent: {reason}", file=sys.stderr)
+                return 7
         if args.cmd in ("start", "eject"):
             return run_start(io)
         if args.cmd == "load":

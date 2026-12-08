@@ -56,3 +56,28 @@ class FindBackendTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Guards(unittest.TestCase):
+    def test_half_step_moves_only_from_half_steps(self):
+        from optiscan import __main__ as cli
+
+        self.assertIsNone(cli.half_step_moves_problem(0x09))
+        self.assertIsNone(cli.half_step_moves_problem(0x0B))  # the pass in eighth steps, the moves in half
+        for left in (0x19, 0x1B, 0x11):
+            self.assertIn("0x0a0 reads %02x" % left, cli.half_step_moves_problem(left))
+
+    def test_no_libusb_is_said_plainly(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        from optiscan import __main__ as cli
+        from optiscan import usbio
+
+        err = io.StringIO()
+        with mock.patch.object(cli, "_vendor_app_running", return_value=False), \
+                mock.patch.object(cli.UsbIo, "open", side_effect=usbio.LibusbNotFound("no libusb: brew install libusb")), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["status"]), 2)
+        self.assertIn("brew install libusb", err.getvalue())
