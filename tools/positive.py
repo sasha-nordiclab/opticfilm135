@@ -13,7 +13,8 @@ each other.
 Output: positive-1.tif ... (16-bit sRGB, 3600 dpi; `--bin 2` averages 2 x 2
 pixels, 1800 dpi, half the noise) and positive-preview.jpg, all frames small.
 A pass made at a lower resolution (`scan --dpi`) is told by its line count; its
-pictures come out at that resolution.
+pictures come out at that resolution. A pass at sensor speed 1 (lines of 10368
+pixels, pass.json beside it) has pictures of the lower of its two resolutions.
 """
 
 from __future__ import annotations
@@ -63,11 +64,12 @@ def main(argv=None) -> int:
 
     with open(args.raw, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
         view = memoryview(m)
-        samples = frames.words(view)
+        width = frames.pass_width(args.raw)
+        samples = frames.words(view, width)
         try:
-            dpi = frames.dpi_of(samples)
-            windows = frames.find_windows(samples, dpi)
-            data = np.frombuffer(samples, dtype="<u2").reshape(-1, frames.WIDTH, 3)
+            dpi = frames.dpi_of(samples, width)
+            windows = frames.find_windows(samples, dpi, width)
+            data = np.frombuffer(samples, dtype="<u2").reshape(-1, width, 3)
             gains = None if args.no_destripe else stripes.gains(data, dpi)
             pictures = [binned(window(data, *w, dpi, args.mirror, gains) - black, args.bin) for w in windows]
             del data
@@ -100,7 +102,7 @@ def main(argv=None) -> int:
         if not args.no_tiff:
             path = out / f"positive-{number}.tif"
             words = np.round(encoded * 65535).astype("<u2")
-            tiff.write(path, width, height, (row.tobytes() for row in words), min(dpi, frames.DPI) // args.bin)
+            tiff.write(path, width, height, (row.tobytes() for row in words), min(dpi, frames.DPI * width // frames.WIDTH) // args.bin)
             print(f"{path}: {width} x {height}")
         step = max(1, round(width / 1200))
         small.append(binned(encoded, step))

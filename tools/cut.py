@@ -16,8 +16,10 @@ frame-N.tif. What can be asked for:
                  edge of the film come into the picture
 --mirror         mirror across the film, for a film that lay the other side up
 --rotate N       turn by 90, 180 or 270 degrees clockwise, after the mirror
---lines          a pass at 7200: keep every line (pixels then are not square:
-                 7200 along, 3600 across) instead of averaging two to one
+--lines          keep every line and pixel instead of averaging the finer
+                 direction down to the other (a pass at 7200: two lines to
+                 one; a pass of 10368 pixels a line at 3600: two pixels to
+                 one); pixels are then not square
 --bin N          average N x N pixels
 --destripe       take out the streaks along the holder: sensor pixels that
                  read lighter or darker than their neighbours through the
@@ -63,12 +65,13 @@ def find_windows(strip: np.ndarray, dpi: int) -> list[tuple[int, int, int, int]]
     """As frames.find_windows, on the picture of the pass: (first line, line
     after the last, first pixel, pixel after the last) of each window."""
     lines = strip.shape[1]
-    a, b = frames.ACROSS
+    k = max(1, strip.shape[0] // frames.WIDTH)
+    a, b = frames.ACROSS[0] * k, frames.ACROSS[1] * k
     reach = frames.SEARCH_LINES * dpi // frames.DPI
     inset, step = 300 * dpi // frames.DPI, max(1, 64 * dpi // frames.DPI)
 
     def along(i: int) -> float:
-        return float(strip[a + 300 : b - 300 : 32, min(max(i, 0), lines - 1), frames.GREEN].mean())
+        return float(strip[a + 300 * k : b - 300 * k : 32 * k, min(max(i, 0), lines - 1), frames.GREEN].mean())
 
     found = []
     for first, last in frames._windows(dpi):
@@ -80,7 +83,7 @@ def find_windows(strip: np.ndarray, dpi: int) -> list[tuple[int, int, int, int]]
         def across(p: int) -> float:
             return float(strip[p, rows, frames.GREEN].mean())
 
-        found.append((x0, x1, *frames._edges(across, a, b, frames.SEARCH_PIXELS)))
+        found.append((x0, x1, *frames._edges(across, a, b, frames.SEARCH_PIXELS * k)))
     return found
 
 
@@ -90,17 +93,23 @@ def picture(strip: np.ndarray, window, dpi: int, margin: int = 0, mirror: bool =
     picture, its resolution down it). `gains`: a factor per sensor pixel and
     colour that takes the streaks out (of135/picture/stripes.py)."""
     x0, x1, y0, y1 = window
-    along = max(1, dpi // frames.DPI)
-    x0, x1 = max(0, x0 - margin * along), min(strip.shape[1], x1 + margin * along)
+    down = frames.DPI * max(1, strip.shape[0] // frames.WIDTH)  # resolution down the picture
+    across, along = (1, 1) if lines else (max(1, down // dpi) if down > frames.DPI else 1, max(1, dpi // down))
+    lines_per_pixel = max(1, dpi // frames.DPI)
+    x0, x1 = max(0, x0 - margin * lines_per_pixel), min(strip.shape[1], x1 + margin * lines_per_pixel)
     y0, y1 = max(0, y0 - margin), min(strip.shape[0], y1 + margin)
     out = np.asarray(strip[y0:y1, x0:x1])
     if gains is not None:
         out = np.clip(np.rint(stripes.apply(out.astype(np.float32), gains[y0:y1])), 0, 65535).astype(np.uint16)
-    across_dpi, down_dpi = dpi, frames.DPI
-    if along > 1 and not lines:
+    across_dpi, down_dpi = dpi, down
+    if along > 1:
         n = out.shape[1] // along * along
         out = out[:, :n].reshape(out.shape[0], n // along, along, 3).astype(np.uint32).sum(axis=2) // along
-        across_dpi = frames.DPI
+        across_dpi = down
+    if across > 1:
+        n = out.shape[0] // across * across
+        out = out[:n].reshape(n // across, across, out.shape[1], 3).astype(np.uint32).sum(axis=1) // across
+        down_dpi = dpi
     if bin_by > 1:
         h, w = out.shape[0] // bin_by * bin_by, out.shape[1] // bin_by * bin_by
         out = out[:h, :w].reshape(h // bin_by, bin_by, w // bin_by, bin_by, 3).astype(np.uint32).sum(axis=(1, 3)) // bin_by**2

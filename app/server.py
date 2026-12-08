@@ -36,7 +36,7 @@ import scanner  # noqa: E402  (app/scanner.py)
 
 STATIC = Path(__file__).resolve().parent / "static"
 STRIP_PIXELS = 43  # every 43rd pixel of the sensor: 120 wide
-CACHE_VERSION = 3  # of the cached previews, strip and meta: 3 = streaks of the sensor taken out, the numbers of the strip kept in the meta
+CACHE_VERSION = 4  # of the cached previews, strip and meta: 3 = streaks of the sensor taken out, the numbers of the strip kept in the meta; 4 = the width of the lines in the meta
 HOLDER = 0.15      # the grey of the holder in the strip, encoded
 SCANS = scanner.SCANS  # where the passes live; tests point it elsewhere
 TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
@@ -59,6 +59,7 @@ class Scan:
         self.numbers, self.gains = {}, None
         self.strip_jpg, self.strip_size = b"", (0, 0)
         self.dpi, self.exposure = 3600, 1.0
+        self.width = frames.pass_width(directory / "pass.raw")  # pixels in a line: 10368 for a pass at sensor speed 1
         edit = directory / "edit.json"
         if edit.exists():
             self.edits = json.loads(edit.read_text()).get("frames", {})
@@ -95,7 +96,7 @@ class Scan:
         if not meta_path.exists():
             return None, {}
         meta = json.loads(meta_path.read_text())
-        if meta.get("cache") != CACHE_VERSION or "numbers" not in meta:
+        if meta.get("cache") != CACHE_VERSION or "numbers" not in meta or meta.get("width") != self.width:
             return None, {}
         try:
             previews = {n: np.load(self.cache / f"preview-{n}-{self.tag()}.npy") for n in range(1, len(meta["windows"]) + 1)}
@@ -118,8 +119,8 @@ class Scan:
         """With the pass open: what the cache lacks."""
         if not meta:
             self.stage = "finding the frames"
-            dpi = frames.dpi_of(samples)
-            windows = frames.find_windows(samples, dpi)
+            dpi = frames.dpi_of(samples, self.width)
+            windows = frames.find_windows(samples, dpi, self.width)
             self.dpi, self.windows, self.total = dpi, [tuple(w) for w in windows], len(windows) + 1
             self.stage = "streaks of the sensor"
             self.gains = stripes.gains(data, dpi)
@@ -131,7 +132,7 @@ class Scan:
                 np.save(self.cache / f"preview-{n}-{self.tag()}.npy", previews[n])
                 self.done = n
             self.stage = "statistics"
-            meta = {"cache": CACHE_VERSION, "dpi": dpi, "windows": [list(w) for w in windows], "lines": int(data.shape[0]),
+            meta = {"cache": CACHE_VERSION, "dpi": dpi, "width": self.width, "windows": [list(w) for w in windows], "lines": int(data.shape[0]),
                     "numbers": develop.measure([previews[n] for n in sorted(previews)])}
             self._adopt(meta)
         if not self.strip_jpg:
@@ -146,9 +147,9 @@ class Scan:
         with open(self.dir / "pass.raw", "rb") as fh:
             mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
             view = memoryview(mm)
-            samples = frames.words(view)
+            samples = frames.words(view, self.width)
             try:
-                return work(samples, np.frombuffer(samples, dtype="<u2").reshape(-1, frames.WIDTH, 3))
+                return work(samples, np.frombuffer(samples, dtype="<u2").reshape(-1, self.width, 3))
             finally:
                 samples.release()
                 view.release()
@@ -157,18 +158,23 @@ class Scan:
                 except BufferError:  # an error is still holding the arrays; the mapping goes with them
                     pass
 
+    def strip_pixels(self) -> int:
+        """Pixels of the sensor between two columns of the strip."""
+        return STRIP_PIXELS * self.width // frames.WIDTH
+
     def _strip(self, data) -> bytes:
         """The whole pass, rough: every k-th line and pixel, the colours on one
         line; the frames as positives, everything else (the holder, the open
         light before it) one dark grey."""
         kl = max(1, STRIP_PIXELS * self.dpi // frames.DPI)
         lag = frames.shift(self.dpi)
+        kp = self.strip_pixels()
         rows = np.arange(0, data.shape[0] - max(lag), kl)
-        picture = np.stack([data[rows + lag[c], ::STRIP_PIXELS, c] for c in range(3)], axis=-1).astype(np.float32)
-        picture *= np.where(np.isnan(self.gains), 1.0, self.gains)[::STRIP_PIXELS][None]  # streaks; dead pixels are not drawn from neighbours here
+        picture = np.stack([data[rows + lag[c], ::kp, c] for c in range(3)], axis=-1).astype(np.float32)
+        picture *= np.where(np.isnan(self.gains), 1.0, self.gains)[::kp][None]  # streaks; dead pixels are not drawn from neighbours here
         film = np.zeros(picture.shape[:2], dtype=bool)
         for x0, x1, y0, y1 in self.windows:
-            film[-(-x0 // kl) : -(-x1 // kl), -(-y0 // STRIP_PIXELS) : -(-y1 // STRIP_PIXELS)] = True
+            film[-(-x0 // kl) : -(-x1 // kl), -(-y0 // kp) : -(-y1 // kp)] = True
         if self.mirror:
             picture, film = picture[:, ::-1], film[:, ::-1]
         black, white, pivot = np.mean(list(self.stats.values()), axis=0)
@@ -180,8 +186,9 @@ class Scan:
     def strip_window(self, w):
         x0, x1, y0, y1 = w
         kl = max(1, STRIP_PIXELS * self.dpi // frames.DPI)
-        width = len(range(0, frames.WIDTH, STRIP_PIXELS))
-        left, right = y0 / STRIP_PIXELS, y1 / STRIP_PIXELS
+        kp = self.strip_pixels()
+        width = len(range(0, self.width, kp))
+        left, right = y0 / kp, y1 / kp
         if self.mirror:
             left, right = width - right, width - left
         return {"x": left, "y": x0 / kl, "w": right - left, "h": (x1 - x0) / kl}
@@ -260,7 +267,7 @@ def scan_list() -> list:
         raw = d / "pass.raw"
         if not raw.is_file():
             continue
-        entry = {"name": d.name, "lines": raw.stat().st_size // scanner.session.LINE_BYTES, "mirror": None}
+        entry = {"name": d.name, "lines": raw.stat().st_size // (frames.pass_width(raw) * 6), "mirror": None}
         try:
             entry["mirror"] = bool(json.loads((d / "scan.json").read_text()).get("mirror"))
         except (OSError, ValueError):

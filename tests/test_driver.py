@@ -4,6 +4,7 @@ runs against the model of test_framescan; nothing here touches a scanner."""
 
 import contextlib
 import io
+import json
 import tempfile
 import threading
 import time
@@ -12,10 +13,12 @@ from pathlib import Path
 from unittest import mock
 
 from of135 import __main__ as cli
-from of135 import driver, load, models, quit, scan, session
+from of135 import driver, load, models, quit, scan, session, widescan
+from of135.picture import wide
 from of135.sequence import Aborted, emergency_stop
 from of135.usbio import ScannerNotFound
 from test_framescan import Model
+from test_speedtest import front_end_data
 
 OPTIONS = driver.ScanOptions(scan.HALF, scan.FLAT, 1, 300)  # the short pass, as `prescan` makes it
 
@@ -150,6 +153,87 @@ class FullScan(unittest.TestCase):
         self.assertEqual(self.result["after"][0x101], 0xF8)  # feed finished, as after a pass
         self.assertTrue(list(self.out.glob("*.bin")))
         self.assertIn("gains", self.result)
+
+
+WIDE_LINES = 40
+
+
+class WideScanModel(ScanModel):
+    """The model with the lines of the front-end calibration at sensor speed 1."""
+
+    def __init__(self):
+        super().__init__()
+        self.image_data = front_end_data()
+
+
+class ShortWide(widescan.WideScan):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.pass_lines = WIDE_LINES
+
+
+class WideScanThroughTheDriver(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.model = WideScanModel()
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.out = Path(cls.directory.name)
+        d = driver.Driver.over(cls.model, sleep=cls.model.sleep, clock=cls.model.clock)
+        d._wide_class = ShortWide
+        cls.options = driver.ScanOptions(scan.QUARTER, scan.FLAT, 1, 3600, False, 1)
+        cls.result = d.scan(cls.out, cls.options)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def test_the_raw_file_and_the_result(self):
+        self.assertEqual((self.out / "sensor.raw").stat().st_size, WIDE_LINES * 62208)
+        self.assertFalse((self.out / "pass.raw").exists())
+        self.assertEqual(self.result["raw"], self.out / "sensor.raw")
+        self.assertEqual((self.result["line_bytes"], self.result["lines"]), (62208, WIDE_LINES))
+        self.assertEqual(self.result["of_lines"], session.pass_lines(3600))
+
+    def test_sensor_json(self):
+        meta = json.loads((self.out / "sensor.json").read_text())
+        keys = set(widescan.info(ShortWide(None, None, levels=scan.FLAT))) | {"lines"}
+        self.assertEqual(set(meta), keys)
+        self.assertEqual((meta["line_pixels"], meta["lines"], meta["dpi"], meta["still_lines"]), (10368, WIDE_LINES, 3600, 64))
+        self.assertEqual(len(meta["targets"]), 3)
+        for key in ("dark", "dark_white", "white"):
+            path = self.out / wide.file_name(meta[key])
+            self.assertTrue(path.exists(), path.name)
+            self.assertEqual(path.stat().st_size, 64 * 62208)
+
+    def test_develop_runs_on_the_directory(self):
+        copy = Path(self.directory.name) / "copy"
+        copy.mkdir()
+        for p in self.out.iterdir():
+            if p.is_file():
+                (copy / p.name).write_bytes(p.read_bytes())
+        path = wide.develop(copy, lambda s: None)
+        self.assertEqual(path.stat().st_size, WIDE_LINES * 10368 * 6)
+        self.assertTrue((copy / "pass.json").exists())
+
+
+class WideRefusals(unittest.TestCase):
+    def refused(self, **more):
+        model = WideScanModel()
+        options = driver.ScanOptions(**{"step_select": scan.QUARTER, "levels": scan.FLAT, "exposure": 1, "dpi": 3600,
+                                        "sensor_speed": 1, **more})
+        d = driver.Driver.over(model, sleep=model.sleep, clock=model.clock)
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(driver.Refused):
+            d.scan(Path(directory), options)
+        self.assertEqual(model.sent, [])
+
+    def test_levels_none(self):
+        self.refused(levels=None)
+
+    def test_dpi(self):
+        self.refused(dpi=300, step_select=scan.HALF)
+
+    def test_sensor_speed(self):
+        self.refused(sensor_speed=3)
 
 
 class CancelInThePass(unittest.TestCase):

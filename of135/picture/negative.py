@@ -90,9 +90,10 @@ def window(data: np.ndarray, x0: int, x1: int, y0: int, y1: int, dpi: int = fram
     """The window as a picture (rows = sensor pixels, columns = lines), float32,
     the three colours brought to the same line. A pass at a lower resolution
     along the holder gets square pixels: 3600 / dpi sensor pixels averaged; a
-    pass at 7200 has two lines averaged. `mirror` turns the rows over, for a
+    pass at 7200 has two lines averaged; a wide pass (lines of 10368 pixels,
+    7200 per inch across) the same against 7200. `mirror` turns the rows over, for a
     film that lay in the holder the other side up."""
-    across, along = max(1, frames.DPI // dpi), max(1, dpi // frames.DPI)
+    across, along = frames.picture_steps(dpi, data.shape[1])
     x1 = x0 + (x1 - x0) // along * along
     picture = np.stack(
         [data[x0 + shift : x1 + shift, y0:y1, c].T for c, shift in enumerate(frames.shift(dpi))], axis=-1

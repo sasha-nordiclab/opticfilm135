@@ -86,6 +86,54 @@ class Cut(unittest.TestCase):
 
 
 @unittest.skipIf(np is None, "numpy is not installed")
+class WideCut(unittest.TestCase):
+    """A pass of 10368 pixels a line made by repeating every pixel across: its
+    strip, windows and frames are those of the normal pass, twice as tall."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.TemporaryDirectory()
+        cls.out = Path(cls.dir.name)
+        data = made_up()
+        cls.normal = frames.words(data.tobytes())
+        cls.samples = frames.words(np.repeat(data, 2, axis=1).tobytes(), 2 * W)
+        cls.path = frames.save_strip(cls.samples, cls.out, report=lambda s: None, width=2 * W)
+        cls.strip, cls.dpi = cut.load(cls.path)
+
+    @classmethod
+    def tearDownClass(cls):
+        del cls.strip
+        cls.dir.cleanup()
+
+    def test_strip_has_a_row_for_each_pixel_and_says_7200_down(self):
+        self.assertEqual(self.strip.shape, (2 * W, LINES - max(frames.SHIFT), 3))
+        head = self.path.read_bytes()[:200]
+        self.assertIn((7200).to_bytes(4, "little"), head)
+
+    def test_windows_are_twice_as_wide_in_pixels_and_cut_equal(self):
+        (x0, x1, y0, y1), = frames.find_windows(self.normal)
+        self.assertEqual(cut.find_windows(self.strip, self.dpi), [(x0, x1, 2 * y0, 2 * y1)])
+        self.assertEqual(frames.find_windows(self.samples, width=2 * W), [(x0, x1, 2 * y0, 2 * y1)])
+        got, across, down = cut.picture(self.strip, (x0, x1, 2 * y0, 2 * y1), self.dpi)
+        want = list(frames.rows(self.normal, x0, x1, y0, y1))
+        self.assertEqual(got.tobytes(), b"".join(want))
+        self.assertEqual((across, down), (3600, 3600))
+        got, across, down = cut.picture(self.strip, (x0, x1, 2 * y0, 2 * y1), self.dpi, lines=True)
+        self.assertEqual((got.shape[0], across, down), (2 * (y1 - y0), 3600, 7200))
+
+    def test_frames_save_equals_the_normal_frames(self):
+        normal, wide = self.out / "normal", self.out / "wide"
+        normal.mkdir(), wide.mkdir()
+        frames.save(self.normal, normal, report=lambda s: None)
+        frames.save(self.samples, wide, report=lambda s: None, width=2 * W)
+        self.assertEqual((wide / "frame-1.tif").read_bytes(), (normal / "frame-1.tif").read_bytes())
+
+    def test_stripes_look_at_the_wide_pixels(self):
+        data = np.repeat(made_up(), 2, axis=1)
+        self.assertIsNone(stripes.streaks(data))  # too little film: and no error from the wider line
+
+
+@unittest.skipIf(np is None, "numpy is not installed")
 class Stripes(unittest.TestCase):
     def film(self):
         rng = np.random.default_rng(1)

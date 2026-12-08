@@ -72,6 +72,54 @@ class LowerResolution(unittest.TestCase):
         self.assertEqual({w[2:] for w in found}, {frames.ACROSS})
 
 
+def doubled(samples) -> memoryview:
+    """The pass with every pixel repeated across: what a pass of 10368 pixels
+    a line would hold if the sensor saw the same in both."""
+    out = array("H", bytes(frames.line_count(samples) * 2 * W * 6))
+    for line in range(frames.line_count(samples)):
+        for c in range(3):
+            one = array("H", samples[line * W * 3 + c : (line + 1) * W * 3 : 3].tobytes())
+            for j in (0, 1):
+                first = line * 2 * W * 3 + j * 3 + c
+                out[first : first + 6 * W - 5 : 6] = one
+    return frames.words(out.tobytes(), 2 * W)
+
+
+class WidePass(unittest.TestCase):
+    def test_width_is_read_from_the_json_beside_the_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw = Path(d) / "pass.raw"
+            self.assertEqual(frames.pass_width(raw), W)
+            (Path(d) / "pass.json").write_text('{"line_pixels": 10368}')
+            self.assertEqual(frames.pass_width(raw), 2 * W)
+            (Path(d) / "pass.json").write_text("not json")
+            self.assertEqual(frames.pass_width(raw), W)
+
+    def test_pictures_have_square_pixels_at_the_lower_resolution(self):
+        steps = frames.picture_steps
+        self.assertEqual([steps(3600), steps(7200), steps(300)], [(1, 1), (1, 2), (12, 1)])
+        self.assertEqual([steps(3600, 2 * W), steps(7200, 2 * W), steps(300, 2 * W)], [(2, 1), (1, 1), (24, 1)])
+
+    def test_rows_of_pairs_equal_to_the_normal_pass_are_the_normal_rows(self):
+        s = made_up(30)
+        wide = doubled(s)
+        self.assertEqual(frames.line_count(wide, 2 * W), 30)
+        self.assertEqual(list(frames.rows(wide, 2, 6, 12, 18, width=2 * W)), list(frames.rows(s, 2, 6, 6, 9)))
+        self.assertEqual(list(frames.rows(wide, 2, 6, 12, 18, mirror=True, width=2 * W)), list(frames.rows(s, 2, 6, 6, 9, mirror=True)))
+
+    def test_windows_lie_at_twice_the_pixels(self):
+        lines = 9000
+        data = array("H", [620]) * (lines * W * 3)
+        x0, x1 = frames.WINDOWS[0]
+        a, b = frames.ACROSS
+        for line in range(x0 + frames.SHIFT[1], x1 + frames.SHIFT[1]):
+            data[(line * W + a) * 3 + 1 : (line * W + b) * 3 + 1 : 3] = array("H", [9000]) * (b - a)
+        s = frames.words(data.tobytes())
+        (first,) = frames.find_windows(s)
+        (wide_first,) = frames.find_windows(doubled(s), width=2 * W)
+        self.assertEqual(wide_first, (*first[:2], 2 * first[2], 2 * first[3]))
+
+
 class Edges(unittest.TestCase):
     def level(self, lit):
         return lambda i: 9000 if i in lit else 620

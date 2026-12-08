@@ -146,6 +146,11 @@ class SecondScan(unittest.TestCase):
                          [("scan", scan.QUARTER, scan.FLAT, 3, 3600, {"after_pass": True}), ("quit",)])
         self.assertEqual(self.asked("scan", "--keep"), [("scan", scan.QUARTER, scan.FLAT, 2, 3600, {})])
 
+    def test_scan_at_sensor_speed_1_is_asked_for_by_name_and_only_where_it_goes(self):
+        self.assertEqual(self.asked("scan", "--sensor-speed", "1", "--exposure", "2"),
+                         [("scan", scan.QUARTER, scan.FLAT, 2, 3600, {"sensor_speed": 1}), ("quit",)])
+        self.assertEqual(self.asked("scan", "--sensor-speed", "2"), [("scan", scan.QUARTER, scan.FLAT, 2, 3600, {}), ("quit",)])
+
     def test_prescan_is_a_quick_pass_that_keeps_the_holder_and_measures(self):
         quick = ("scan", scan.HALF, scan.FLAT, 1, 300)
         self.assertEqual(self.asked("prescan"), [(*quick, {"after_pass": False}), ("meter", "pass.raw", True)])
@@ -178,6 +183,13 @@ class PerChannel(unittest.TestCase):
         self.assertEqual(self.parse("scan", "--plan", "x", "--per-channel", "--channel-exposures", "2,12,4")[0], 3)
         for argv in (["--plan", "x", "--repeat", "3"], ["--plan", "x", "--ultra", "--repeat", "9"], ["--ultra"], ["--plan", "x", "--ultra", "--per-channel"], ["--plan", "x", "--ultra", "--exposures", "3,3"]):
             self.assertEqual(self.parse("scan", *argv)[0], "error", argv)
+
+    def test_sensor_speed_1_goes_with_3600_and_7200_and_the_plain_scan_only(self):
+        for argv in (["--dpi", "300"], ["--dpi", "1800"], ["--vendor-levels"], ["--open-light"], ["--after-pass"],
+                     ["--plan", "x"], ["--plan", "x", "--ultra"]):
+            self.assertEqual(self.parse("scan", "--sensor-speed", "1", *argv)[0], "error", argv)
+        for argv in (["--dpi", "3600"], ["--dpi", "7200"], ["--strip"], ["--mirror"]):
+            self.assertEqual(self.parse("scan", "--sensor-speed", "1", *argv)[0], 3, argv)  # past the parser: QuickScan check
 
     def plan(self, d, sweep=True):
         frames = [{"pass": {"first_line": 3338, "lines": 300, "pixels": [10, 200], **({"sweep": [3, 4], "channel_exposures": [3, 4, 12]} if sweep else {})}},

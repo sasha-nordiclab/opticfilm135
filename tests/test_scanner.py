@@ -138,6 +138,71 @@ class Scanning(Base):
         self.assertEqual(Path(s["last_scan"], "pass.raw").read_bytes(), self.data.tobytes())
         self.assertEqual(__import__("json").loads(Path(s["last_scan"], "scan.json").read_text())["dpi"], 300)
 
+    def test_wide_pass_gives_strip_rows_of_the_same_width_and_is_developed(self):
+        """A pass at sensor speed 1: lines of 62208 bytes, progress in lines,
+        the rows brought together before the scan is offered."""
+        import of135.picture.wide as wide
+        n, seen, order = 40, {}, []
+        data = np.random.default_rng(2).integers(0, 65536, (n, 2 * frames.WIDTH, 3), dtype="<u2")
+
+        class Wide(Recording):
+            def __init__(self, report):
+                super().__init__()
+                self.report = report
+
+            def scan(self, out, options, on_data=None):
+                seen["options"] = options
+                out.mkdir(parents=True)
+                (out / "sensor.raw").write_bytes(data.tobytes())
+                self.report({"step": "scan", "event": "begin", "total": n * 2 * session.LINE_BYTES})
+                for i in range(0, n, 10):  # chunks that cut lines in two
+                    chunk = data[i : i + 10].tobytes()
+                    on_data(chunk[:1000]); on_data(chunk[1000:])
+                    self.report({"step": "scan", "event": "data", "got": (i + 10) * 2 * session.LINE_BYTES, "total": n * 2 * session.LINE_BYTES})
+                order.append("scanned")
+                return {"lines": n}
+
+        def develop(directory, report=print):
+            order.append("developed")
+            (directory / "pass.raw").write_bytes(b"x")
+            return directory / "pass.raw"
+
+        saved, wide.develop = wide.develop, develop
+        try:
+            station = scanner.Station(Wide, self.scans)
+            for button in (station.connect, station.start, station.load):
+                button(); wait(station)
+            station.scan({"dpi": 3600, "exposure": 2, "mirror": False, "sensor_speed": 1}); s = wait(station)
+        finally:
+            wide.develop = saved
+        self.assertEqual((seen["options"].sensor_speed, order), (1, ["scanned", "developed"]))
+        self.assertIsNone(s["error"])
+        self.assertEqual((s["pass"]["got"], s["pass"]["total"]), (n, n))
+        k = scanner.strip_step(3600)
+        first, rows = station.strip_rows(0)
+        self.assertEqual(rows.shape, (len(range(0, n, k)), scanner.STRIP_WIDTH, 3))
+        pair = (data[0, :: 2 * scanner.STRIP_PIXELS].astype(int) + data[0, 1 :: 2 * scanner.STRIP_PIXELS]) // 2
+        self.assertTrue((rows[0] == pair).all())
+        self.assertEqual(__import__("json").loads(Path(s["last_scan"], "scan.json").read_text())["sensor_speed"], 1)
+
+    def test_wide_pass_options(self):
+        station = scanner.Station(lambda report: Recording(), self.scans)
+        station.connect(); wait(station)
+        for bad in ({"dpi": 300, "exposure": 1, "sensor_speed": 1}, {"dpi": 3600, "exposure": 2, "sensor_speed": 3}):
+            station.scan(bad)
+            self.assertEqual(station.snapshot()["error"]["kind"], "refused", bad)
+        self.assertEqual(scanner.Station._check({"dpi": 7200, "exposure": 2, "sensor_speed": 1}), (7200, 2, False, 1))
+        self.assertEqual(scanner.Station._check({"dpi": 3600, "exposure": 2})[3], 2)
+
+    def test_simulation_refuses_the_wide_pass_cleanly(self):
+        station = self.simulated()
+        for button in (station.connect, station.start, station.load):
+            button(); wait(station)
+        station.scan({"dpi": 3600, "exposure": 2, "mirror": False, "sensor_speed": 1}); s = wait(station)
+        self.assertEqual(s["error"]["kind"], "refused")
+        self.assertIn("sensor speed 1", s["error"]["text"])
+        station.scan(OPTS); self.assertIsNone(wait(station)["error"])  # the holder is still loaded
+
     def test_cancel_during_scan(self):
         station = self.simulated(seconds=30)
         for button in (station.connect, station.start, station.load):

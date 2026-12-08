@@ -240,21 +240,24 @@ def run_frames(raw: Path, out: Path, offset: int = 0, dpi: int | None = None, mi
     resolution along the holder is told from the number of lines. `mirror`: the
     pictures of a film that lies the other side up, turned back. `strip`: the
     whole pass as one picture instead of the frames (tools/cut.py cuts it)."""
+    width = frames.pass_width(raw)
+    line_bytes = width * 6
     size = raw.stat().st_size - offset
-    if size < session.LINE_BYTES:
+    if size < line_bytes:
         print(f"{raw}: no image data", file=sys.stderr)
         return 6
     out.mkdir(parents=True, exist_ok=True)
     with open(raw, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
         view = memoryview(m)
-        samples = frames.words(view[offset : offset + session.MOST_LINES * session.LINE_BYTES])
+        samples = frames.words(view[offset : offset + session.MOST_LINES * line_bytes], width)
         try:
-            dpi = dpi or frames.dpi_of(samples)
-            print(f"{raw}: {frames.line_count(samples)} lines of {session.pass_lines(dpi)}, {dpi} dpi")
+            dpi = dpi or frames.dpi_of(samples, width)
+            print(f"{raw}: {frames.line_count(samples, width)} lines of {session.pass_lines(dpi)}, {dpi} dpi"
+                  + (f", {width} pixels a line" if width != frames.WIDTH else ""))
             if strip:
-                saved = [frames.save_strip(samples, out, dpi=dpi)]
+                saved = [frames.save_strip(samples, out, dpi=dpi, width=width)]
             else:
-                saved = frames.save(samples, out, dpi=dpi, mirror=mirror)
+                saved = frames.save(samples, out, dpi=dpi, mirror=mirror, width=width)
         finally:
             samples.release()
             view.release()
@@ -569,7 +572,8 @@ def run_prescan(io: UsbIo, out: Path, after_pass: bool = False) -> int:
 
 
 def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT, exposure: int = scan.EXPOSURE,
-             dpi: int = 3600, after_pass: bool = False, mirror: bool = False, strip: bool = False) -> int:
+             dpi: int = 3600, after_pass: bool = False, mirror: bool = False, strip: bool = False,
+             sensor_speed: int = 2) -> int:
     seen = [0]
 
     def report(e: dict) -> None:
@@ -580,7 +584,7 @@ def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.
                 print(f"pass: {got * 100 // total} %", flush=True)
 
     try:
-        r = Driver.over(io, report=report).scan(out, ScanOptions(step_select, levels, exposure, dpi, after_pass))
+        r = Driver.over(io, report=report).scan(out, ScanOptions(step_select, levels, exposure, dpi, after_pass, sensor_speed))
     except Refused as e:
         return _refused(e)
     except Stopped as e:
@@ -593,9 +597,23 @@ def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.
     print("after:  " + _hx(r["after"]))
     print(f"{r['raw']}: {r['lines']} lines of {r['of_lines']}")
     print("gain codes %s, offsets %s for the dark lines and %s for the pass" % (r["gains"], r["dark_offsets"], r["scan_offsets"]))
-    _dark_report(r)
+    if sensor_speed == 1:
+        _still_report(r)
+    else:
+        _dark_report(r)
     print("pass %.1f s, holder back %.1f s after the last data" % (r["pass_seconds"], r["return_seconds"]))
-    return run_frames(r["raw"], out, dpi=dpi, mirror=mirror, strip=strip)
+    raw = r["raw"]
+    if sensor_speed == 1:
+        from .picture import wide  # numpy is not needed for the rest of the driver
+
+        raw = wide.develop(out)
+    return run_frames(raw, out, dpi=dpi, mirror=mirror, strip=strip)
+
+
+def _still_report(r: dict) -> None:
+    """How long each block of still lines of a pass at sensor speed 1 took."""
+    for name, seconds in r["still_seconds"].items():
+        print("still lines, %s: scan %.2f s" % ("white" if name == "white" else "dark at exposure %s" % name, seconds))
 
 
 def _dark_report(r: dict) -> None:
@@ -659,10 +677,12 @@ def run_steptest(io: UsbIo, step_select: int) -> int:
 
 def run_scan_and_eject(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT,
                        exposure: int = scan.EXPOSURE, dpi: int = 3600, after_pass: bool = False,
-                       mirror: bool = False, strip: bool = False) -> int:
+                       mirror: bool = False, strip: bool = False, sensor_speed: int = 2) -> int:
     """The scan, then the quit move that brings the holder out. After a scan
     that did not end well nothing more is sent."""
     more = {key: True for key, on in (("after_pass", after_pass), ("mirror", mirror), ("strip", strip)) if on}
+    if sensor_speed != 2:
+        more["sensor_speed"] = sensor_speed
     return run_scan(io, out, step_select, levels, exposure, dpi, **more) or run_quit(io)
 
 
@@ -716,6 +736,7 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them (default: white lines kept below full scale, so that the scanner evens out the light across the film)")
     sc.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
     sc.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="lines per inch along the holder (default 3600). Below it the holder moves faster, in half steps: 300 dpi is a pass of 17 s at exposure 1. 7200: twice the lines, twice the time, the pictures average two lines. Not a setting seen in a recording of the vendor's program")
+    sc.add_argument("--sensor-speed", type=int, choices=(1, 2), default=2, help="1 reads 10368 pixels a line, 7200 per inch across, in a pass that is not the vendor's mode and has not run on the scanner yet; only with --dpi 3600 or 7200 (pass.raw gets lines of 10368 pixels, pass.json says so). 2 is the vendor's 5184")
     sc.add_argument("--open-light", action="store_true", help="for a pass over an empty holder: open light brought to 3/4 of full scale instead of above it (not a vendor setting)")
     sc.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lies in the holder the other side up (the .raw files stay as scanned)")
     sc.add_argument("--strip", action="store_true", help="write the whole pass as one picture, strip.tif, instead of cutting the frames; python3 tools/cut.py cuts and turns them afterwards (not with --plan)")
@@ -813,6 +834,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.dpi > 3600 and args.half_steps:
             parser.error("--dpi 7200 is made in quarter steps")
 
+    if args.cmd == "scan" and args.sensor_speed == 1:
+        if args.dpi not in (3600, 7200):
+            parser.error("--sensor-speed 1 goes with --dpi 3600 or 7200")
+        for name in ("vendor_levels", "open_light", "plan", "after_pass", "per_channel", "ultra"):
+            if getattr(args, name, None):
+                parser.error("--sensor-speed 1 does not go with --%s" % name.replace("_", "-"))
+
     mirror = getattr(args, "mirror", False)
     strip = getattr(args, "strip", False)
     if strip and getattr(args, "plan", None):
@@ -856,6 +884,8 @@ def main(argv: list[str] | None = None) -> int:
                 passes = plan_passes(args.plan, wanted)
                 return (run_scan_frames if args.keep else run_scan_frames_and_eject)(io, out, passes, args.after_pass, mirror=mirror)
             more = {key: True for key, on in (("after_pass", args.after_pass), ("mirror", mirror), ("strip", strip)) if on}
+            if args.sensor_speed != 2:
+                more["sensor_speed"] = args.sensor_speed
             return (run_scan if args.keep else run_scan_and_eject)(io, out, select, levels, args.exposure, args.dpi, **more)
         if args.cmd == "sweep":
             out = args.out or Path("local/captures") / ("sweep-" + time.strftime("%Y%m%d-%H%M%S"))

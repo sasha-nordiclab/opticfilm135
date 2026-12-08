@@ -151,6 +151,10 @@ class Scan(FrontEnd):
     pass_mode = 0x23
     pass_swap: dict = {}
     pass_line_bytes = session.LINE_BYTES
+    # of135/widescan.py only: the registers and the length of the lines taken
+    # without the motor (_still_lines).
+    still_registers = session.CAL_DARK
+    still_bytes = BLOCK
 
     @property
     def motor_reverse(self) -> bool:
@@ -244,13 +248,13 @@ class Scan(FrontEnd):
         registers and put back after the scan. With the lamp off these are
         dark lines; with it on, open light as the sensor gives it."""
         self.where = name
-        self.text(*session.CLOCK_BLOCK, *session.CAL_DARK)
+        self.text(*session.CLOCK_BLOCK, *self.still_registers)
         self.codes(5, map(afe.offset_register, offsets))
         self.text(line_period(ticks))
         t0 = self.clock()
         try:
             read_ms = 5000 + session.SHADING_LINES * ticks * TICK_NS // 1_000_000
-            data = self.blocks[name] = self.scan_block(name, BLOCK, status_after, read_ms)
+            data = self.blocks[name] = self.scan_block(name, self.still_bytes, status_after, read_ms)
         finally:
             self.text(line_period(LPERIOD))
         return data, self.clock() - t0
@@ -311,7 +315,8 @@ class Scan(FrontEnd):
         if self.step_select != HALF:
             self.write((0xA0, REG_A0[self.step_select]))
             slow = motor_tables.pack(scan_table(self.step_select))
-        if self.exposure > 1 or self.dpi != 3600 or self.pass_lines != session.pass_lines(self.dpi):
+        if (self.exposure > 1 or self.dpi != 3600 or self.pass_lines != session.pass_lines(self.dpi)
+                or self.pass_line_bytes != session.LINE_BYTES):
             table = scan_table(self.step_select, self.exposure, self.dpi)
             slow = motor_tables.pack(table)
             registers = pass_registers(table, self.exposure, self.dpi, self.pass_lines, self.pass_line_bytes)

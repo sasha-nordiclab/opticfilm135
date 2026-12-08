@@ -48,7 +48,7 @@ $("sc-yes").onclick = () => { $("sc-confirm").hidden = true; press("start"); };
 $("sc-load").onclick = () => press("load");
 $("sc-scan").onclick = () => {
   resetLive();
-  press("scan", { dpi: +$("sc-dpi").value, exposure: +$("sc-exposure").value, mirror: mirror() });
+  press("scan", { dpi: +$("sc-dpi").value, exposure: +$("sc-exposure").value, mirror: mirror(), sensor_speed: +$("sc-width").value });
 };
 $("sc-cancel").onclick = () => press("cancel");
 $("sc-eject").onclick = () => press("eject");
@@ -58,6 +58,8 @@ $("sc-side").onchange = redrawLive;
 function syncOptions() {
   if ($("sc-dpi").value === "300") $("sc-exposure").value = "1";
   $("sc-exposure").disabled = !!snap?.busy || $("sc-dpi").value === "300";
+  if ($("sc-dpi").value === "300") $("sc-width").value = "2";  // the wide pass is for 3600 and 7200 dpi
+  $("sc-width").disabled = !!snap?.busy || $("sc-dpi").value === "300";
 }
 
 // ---------- the state ----------
@@ -84,7 +86,7 @@ function apply(s) {
   $("sc-progress").textContent = p && p.total ? `${Math.floor((100 * p.got) / p.total)} %, ${p.got} of ${p.total} lines, ${p.seconds} s` : "";
   for (const id of ["connect", "start", "load", "scan", "eject"]) $(`sc-${id}`).disabled = !!busy;
   $("sc-cancel").disabled = !(busy === "load" || busy === "scan");
-  for (const id of ["sc-dpi", "sc-side"]) $(id).disabled = !!busy;
+  for (const id of ["sc-dpi", "sc-side", "sc-width"]) $(id).disabled = !!busy;
   syncOptions();
   if (busy === "load") msg.textContent = "Push the holder in until it stops.";
   if (p && p.of_rows) { showLive(); pullRows(); }

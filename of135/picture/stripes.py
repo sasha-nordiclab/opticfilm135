@@ -53,11 +53,12 @@ def streaks(data: np.ndarray, dpi: int = frames.DPI) -> np.ndarray | None:
     too little film. `data`: lines x pixels x 3 as the scanner gave them (the
     colours need not be on the same line)."""
     scale = max(1, dpi // frames.DPI)
-    a, b = frames.ACROSS
+    k = max(1, data.shape[1] // frames.WIDTH)  # a wide pass has k times the pixels across
+    a, b = frames.ACROSS[0] * k, frames.ACROSS[1] * k
     found = []
     for first in range(0, data.shape[0] - BLOCK * scale + 1, BLOCK * scale):
         block = data[first : first + BLOCK * scale : STEP * scale]
-        film = block[:, a + 300 : b - 300 : 16, frames.GREEN].mean(axis=1) >= frames.THRESHOLD
+        film = block[:, a + 300 * k : b - 300 * k : 16 * k, frames.GREEN].mean(axis=1) >= frames.THRESHOLD
         if film.sum() < len(block) * 0.9:
             continue  # a bar of the holder is in the block
         level = np.log(np.clip(block.astype(np.float32), 1.0, None)).mean(axis=0)
@@ -65,7 +66,7 @@ def streaks(data: np.ndarray, dpi: int = frames.DPI) -> np.ndarray | None:
     if len(found) < LEAST_BLOCKS:
         return None
     out = np.median(np.array(found), axis=0)
-    out[: a + EDGE], out[b - EDGE :] = 0.0, 0.0  # the holder at the sides and the edge of its window are not film
+    out[: a + EDGE * k], out[b - EDGE * k :] = 0.0, 0.0  # the holder at the sides and the edge of its window are not film
     return out
 
 

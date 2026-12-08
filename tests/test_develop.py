@@ -54,6 +54,33 @@ def strip_pictures(data):
 
 
 @unittest.skipIf(np is None, "numpy is not installed")
+class WidePass(unittest.TestCase):
+    """A pass of 10368 pixels a line made by repeating the pixels across
+    gives the pictures of the normal pass."""
+
+    def test_window_and_export_are_those_of_the_normal_pass(self):
+        data = made_up(smooth=False)
+        wide = np.repeat(data, 2, axis=1)
+        x0, x1, y0, y1 = WINDOW
+        self.assertTrue(np.array_equal(negative.window(wide, x0, x1, 2 * y0, 2 * y1), negative.window(data, *WINDOW)))
+        self.assertEqual(negative.window(wide, x0, x1, 2 * y0, 2 * y1, 7200).shape[0], 2 * (y1 - y0))
+        gains = np.ones((W, 3), dtype=np.float32)
+        self.assertEqual(stripes_streaks(wide), stripes_streaks(data))
+        numbers = develop.measure([negative.window(data, *WINDOW)])
+        settings = {"rotation": 0}
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / "a.tif", Path(d) / "b.tif"
+            develop.export_frame(data, WINDOW, 3600, False, gains, numbers, 1, settings, a)
+            develop.export_frame(wide, (x0, x1, 2 * y0, 2 * y1), 3600, False, np.repeat(gains, 2, axis=0), numbers, 1, settings, b)
+            self.assertEqual(a.read_bytes(), b.read_bytes())
+
+
+def stripes_streaks(data):
+    from of135.picture import stripes
+    return stripes.streaks(data) is None
+
+
+@unittest.skipIf(np is None, "numpy is not installed")
 class Develop(unittest.TestCase):
     def setUp(self):
         self.data = made_up(smooth=True)

@@ -17,8 +17,10 @@ holder lay within 9 lines of each other in the two recordings.
 
 from __future__ import annotations
 
+import json
 import sys
 from array import array
+from pathlib import Path
 
 from . import scan, session, tiff
 
@@ -37,16 +39,36 @@ THRESHOLD = 1500   # between the holder (about 620) and film
 SEARCH_LINES = 120  # how far from its place an edge is looked for; the bars are about 260 lines
 SEARCH_PIXELS = 60
 
+# A pass at sensor speed 1 (of135/picture/wide.py) has lines of WIDTH * 2
+# pixels, 7200 per inch across, and says so in pass.json beside it. Positions
+# across scale with that factor k = width // WIDTH, windows come back in pixels
+# of that width, and a picture has square pixels at the lower of the two
+# resolutions: pixels are averaged across or lines along, whichever is finer.
+
 # A pass at a lower resolution along the holder (scan --dpi) has fewer lines,
 # each still WIDTH pixels: everything along the holder is scaled, and a picture
 # gets square pixels by averaging 3600 / dpi pixels across. A pass at 7200
 # lines per inch has twice the lines; a picture averages two of them.
 
 
-def dpi_of(samples) -> int:
+def pass_width(raw) -> int:
+    """Pixels in a line of the pass `raw`: line_pixels of the pass.json beside
+    it, WIDTH when there is none."""
+    side = Path(raw).with_suffix(".json")
+    try:
+        return int(json.loads(side.read_text())["line_pixels"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return WIDTH
+
+
+def _across(width: int) -> int:
+    return max(1, width // WIDTH)
+
+
+def dpi_of(samples, width: int = WIDTH) -> int:
     """The resolution along the holder of a whole pass, from its line count;
     3600 for anything else."""
-    lines = line_count(samples)
+    lines = line_count(samples, width)
     return next((d for d in session.PASS_DPIS if session.pass_lines(d) == lines), DPI)
 
 
@@ -61,16 +83,16 @@ def _windows(dpi: int) -> tuple:
     return tuple(tuple(round(line * dpi / DPI + late) for line in w) for w in WINDOWS)
 
 
-def words(data):
+def words(data, width: int = WIDTH):
     """Image bytes (bytes, mmap, ...) -> 16-bit samples."""
     if sys.byteorder != "little":
         raise RuntimeError("the image data is little-endian; this machine is not")
     view = memoryview(data).cast("B")
-    return view[: len(view) // (WIDTH * 6) * (WIDTH * 6)].cast("H")
+    return view[: len(view) // (width * 6) * (width * 6)].cast("H")
 
 
-def line_count(samples) -> int:
-    return len(samples) // (WIDTH * 3)
+def line_count(samples, width: int = WIDTH) -> int:
+    return len(samples) // (width * 3)
 
 
 def _edges(level, first: int, last: int, reach: int) -> tuple[int, int]:
@@ -85,17 +107,18 @@ def _edges(level, first: int, last: int, reach: int) -> tuple[int, int]:
     return start, end
 
 
-def find_windows(samples, dpi: int = DPI) -> list[tuple[int, int, int, int]]:
+def find_windows(samples, dpi: int = DPI, width: int = WIDTH) -> list[tuple[int, int, int, int]]:
     """(first line, line after the last, first pixel, pixel after the last) of
     each window that lies within the data, lines counted after the colour shift."""
-    lines = line_count(samples)
-    a, b = ACROSS
+    lines = line_count(samples, width)
+    k = _across(width)
+    a, b = ACROSS[0] * k, ACROSS[1] * k
     lag, reach = shift(dpi), SEARCH_LINES * dpi // DPI
     inset, step = 300 * dpi // DPI, max(1, 64 * dpi // DPI)
 
     def along(i: int) -> float:  # green of line i, middle of the window
         i = min(max(i + lag[GREEN], 0), lines - 1)
-        part = samples[(i * WIDTH + a + 300) * 3 + GREEN : (i * WIDTH + b - 300) * 3 : 96]
+        part = samples[(i * width + a + 300 * k) * 3 + GREEN : (i * width + b - 300 * k) * 3 : 96 * k]
         return sum(part) / len(part)
 
     found = []
@@ -106,27 +129,36 @@ def find_windows(samples, dpi: int = DPI) -> list[tuple[int, int, int, int]]:
         rows = range(x0 + inset, x1 - inset, step)
 
         def across(p: int) -> float:
-            return sum(samples[((i + lag[GREEN]) * WIDTH + p) * 3 + GREEN] for i in rows) / len(rows)
+            return sum(samples[((i + lag[GREEN]) * width + p) * 3 + GREEN] for i in rows) / len(rows)
 
-        found.append((x0, x1, *_edges(across, a, b, SEARCH_PIXELS)))
+        found.append((x0, x1, *_edges(across, a, b, SEARCH_PIXELS * k)))
     return found
 
 
-def rows(samples, x0: int, x1: int, y0: int, y1: int, dpi: int = DPI, mirror: bool = False):
+def picture_steps(dpi: int, width: int = WIDTH) -> tuple[int, int]:
+    """(pixels across, lines along) averaged into one pixel of a picture, and
+    so its resolution is min(dpi, DPI * width // WIDTH)."""
+    dpi_across = DPI * _across(width)
+    return max(1, dpi_across // dpi), max(1, dpi // dpi_across)
+
+
+def rows(samples, x0: int, x1: int, y0: int, y1: int, dpi: int = DPI, mirror: bool = False, width: int = WIDTH):
     """The picture of lines x0..x1 and pixels y0..y1, row by row, the three
-    colours brought to the same line. Below 3600 dpi a row is the average of
-    3600 / dpi pixels; above it a pixel is the average of dpi / 3600 lines.
+    colours brought to the same line. A pixel is the average of the pixels
+    across (or the lines along) that the lower resolution of the two needs:
+    below 3600 dpi 3600 / dpi pixels, above it dpi / 3600 lines; with a wide
+    pass the same against 7200 across.
     With `mirror` the rows come in the opposite order: the picture of a film
     that lies in the holder the other side up, turned back."""
-    step = WIDTH * 3
-    across, along = max(1, DPI // dpi), max(1, dpi // DPI)
+    step = width * 3
+    across, along = picture_steps(dpi, width)
     n = (x1 - x0) // along * along
     lag = shift(dpi)
     row = array("H", bytes(n // along * 6))
     places = range(y0, y1 - across + 1, across)
     for p in reversed(places) if mirror else places:
         for c in range(3):
-            first = ((x0 + lag[c]) * WIDTH + p) * 3 + c
+            first = ((x0 + lag[c]) * width + p) * 3 + c
             if across == 1 and along == 1:
                 row[c::3] = array("H", samples[first : first + n * step : step].tobytes())
             else:
@@ -138,37 +170,38 @@ def rows(samples, x0: int, x1: int, y0: int, y1: int, dpi: int = DPI, mirror: bo
         yield row.tobytes()
 
 
-def save_strip(samples, directory, report=print, dpi: int = DPI):
+def save_strip(samples, directory, report=print, dpi: int = DPI, width: int = WIDTH):
     """Write strip.tif into `directory`: the whole pass as one picture, nothing
     cut, averaged or mirrored. A row is a pixel of the sensor, a column a line
     of the pass, the three colours brought to the same line. The resolution
-    along the picture is `dpi`, down it 3600. tools/cut.py takes the frames
+    along the picture is `dpi`, down it 3600 (7200 with a wide pass). tools/cut.py takes the frames
     out of it. Returns the path."""
     lag = shift(dpi)
-    n, step = line_count(samples) - max(lag), WIDTH * 3
+    n, step = line_count(samples, width) - max(lag), width * 3
     row = array("H", bytes(n * 6))
 
     def strip_rows():
-        for p in range(WIDTH):
+        for p in range(width):
             for c in range(3):
-                first = (lag[c] * WIDTH + p) * 3 + c
+                first = (lag[c] * width + p) * 3 + c
                 row[c::3] = array("H", samples[first : first + n * step : step].tobytes())
             yield row.tobytes()
 
     path = directory / "strip.tif"
-    tiff.write(path, n, WIDTH, strip_rows(), dpi, DPI)
-    report(f"{path}: {n} x {WIDTH}, the whole pass, {dpi} dpi along")
+    tiff.write(path, n, width, strip_rows(), dpi, DPI * _across(width))
+    report(f"{path}: {n} x {width}, the whole pass, {dpi} dpi along")
     return path
 
 
-def save(samples, directory, report=print, dpi: int = DPI, mirror: bool = False) -> list:
+def save(samples, directory, report=print, dpi: int = DPI, mirror: bool = False, width: int = WIDTH) -> list:
     """Write frame-1.tif ... into `directory`; returns the paths. `mirror`
     as in `rows`."""
     paths = []
-    for number, (x0, x1, y0, y1) in enumerate(find_windows(samples, dpi), 1):
+    for number, (x0, x1, y0, y1) in enumerate(find_windows(samples, dpi, width), 1):
         path = directory / f"frame-{number}.tif"
-        width, height = (x1 - x0) // max(1, dpi // DPI), (y1 - y0) // max(1, DPI // dpi)
-        tiff.write(path, width, height, rows(samples, x0, x1, y0, y1, dpi, mirror), min(dpi, DPI))
-        report(f"{path}: {width} x {height}, lines {x0}-{x1}, pixels {y0}-{y1}" + (", mirrored" if mirror else ""))
+        across, along = picture_steps(dpi, width)
+        w, h = (x1 - x0) // along, (y1 - y0) // across
+        tiff.write(path, w, h, rows(samples, x0, x1, y0, y1, dpi, mirror, width), min(dpi, DPI * _across(width)))
+        report(f"{path}: {w} x {h}, lines {x0}-{x1}, pixels {y0}-{y1}" + (", mirrored" if mirror else ""))
         paths.append(path)
     return paths

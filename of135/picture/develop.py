@@ -58,7 +58,7 @@ def export_frame(data: np.ndarray, window, dpi: int, mirror: bool, gains: np.nda
     developed with the stored numbers and the settings of the frame, turned by
     settings["rotation"]. Done a block of rows at a time. Returns (width, height)."""
     x0, x1, y0, y1 = window
-    across = max(1, frames.DPI // dpi)
+    across = frames.picture_steps(dpi, data.shape[1])[0]
     rows = (y1 - y0) // across
     out = None
     for first in range(0, rows, block):
@@ -76,5 +76,5 @@ def export_frame(data: np.ndarray, window, dpi: int, mirror: bool, gains: np.nda
         out = out[::-1]
     out = np.rot90(out, -chain.clean(settings)["rotation"] // 90)
     height, width = out.shape[:2]
-    tiff.write(Path(path), width, height, (np.ascontiguousarray(row).tobytes() for row in out), min(dpi, frames.DPI))
+    tiff.write(Path(path), width, height, (np.ascontiguousarray(row).tobytes() for row in out), min(dpi, frames.DPI * max(1, data.shape[1] // frames.WIDTH)))
     return width, height

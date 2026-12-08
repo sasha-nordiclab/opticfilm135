@@ -16,13 +16,14 @@ and Driver.load); everywhere else the running call goes on to the end.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import NamedTuple
 
-from . import calibrate, load as load_seq, models, quit as quit_seq, scan as scan_seq, session, start as start_seq
+from . import calibrate, load as load_seq, models, quit as quit_seq, scan as scan_seq, session, start as start_seq, widescan
 from .sequence import Aborted
 from .usbio import UsbIo
 
@@ -119,6 +120,7 @@ class ScanOptions(NamedTuple):
     exposure: int = scan_seq.EXPOSURE
     dpi: int = 3600
     after_pass: bool = False
+    sensor_speed: int = 2  # 1: of135/widescan.py, lines of 10368 pixels in sensor.raw
 
 
 class Driver:
@@ -132,6 +134,7 @@ class Driver:
         self._lock = threading.Lock()
         self._cancel = threading.Event()
         self._scan_class = scan_seq.Scan  # tests put a model-friendly subclass here
+        self._wide_class = widescan.WideScan
 
     @classmethod
     def over(cls, io, **kwargs) -> "Driver":
@@ -263,7 +266,11 @@ class Driver:
     def scan(self, out: Path, options: ScanOptions = ScanOptions(), on_data=None) -> dict:
         """The scan of of135/scan.py up to the files of the pass: pass.raw and
         the calibration .bin files in `out`. The frames are cut by the caller
-        (of135/frames.py). The result is the run's, with "raw", "lines" (the
+        (of135/frames.py). With `options.sensor_speed` 1 the pass is that of
+        of135/widescan.py: the file is sensor.raw, lines of 10368 pixels as the
+        sensor gives them, with sensor.json beside it, and
+        of135/picture/wide.py makes pass.raw of it (the caller's to run). The
+        result is the run's, with "raw", "line_bytes", "lines" (the
         lines of the pass in pass.raw; the calibration lines are in
         "calibration_lines"), "of_lines" and "after".
 
@@ -279,9 +286,15 @@ class Driver:
                 raise Refused(reason)
             io.join()
             out.mkdir(parents=True, exist_ok=True)
-            raw = out / "pass.raw"
+            wide = options.sensor_speed == 1
+            if options.sensor_speed not in (1, 2):
+                raise Refused("sensor speed must be 1 or 2")
+            if wide and (options.levels is None or options.dpi not in widescan.DPIS):
+                raise Refused("a pass at sensor speed 1 is made at 3600 or 7200 lines per inch and not with the vendor's levels")
+            raw = out / ("sensor.raw" if wide else "pass.raw")
+            line_bytes = widescan.LINE_BYTES if wide else session.LINE_BYTES
             of_lines = session.pass_lines(options.dpi)
-            total = of_lines * session.LINE_BYTES
+            total = of_lines * line_bytes
             got = 0
             r = None
             stopped = None
@@ -297,7 +310,7 @@ class Driver:
                     if self._cancel.is_set():
                         raise Cancelled("cancelled")
 
-                run = self._scan_class(io, sink, sleep=self._sleep, clock=self._clock, lamp_on=reg03 == 0x30,
+                run = (self._wide_class if wide else self._scan_class)(io, sink, sleep=self._sleep, clock=self._clock, lamp_on=reg03 == 0x30,
                                        step_select=options.step_select, levels=options.levels,
                                        exposure=options.exposure, dpi=options.dpi, after_pass=options.after_pass)
                 try:
@@ -307,12 +320,14 @@ class Driver:
             for name, data in {**run.lines, **run.blocks}.items():
                 (out / (name.replace(",", "").replace(" ", "-") + ".bin")).write_bytes(data)
             after = self._regs((*calibrate.AFTER_LOAD_REGS, 0x03, 0x101))
-            lines = got // session.LINE_BYTES
+            lines = got // line_bytes
+            if wide:
+                (out / "sensor.json").write_text(json.dumps({**widescan.info(run), "lines": lines}, indent=1))
             if stopped is not None:
                 self._emit("scan", "stopped")
                 raise Stopped(str(stopped), run.status, after, isinstance(stopped, Cancelled), raw, lines, of_lines) from stopped
             self._emit("scan", "done")
-            return {**r, "calibration_lines": r["lines"], "raw": raw, "lines": lines, "of_lines": of_lines, "after": after}
+            return {**r, "calibration_lines": r["lines"], "raw": raw, "line_bytes": line_bytes, "lines": lines, "of_lines": of_lines, "after": after}
         finally:
             self._lock.release()
 

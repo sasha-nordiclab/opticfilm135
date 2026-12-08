@@ -32,6 +32,7 @@ LOAD_WAIT_SECONDS = 120.0  # how long Load waits for the holder to be pushed in
 LOG_LINES = 50
 DPIS = (300, 3600, 7200)
 EXPOSURES = (1, 2, 3)
+WIDE_DPIS = (3600, 7200)   # a pass at sensor speed 1 (lines of 10368 pixels) is made at these only
 WAY_OUT = "Switch the scanner off for ten seconds and on, then press Eject."
 
 
@@ -66,6 +67,7 @@ class Station:
         self._rows: list = []
         self._pending = bytearray()
         self._lines = 0
+        self._line_bytes = session.LINE_BYTES
         self._last_scan = None
 
     # ---- what the page asks ----
@@ -111,13 +113,13 @@ class Station:
             if self._busy:
                 return False
         try:
-            dpi, exposure, mirror = self._check(options)
+            dpi, exposure, mirror, speed = self._check(options)
         except ValueError as e:
             with self._lock:
                 self._error = {"kind": "refused", "text": f"{e} Nothing was sent to the scanner."}
                 self._message = str(e)
             return True
-        return self._submit("scan", lambda: self._scan(dpi, exposure, mirror))
+        return self._submit("scan", lambda: self._scan(dpi, exposure, mirror, speed))
 
     def cancel(self) -> None:
         with self._lock:
@@ -129,6 +131,7 @@ class Station:
     @staticmethod
     def _check(options: dict) -> tuple:
         dpi, exposure, mirror = options.get("dpi"), options.get("exposure"), options.get("mirror", False)
+        speed = options.get("sensor_speed", 2)
         if dpi not in DPIS:
             raise ValueError(f"The length resolution must be one of {', '.join(map(str, DPIS))} dpi.")
         if exposure not in EXPOSURES:
@@ -137,7 +140,11 @@ class Station:
             raise ValueError("The 300 dpi preview runs with exposure 1 only.")
         if not isinstance(mirror, bool):
             raise ValueError("Film side must be true or false.")
-        return dpi, exposure, mirror
+        if speed not in (1, 2):
+            raise ValueError("The sensor width must be 5184 or 10368 pixels.")
+        if speed == 1 and dpi not in WIDE_DPIS:
+            raise ValueError("The 10368 pixel sensor width goes with 3600 or 7200 dpi only.")
+        return dpi, exposure, mirror, speed
 
     def _submit(self, name: str, fn) -> bool:
         with self._lock:
@@ -176,7 +183,7 @@ class Station:
         if what == "data":
             with self._lock:
                 if self._pass:
-                    self._pass["got"] = event["got"] // session.LINE_BYTES
+                    self._pass["got"] = event["got"] // self._line_bytes
             return
         texts = {("start", "begin"): "Starting the scanner...", ("load", "begin"): "Loading the holder...",
                  ("scan", "begin"): "Scanning...", ("quit", "begin"): "Moving the holder out...",
@@ -184,7 +191,7 @@ class Station:
         if what == "begin" and step == "scan":
             with self._lock:
                 if self._pass:
-                    self._pass["total"] = event["total"] // session.LINE_BYTES
+                    self._pass["total"] = event["total"] // self._line_bytes
                     self._pass["of_rows"] = -(-self._pass["total"] // strip_step(self._pass["dpi"]))
         self._say(texts.get((step, what), f"{step}: {what}"))
 
@@ -269,7 +276,7 @@ class Station:
             self._stale = True
 
     # ---- the scan ----
-    def _scan(self, dpi: int, exposure: int, mirror: bool) -> None:
+    def _scan(self, dpi: int, exposure: int, mirror: bool, speed: int = 2) -> None:
         stamp = time.strftime("%Y%m%d-%H%M%S")
         out, n = self.scans / stamp, 1
         while out.exists():
@@ -277,10 +284,12 @@ class Station:
             out = self.scans / f"{stamp}-{n}"
         with self._lock:
             k = strip_step(dpi)
+            self._line_bytes = session.LINE_BYTES * (3 - speed)  # speed 1: lines of 10368 pixels
             self._rows, self._pending, self._lines = [], bytearray(), 0
             self._pass = {"got": 0, "total": session.pass_lines(dpi), "of_rows": -(-session.pass_lines(dpi) // k),
                           "dpi": dpi, "start": time.monotonic()}
-        options = ScanOptions(scan_seq.HALF if dpi < 3600 else scan_seq.QUARTER, scan_seq.FLAT, exposure, dpi)
+        options = ScanOptions(scan_seq.HALF if dpi < 3600 else scan_seq.QUARTER, scan_seq.FLAT, exposure, dpi,
+                              sensor_speed=speed)
 
         def finish() -> None:
             with self._lock:
@@ -289,10 +298,21 @@ class Station:
                     if not (out / "pass.raw").exists():
                         self._pass = None
             if (out / "pass.raw").exists():
-                (out / "scan.json").write_text(json.dumps({"dpi": dpi, "exposure": exposure, "mirror": mirror}, indent=1))
+                (out / "scan.json").write_text(json.dumps(
+                    {"dpi": dpi, "exposure": exposure, "mirror": mirror, **({"sensor_speed": 1} if speed == 1 else {})}, indent=1))
 
         result = self._call("scan", lambda d: d.scan(out, options, on_data=lambda data: self._on_data(data, k)),
                             f"Scan done: {out.name}")
+        if result is not None and speed == 1:
+            self._say("Bringing the rows together...")
+            try:
+                from of135.picture import wide  # numpy; the rest of the station does not need it
+
+                wide.develop(out, report=lambda text: None)
+            except Exception as e:
+                self._fail("develop", f"Could not bring the rows of the pass together: {type(e).__name__}: {e}. "
+                                      f"sensor.raw is in {out.name}; tools/wide.py tries again.")
+                result = None
         finish()
         if result is not None:
             with self._lock:
@@ -304,15 +324,19 @@ class Station:
         row of the strip: every 43rd pixel, the three colours from the same
         line (no colour shift: it is a rough picture)."""
         self._pending += data
-        whole = len(self._pending) // session.LINE_BYTES
+        size = self._line_bytes
+        whole = len(self._pending) // size
         if not whole:
             return
-        block = np.frombuffer(bytes(self._pending[: whole * session.LINE_BYTES]), dtype="<u2").reshape(whole, frames.WIDTH, 3)
-        del self._pending[: whole * session.LINE_BYTES]
+        block = np.frombuffer(bytes(self._pending[: whole * size]), dtype="<u2").reshape(whole, size // 6, 3)
+        del self._pending[: whole * size]
         first = self._lines
         self._lines += whole
         take = range(-first % k, whole, k)  # lines whose global index is a multiple of k
-        rows = [block[i, ::STRIP_PIXELS].copy() for i in take]
+        if size == session.LINE_BYTES:
+            rows = [block[i, ::STRIP_PIXELS].copy() for i in take]
+        else:  # a wide line: pairs of pixels averaged, so that the row is as wide as the others
+            rows = [((block[i, ::2 * STRIP_PIXELS].astype(np.uint32) + block[i, 1 :: 2 * STRIP_PIXELS]) // 2).astype("<u2") for i in take]
         if rows:
             with self._lock:
                 self._rows.extend(rows)
@@ -391,6 +415,8 @@ class SimulatedDriver:
             self._lock.release()
 
     def scan(self, out: Path, options: ScanOptions = ScanOptions(), on_data=None) -> dict:
+        if options.sensor_speed != 2:
+            raise Refused("the simulation has no sensor speed 1", "state")
         self._enter(("loaded",), "the holder is not loaded: press Load first")
         try:
             out.mkdir(parents=True, exist_ok=True)
