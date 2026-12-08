@@ -46,7 +46,7 @@ import usb.core
 from . import init as init_seq
 from pathlib import Path
 
-from . import backtest, calibrate, frames, framescan, frametest, load, meter, models, preview, quit, scan, session, speedtest, start, steptest, sweep, tiff
+from . import backtest, calibrate, frames, framescan, frametest, load, meter, models, preview, quit, scan, session, speedtest, start, steptest, sweep, tiff, widescan
 from .driver import STATUS_BITS, STATUS_REGS, Busy, Driver, Refused, ScanOptions, Stopped, collect, vendor_app_running
 from .sequence import Aborted
 from .tables import BASE_REGS, EXT_REGS
@@ -364,10 +364,16 @@ def _channel_means(level) -> list:
 
 
 def run_scan_frames(io: UsbIo, out: Path, passes: list, after_pass: bool = False, make=framescan.FramePasses,
-                    mirror: bool = False) -> int:
+                    mirror: bool = False, sensor_speed: int = 2) -> int:
     """The scan frame by frame (of135/framescan.py): frame-N.raw for every
     pass of the plan, and frame-N.tif where the plan says which pixels are
-    the picture. `make(io, sink, lamp_on=, after_pass=)` builds the run."""
+    the picture. `make(io, sink, lamp_on=, after_pass=)` builds the run.
+    `sensor_speed` 1: the passes of of135/widescan.py, lines of 10368 pixels;
+    what the sensor gives goes to frame-N-sensor.raw and
+    of135/picture/wide.py makes frame-N.raw of it."""
+    wide_run = sensor_speed == 1
+    line_bytes = widescan.LINE_BYTES if wide_run else session.LINE_BYTES
+    raw_name = "frame-%d-sensor.raw" if wide_run else "frame-%d.raw"
     rq = start.BREQUEST
     state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
     reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
@@ -378,19 +384,20 @@ def run_scan_frames(io: UsbIo, out: Path, passes: list, after_pass: bool = False
         return 7
     io.join()
     out.mkdir(parents=True, exist_ok=True)
-    files = [open(out / f"frame-{n}.raw", "wb") for n in range(1, len(passes) + 1)]
+    files = [open(out / (raw_name % n), "wb") for n in range(1, len(passes) + 1)]
     got = [0] * len(passes)
     r = None
 
     def sink(number: int, data: bytes) -> None:
         files[number].write(data)
-        total = passes[number]["lines"] * session.LINE_BYTES
+        total = passes[number]["lines"] * line_bytes
         before, got[number] = got[number], got[number] + len(data)
         if got[number] * 10 // total != before * 10 // total:
             print(f"frame {number + 1}: {got[number] * 100 // total} %", flush=True)
 
     if make is framescan.FramePasses:
-        make = lambda io, sink, **more: framescan.FramePasses(io, sink, passes, **more)
+        kind = widescan.WideFramePasses if wide_run else framescan.FramePasses
+        make = lambda io, sink, **more: kind(io, sink, passes, **more)
     run = make(io, sink, lamp_on=reg03 == 0x30, after_pass=after_pass)
     try:
         r = run.run()
@@ -408,12 +415,18 @@ def run_scan_frames(io: UsbIo, out: Path, passes: list, after_pass: bool = False
         print("switch the scanner off and on before the next try; if the holder is not at the slot afterwards, start brings it out", file=sys.stderr)
         return 5
     print("gain codes %s, offsets %s for the dark lines and %s for the passes" % (r["gains"], r["dark_offsets"], r["scan_offsets"]))
-    _dark_report(r)
-    levels = {
-        "gains": list(r["gains"]), "white": _channel_means(r["white_lines"]),
-        "dark": {n: _channel_means(d) for n, d in r["dark_by_exposure"].items()},
-        "table_level": list(scan.FLAT[1]),
-    }
+    if wide_run:
+        _still_report(r)
+        (out / "sensor.json").write_text(json.dumps(widescan.info(run), indent=1) + "\n")
+        levels = {"gains": list(r["gains"]), "table_level": list(scan.FLAT[1]), "sensor_speed": 1}
+        from .picture import wide  # numpy is not needed for the rest of the driver
+    else:
+        _dark_report(r)
+        levels = {
+            "gains": list(r["gains"]), "white": _channel_means(r["white_lines"]),
+            "dark": {n: _channel_means(d) for n, d in r["dark_by_exposure"].items()},
+            "table_level": list(scan.FLAT[1]),
+        }
     (out / "passes.json").write_text(json.dumps({"passes": passes, "done": r["passes"], **levels}, indent=1) + "\n")
     for number, (p, d) in enumerate(zip(passes, r["passes"]), 1):
         if p.get("here") or p.get("stay") or p.get("reverse"):  # of135/backtest.py's passes
@@ -425,6 +438,8 @@ def run_scan_frames(io: UsbIo, out: Path, passes: list, after_pass: bool = False
         else:
             print("frame %d: exposure %d, move %.1f s, pass %.1f s, holder back %.1f s after the last data"
                   % (number, p["exposure"], d["move_seconds"], d["pass_seconds"], d["return_seconds"]))
+        if wide_run:
+            wide.develop(out, sensor=raw_name % number, out=f"frame-{number}.raw", exposure=p["exposure"])
         if "pixels" in p:
             frame_tiff(out / f"frame-{number}.raw", out / f"frame-{number}.tif", p, mirror)
     return 0
@@ -544,19 +559,23 @@ def frame_tiff(raw: Path, path: Path, p: dict, mirror: bool = False) -> None:
     plan, the three colours brought to the same line."""
     with open(raw, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
         view = memoryview(m)
-        samples = frames.words(view)
+        wide = frames.pass_width(raw)  # the plan's pixels are those of a line of 5184
+        k = wide // frames.WIDTH
+        samples = frames.words(view, wide)
         try:
-            width = frames.line_count(samples) - frames.SHIFT[0]
-            y0, y1 = p["pixels"]
-            tiff.write(path, width, y1 - y0, frames.rows(samples, 0, width, y0, y1, mirror=mirror), frames.DPI)
-            print(f"{path}: {width} x {y1 - y0}, lines from {p['first_line']} of a whole pass" + (", mirrored" if mirror else ""))
+            width = frames.line_count(samples, wide) - frames.SHIFT[0]
+            y0, y1 = (y * k for y in p["pixels"])
+            height = (y1 - y0) // frames.picture_steps(frames.DPI, wide)[0]
+            tiff.write(path, width, height, frames.rows(samples, 0, width, y0, y1, mirror=mirror, width=wide), frames.DPI)
+            print(f"{path}: {width} x {height}, lines from {p['first_line']} of a whole pass" + (", mirrored" if mirror else ""))
         finally:
             samples.release()
             view.release()
 
 
-def run_scan_frames_and_eject(io: UsbIo, out: Path, passes: list, after_pass: bool = False, mirror: bool = False) -> int:
-    return run_scan_frames(io, out, passes, after_pass, mirror=mirror) or run_quit(io)
+def run_scan_frames_and_eject(io: UsbIo, out: Path, passes: list, after_pass: bool = False, mirror: bool = False,
+                              sensor_speed: int = 2) -> int:
+    return run_scan_frames(io, out, passes, after_pass, mirror=mirror, sensor_speed=sensor_speed) or run_quit(io)
 
 
 def run_prescan(io: UsbIo, out: Path, after_pass: bool = False) -> int:
@@ -573,7 +592,7 @@ def run_prescan(io: UsbIo, out: Path, after_pass: bool = False) -> int:
 
 def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT, exposure: int = scan.EXPOSURE,
              dpi: int = 3600, after_pass: bool = False, mirror: bool = False, strip: bool = False,
-             sensor_speed: int = 2) -> int:
+             sensor_speed: int = 2, motor_current: int | None = None) -> int:
     seen = [0]
 
     def report(e: dict) -> None:
@@ -584,7 +603,7 @@ def run_scan(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.
                 print(f"pass: {got * 100 // total} %", flush=True)
 
     try:
-        r = Driver.over(io, report=report).scan(out, ScanOptions(step_select, levels, exposure, dpi, after_pass, sensor_speed))
+        r = Driver.over(io, report=report).scan(out, ScanOptions(step_select, levels, exposure, dpi, after_pass, sensor_speed, motor_current))
     except Refused as e:
         return _refused(e)
     except Stopped as e:
@@ -644,7 +663,7 @@ def run_quit(io: UsbIo) -> int:
     return 0
 
 
-def run_steptest(io: UsbIo, step_select: int) -> int:
+def run_steptest(io: UsbIo, step_select: int, current: int | None = None) -> int:
     """The trial move of of135/steptest.py; not a vendor sequence."""
     rq = start.BREQUEST
     read_state = lambda: tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
@@ -655,7 +674,7 @@ def run_steptest(io: UsbIo, step_select: int) -> int:
         print(f"nothing sent: {reason}", file=sys.stderr)
         return 7
     io.join()
-    run = steptest.StepTest(io, step_select)
+    run = steptest.StepTest(io, step_select, current=current)
     hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
     after = lambda: hx({**dict(zip(calibrate.AFTER_LOAD_REGS, read_state())), 0xA0: io.read_reg(0xA0, rq), 0x101: io.read_reg(0x101, rq)})
     try:
@@ -677,12 +696,15 @@ def run_steptest(io: UsbIo, step_select: int) -> int:
 
 def run_scan_and_eject(io: UsbIo, out: Path, step_select: int = scan.QUARTER, levels=scan.FLAT,
                        exposure: int = scan.EXPOSURE, dpi: int = 3600, after_pass: bool = False,
-                       mirror: bool = False, strip: bool = False, sensor_speed: int = 2) -> int:
+                       mirror: bool = False, strip: bool = False, sensor_speed: int = 2,
+                       motor_current: int | None = None) -> int:
     """The scan, then the quit move that brings the holder out. After a scan
     that did not end well nothing more is sent."""
     more = {key: True for key, on in (("after_pass", after_pass), ("mirror", mirror), ("strip", strip)) if on}
     if sensor_speed != 2:
         more["sensor_speed"] = sensor_speed
+    if motor_current is not None:
+        more["motor_current"] = motor_current
     return run_scan(io, out, step_select, levels, exposure, dpi, **more) or run_quit(io)
 
 
@@ -732,11 +754,13 @@ def main(argv: list[str] | None = None) -> int:
     sc = sub.add_parser("scan", help="the vendor's whole scan, after load (moves the holder through and back), then the holder comes out")
     sc.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
     sc.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: quarter steps, a quieter motor)")
+    sc.add_argument("--eighth-steps", action="store_true", help="a trial, not run: the pass in eighth steps (not known whether the motor driver does them); a whole pass only, at 3600 or 7200 dpi")
+    sc.add_argument("--motor-current", type=int, choices=(0, 1, 2, 3), help="a trial, not run: the motor's reference voltage during the pass (reg 0x3b bits 6-7; the vendor's is 3, which end is less current is not known); a whole pass only")
     sc.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move after the scan")
     sc.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them (default: white lines kept below full scale, so that the scanner evens out the light across the film)")
     sc.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
     sc.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="lines per inch along the holder (default 3600). Below it the holder moves faster, in half steps: 300 dpi is a pass of 17 s at exposure 1. 7200: twice the lines, twice the time, the pictures average two lines. Not a setting seen in a recording of the vendor's program")
-    sc.add_argument("--sensor-speed", type=int, choices=(1, 2), default=2, help="1 reads 10368 pixels a line, 7200 per inch across, in a pass that is not the vendor's mode and has not run on the scanner yet; only with --dpi 3600 or 7200 (pass.raw gets lines of 10368 pixels, pass.json says so). 2 is the vendor's 5184")
+    sc.add_argument("--sensor-speed", type=int, choices=(1, 2), default=2, help="1 reads 10368 pixels a line, 7200 per inch across, in a pass that is not the vendor's mode and has not run on the scanner yet; only with --dpi 3600 or 7200 (pass.raw gets lines of 10368 pixels, pass.json says so); with --plan the scan frame by frame at 10368 pixels, forward passes only. 2 is the vendor's 5184")
     sc.add_argument("--open-light", action="store_true", help="for a pass over an empty holder: open light brought to 3/4 of full scale instead of above it (not a vendor setting)")
     sc.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lies in the holder the other side up (the .raw files stay as scanned)")
     sc.add_argument("--strip", action="store_true", help="write the whole pass as one picture, strip.tif, instead of cutting the frames; python3 tools/cut.py cuts and turns them afterwards (not with --plan)")
@@ -764,7 +788,8 @@ def main(argv: list[str] | None = None) -> int:
     se.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="resolution of the pictures (default 3600); below it the holder moves faster, in half steps")
     sub.add_parser("quit", help="the vendor's quit after a scan (one holder move, standby)")
     stp = sub.add_parser("steptest", help="trial, not a vendor move: 6 mm at the speed of the pass and back, after load")
-    stp.add_argument("steps", choices=("half", "quarter"))
+    stp.add_argument("steps", choices=("half", "quarter", "eighth"), help="eighth: not run, and not known whether the motor driver does it")
+    stp.add_argument("--current", type=int, choices=(0, 1, 2, 3), help="reference voltage of the forward move (reg 0x3b bits 2-3; the vendor's is 3, which end is less current is not known; not run)")
     sw = sub.add_parser("sweep", help="trial, not a vendor sequence, run on the scanner once: open light at several gain codes and line periods, 128 lines dark and 128 lit each, after load (no motion, no film needed)")
     sw.add_argument("--gains", type=_triple, action="append", metavar="R,G,B", help="gain codes of a round, 0 to 63; may be given several times (default 0,0,0 and 27,12,22)")
     sw.add_argument("--periods", type=_numbers, default=sweep.PERIODS, help="line periods in per cent of the vendor's (default 100,125,150,175,200,250)")
@@ -834,10 +859,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.dpi > 3600 and args.half_steps:
             parser.error("--dpi 7200 is made in quarter steps")
 
+    if args.cmd == "scan" and (args.eighth_steps or args.motor_current is not None):
+        if args.plan or args.half_steps and args.eighth_steps or args.dpi < 3600:
+            parser.error("--eighth-steps and --motor-current are for a whole pass at 3600 or 7200 dpi, and --eighth-steps not with --half-steps")
+
     if args.cmd == "scan" and args.sensor_speed == 1:
         if args.dpi not in (3600, 7200):
             parser.error("--sensor-speed 1 goes with --dpi 3600 or 7200")
-        for name in ("vendor_levels", "open_light", "plan", "after_pass", "per_channel", "ultra"):
+        for name in ("vendor_levels", "open_light", "per_channel", "ultra") + (() if args.plan else ("after_pass",)):
             if getattr(args, name, None):
                 parser.error("--sensor-speed 1 does not go with --%s" % name.replace("_", "-"))
 
@@ -873,7 +902,7 @@ def main(argv: list[str] | None = None) -> int:
             return run_calibrate(io, Path("local/captures") / name, args.sensor_speed, args.channel_exposure)
         if args.cmd == "scan":
             out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
-            select = scan.HALF if args.half_steps or args.dpi < 3600 else scan.QUARTER
+            select = scan.HALF if args.half_steps or args.dpi < 3600 else scan.EIGHTH if args.eighth_steps else scan.QUARTER
             levels = scan.OPEN_LIGHT if args.open_light else None if args.vendor_levels else scan.FLAT
             if args.per_channel or args.ultra:
                 wanted = [int(e) for e in args.channel_exposures.split(",")] if args.channel_exposures else None
@@ -882,10 +911,13 @@ def main(argv: list[str] | None = None) -> int:
             if args.plan:
                 wanted = [int(e) for e in args.exposures.split(",")] if args.exposures else None
                 passes = plan_passes(args.plan, wanted)
-                return (run_scan_frames if args.keep else run_scan_frames_and_eject)(io, out, passes, args.after_pass, mirror=mirror)
+                more = {"sensor_speed": 1} if args.sensor_speed == 1 else {}
+                return (run_scan_frames if args.keep else run_scan_frames_and_eject)(io, out, passes, args.after_pass, mirror=mirror, **more)
             more = {key: True for key, on in (("after_pass", args.after_pass), ("mirror", mirror), ("strip", strip)) if on}
             if args.sensor_speed != 2:
                 more["sensor_speed"] = args.sensor_speed
+            if args.motor_current is not None:
+                more["motor_current"] = args.motor_current
             return (run_scan if args.keep else run_scan_and_eject)(io, out, select, levels, args.exposure, args.dpi, **more)
         if args.cmd == "sweep":
             out = args.out or Path("local/captures") / ("sweep-" + time.strftime("%Y%m%d-%H%M%S"))
@@ -915,7 +947,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "quit":
             return run_quit(io)
         if args.cmd == "steptest":
-            return run_steptest(io, steptest.QUARTER if args.steps == "quarter" else steptest.HALF)
+            select = {"half": steptest.HALF, "quarter": steptest.QUARTER, "eighth": steptest.EIGHTH}[args.steps]
+            return run_steptest(io, select, *(() if args.current is None else (args.current,)))
         if args.cmd == "init":
             reason = why_not_writable(io.read_gpio(), io.read_reg(0x01), io.read_reg(0x101))
             if reason:

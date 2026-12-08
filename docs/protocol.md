@@ -2449,6 +2449,117 @@ colours brought to the same line in the pictures `tools/speedtest.py` writes
 (they show colour fringes), and any measure of noise. One run on one stretch
 of one frame.
 
+#### Noise of pixel pairs at sensor speed 1 (from the trial above)
+
+The same two passes, a scratch script of the day: blocks of 16 x 16 pixels of
+3600, the flattest fifth of them chosen on the pass at speed 2, lines 260 to
+1560; a pair is an odd pixel and the even pixel beside it taken two lines
+earlier, averaged. Noise of the pairs over the noise of the pass at speed 2,
+in dense, middle and thin film: red 0.91, 0.94, 0.91; green 0.92, 0.93, 0.91;
+blue 0.89, 0.91, 0.86. The odd pixels alone equal the pass at speed 2 within
+1 %. Twice the light would give 0.71 if the noise were the scanner's alone;
+in flat film most of it is grain, which both rows see (the noise there is
+about 4.5 % of the level). One stretch of one frame.
+
+#### A whole pass at sensor speed 1 (written 2026-12-08)
+
+`scan --sensor-speed 1` (`of135/widescan.py`, `WideScan`) and, frame by
+frame, `scan --plan <prescan> --sensor-speed 1` (`WideFramePasses`). Not the
+vendor's; `tests/test_widescan.py` runs both on the model of the scanner. The
+whole pass and the scan frame by frame each ran on the scanner once (below).
+
+- The set-up and the front-end calibration are those of
+  `calibrate --sensor-speed 1`; the pass is that of the trial above: scan
+  mode 03, reg 0x86/0x87 = 28 a3, reg 0x29/0x2a = 3e b7, reg 0x2b by
+  `CAsic::SetBUFSEL` for lines of 62208 bytes. After the holder is back the
+  registers of speed 2 are written again and reg 0x32 gets its bit 7, as the
+  trial did between its passes.
+- The chip's shading table is 5184 entries long, and where a table of twice
+  the length would go is not known, so none is uploaded. In its place, the
+  holder at the home sensor and motor power off: 64 dark lines at the
+  vendor's line period, 64 more at every longer line period of the run, the
+  lamp on again, 64 lines of open light. They are read as the dark lines of a
+  longer exposure are (`Scan._still_lines`) with the line of speed 1 and
+  reg 0x27 = 40: 64 lines of 62208 bytes are the 3981312 bytes of the
+  vendor's 128 lines, one read. The offsets stay those of the dark lines.
+  New on the scanner: these still scans at speed 1, a pass at speed 1 of
+  more than 1600 lines or at a longer line period, `quit` right after the
+  registers of speed 2.
+- The driver writes what the sensor gave to `sensor.raw` (frame by frame:
+  `frame-N-sensor.raw`) with `sensor.json`. `of135/picture/wide.py` then
+  writes `pass.raw` (`frame-N.raw`) with lines of 10368 pixels and a `.json`
+  beside it that says so: every sample less its dark level at the line
+  period of the pass, times the level asked for open light over the open
+  light it gave less its dark level, the gain limited to 0xffff / 0x4000 as
+  an entry of the chip's table is (`of135/shading.py`); and the pixels with
+  an even number taken from two lines earlier (four at 7200 lines per inch).
+  `python3 tools/wide.py <directory>` does it again from the stored files.
+  On the pass of the trial the correlation of the fine detail of even and
+  odd neighbours goes from 0.49 to 0.82 by it. The flat field itself has
+  only been run on made-up still lines: the trial took none.
+- Only 3600 and 7200 lines per inch along the holder (the rows are a whole
+  number of lines apart at these), only with levels that keep open light
+  below full scale, frame by frame only forward passes with the chip's
+  return.
+- Frames, pictures, the editor and `tools/cut.py` take lines of either width
+  (`frames.pass_width`). A picture has square pixels at the lower of the two
+  resolutions: a pass at 3600 lines per inch gives pictures of 3600 with
+  pairs of pixels averaged, a pass at 7200 pictures of 7200 with nothing
+  averaged. A frame cut from the trial's pass at speed 1 this way correlates
+  0.98 to 0.99 with the same frame of its pass at speed 2.
+- The stripe correction of the pictures smooths over a number of pixels, so
+  on a pass at 7200 across it reaches half as far over the film. Not
+  adjusted.
+
+#### The whole pass at sensor speed 1 on the scanner (2026-12-08)
+
+`scan --sensor-speed 1` after `load`, film in the holder, everything else the
+command's defaults (3600 lines per inch, exposure 2, quarter steps, our
+levels): `local/scans/20261208-wide`. First try. **[hw]**
+
+- 36219 lines of 36219, the pass 405.6 s (the 405.6 s of a pass at speed 2
+  with exposure 2), the holder back 15.5 s after the last data, the quit move
+  right after the registers of speed 2 0.915 s, the holder at the slot.
+  After the pass 0x01 = 22, 0x02 = 30, 0x32 = 9d, 0x101 = f8, as after any
+  pass. Gain codes 27, 11, 21, offsets 24, 34, 30.
+- The still scans of 64 lines at speed 1: dark 0.42 s, dark at exposure 2
+  0.79 s, open light 0.42 s (64 lines are 0.36 and 0.72 s). Dark 540, 650,
+  659 counts (LINEDARK asks for 768), at exposure 2 +2.8, +2.3, +2.0. Open
+  light 46100, 46400, 46600, nowhere above 49700, so not cut off; over its
+  64 lines it drifts by less than 0.1 %. Open light less dark, even pixels
+  over odd: 0.999, 0.998, 1.015; from column to column it varies by 0.5,
+  0.4, 0.8 % rms, which is what the flat field takes out.
+- `sensor.raw` and `pass.raw` 2.25 GB each. In film (frame 1, lines 5000 to
+  7000) the fine detail of even and odd neighbours correlates 0.49, 0.53,
+  0.38 as the sensor gives it and 0.89, 0.86, 0.80 in `pass.raw`; the level
+  of even over odd pixels goes from 1.000, 0.997, 1.019 to 1.000, 0.999,
+  1.004. Nothing at 65535. The bars of the holder read 181, 65, 48.
+- Six frames found, 5093 to 5115 x 3480 to 3491 pixels of 3600 (pairs
+  averaged); positives made, looked at as the preview sheet only: no stripes
+  or steps to be seen at that size.
+- Noise in frame 1, pairs against the odd pixels alone (what the vendor's
+  mode reads), flattest fifth of 16 x 16 blocks, dense, middle and thin
+  film: red 0.95, 0.95, 0.95; green 0.94, 0.95, 0.93; blue 0.93, 0.92, 0.91.
+
+#### Frame by frame at sensor speed 1 on the scanner (2026-12-08)
+
+`prescan` (speed 2 as always, 17.0 s, six frames, exposure 3 for all), then
+`scan --after-pass --plan <prescan> --sensor-speed 1`:
+`local/scans/20261208-wide-frames`. First try, the same film as the whole
+pass above. **[hw]**
+
+- Gain codes 7, 0, 0 (white aimed at half of full scale: 32900, 39600,
+  33900, the highest column 42100), offsets 34, 38, 41. Still scans: dark
+  0.41 s, dark at exposure 3 1.16 s (+4.1, +3.4, +3.2 counts), open light
+  0.41 s.
+- Six passes of 5513 to 5537 lines at exposure 3, 92.6 to 93.1 s each, the
+  move to the frame 1.6 to 12.8 s, the holder back 4.1 to 15.3 s after the
+  last data, then the registers of speed 2 and the quit move, 0.915 s.
+- Nothing at 65535 in the frames looked at (1 and 4); even and odd
+  neighbours correlate 0.52 to 0.74 as the sensor gives them and 0.84 to
+  0.93 after `of135/picture/wide.py`, the level of even over odd pixels
+  1.000, 0.999, 1.004. The pictures were not looked at.
+
 #### The pass at 7200 lines per inch on the scanner (2026-12-07 19:46)
 
 `scan --dpi 7200` after `load`, film in the holder, everything else at its

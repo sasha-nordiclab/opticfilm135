@@ -186,9 +186,10 @@ class PerChannel(unittest.TestCase):
 
     def test_sensor_speed_1_goes_with_3600_and_7200_and_the_plain_scan_only(self):
         for argv in (["--dpi", "300"], ["--dpi", "1800"], ["--vendor-levels"], ["--open-light"], ["--after-pass"],
-                     ["--plan", "x"], ["--plan", "x", "--ultra"]):
+                     ["--plan", "x", "--ultra"], ["--plan", "x", "--per-channel"], ["--plan", "x", "--vendor-levels"],
+                     ["--plan", "x", "--open-light"]):
             self.assertEqual(self.parse("scan", "--sensor-speed", "1", *argv)[0], "error", argv)
-        for argv in (["--dpi", "3600"], ["--dpi", "7200"], ["--strip"], ["--mirror"]):
+        for argv in (["--dpi", "3600"], ["--dpi", "7200"], ["--strip"], ["--mirror"], ["--plan", "x"], ["--plan", "x", "--after-pass"]):
             self.assertEqual(self.parse("scan", "--sensor-speed", "1", *argv)[0], 3, argv)  # past the parser: QuickScan check
 
     def plan(self, d, sweep=True):
@@ -225,6 +226,45 @@ class PerChannel(unittest.TestCase):
             self.assertIn("of135 meter", str(e.exception))
             self.assertIn(d, str(e.exception))
             self.assertEqual(len(cli.plan_sweeps(path, [2, 3, 3])), 4)
+
+
+class PlanAtSensorSpeed1(unittest.TestCase):
+    """scan --plan --sensor-speed 1 reaches the frame by frame scan, with the keyword only there."""
+
+    def asked(self, plan, *argv):
+        class Io:
+            open = classmethod(lambda cls: cls())
+            close = lambda self: None
+
+        calls = []
+        names = ("_vendor_app_running", "UsbIo", "run_scan_frames", "run_scan_frames_and_eject")
+        saved = {name: getattr(cli, name) for name in names}
+        cli._vendor_app_running, cli.UsbIo = (lambda: False), Io
+        cli.run_scan_frames = lambda io, out, passes, *a, **k: calls.append(("frames", [p["exposure"] for p in passes], *a, k)) or 0
+        cli.run_scan_frames_and_eject = lambda io, out, passes, *a, **k: calls.append(("frames and eject", [p["exposure"] for p in passes], *a, k)) or 0
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                cli.main(["scan", "--plan", str(plan), *argv])
+        finally:
+            for name, f in saved.items():
+                setattr(cli, name, f)
+        return calls
+
+    def test_the_call(self):
+        with tempfile.TemporaryDirectory() as d:
+            frames = [{"pass": {"first_line": 3338, "lines": 300, "exposure": e, "pixels": [10, 200]}} for e in (3, 4)]
+            (Path(d) / "prescan.json").write_text(json.dumps({"frames": frames}))
+            self.assertEqual(self.asked(d, "--sensor-speed", "1"), [("frames and eject", [3, 4], False, {"mirror": False, "sensor_speed": 1})])
+            self.assertEqual(self.asked(d, "--sensor-speed", "1", "--keep", "--after-pass"),
+                             [("frames", [3, 4], True, {"mirror": False, "sensor_speed": 1})])
+            self.assertEqual(self.asked(d, "--sensor-speed", "1", "--exposures", "2,6")[0][1], [2, 6])
+            # without the option the call is as it was
+            self.assertEqual(self.asked(d), [("frames and eject", [3, 4], False, {"mirror": False})])
+            self.assertEqual(self.asked(d, "--keep"), [("frames", [3, 4], False, {"mirror": False})])
+
+    def test_after_pass_without_a_plan_is_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cli.main(["scan", "--sensor-speed", "1", "--after-pass"])
 
 
 if __name__ == "__main__":

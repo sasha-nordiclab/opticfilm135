@@ -42,8 +42,9 @@ PAUSE_LAMP_DARK = 0.3      # after the lamp is switched off
 PAUSE_AFTER_WHITE = 0.1    # before the scan bit is cleared
 RETURN_LIMIT_SECONDS = 25.0  # the holder was back 15.4 s after the last data in both recordings
 RETURN_LIMIT_QUARTER_SECONDS = 17.0
-HALF, QUARTER = 1, 2         # step select of the pass (reg 0xa0 bits 0-2)
-REG_A0 = {HALF: 0x09, QUARTER: 0x0A}  # bits 3-5, the step select of fast moves, stay 1
+HALF, QUARTER, EIGHTH = 1, 2, 3  # step select of the pass (reg 0xa0 bits 0-2); EIGHTH is not run
+REG_A0 = {HALF: 0x09, QUARTER: 0x0A, EIGHTH: 0x0B}  # bits 3-5, the step select of fast moves, stay 1
+REG_CURRENT, CURRENT_FULL = 0x3B, 0xFF  # bits 6-7: VRSCAN, the motor's reference voltage in a scan
 # Not the vendor's: (level the gain codes bring open light to, level the
 # shading table brings it to), per channel. The vendor's are both above full
 # scale (0x14000; 0x15000 for blue in the table), which cuts the white lines
@@ -155,6 +156,10 @@ class Scan(FrontEnd):
     # without the motor (_still_lines).
     still_registers = session.CAL_DARK
     still_bytes = BLOCK
+    # A trial, not run: the motor's reference voltage during the pass, 0 to 3
+    # (reg 0x3b bits 6-7; the vendor's is 3, which end is less current is not
+    # known). Written right before the pass, ff written back after it.
+    pass_current: int | None = None
 
     @property
     def motor_reverse(self) -> bool:
@@ -180,7 +185,7 @@ class Scan(FrontEnd):
         lines are taken a second time at the line period of the pass
         (_dark_lines; not the vendor's, not run)."""
         if step_select not in REG_A0:
-            raise ValueError("step select must be 1 (half) or 2 (quarter)")
+            raise ValueError("step select must be 1 (half), 2 (quarter) or 3 (eighth)")
         super().__init__(io, sleep, clock, lamp_on, after_pass)
         self.step_select = step_select
         self.pixel_gain = shading.PIXELGAIN
@@ -195,7 +200,7 @@ class Scan(FrontEnd):
         self.pass_lines = session.pass_lines(dpi)
         if dpi < 3600 and step_select != HALF:
             raise ValueError("below 3600 dpi the pass is made in half steps")
-        if dpi > 3600 and step_select != QUARTER:
+        if dpi > 3600 and step_select == HALF:
             raise ValueError("above 3600 dpi the pass is made in quarter steps")
         self.dpi = dpi
         # The vendor raises the black level by PIXELDARK after the dark lines.
@@ -331,6 +336,9 @@ class Scan(FrontEnd):
             self.upload(address, slow)
         self.sleep(0.014)
         self.text("003=30", *registers)
+        if self.pass_current is not None:
+            self.expect(REG_CURRENT, CURRENT_FULL)
+            self.write((REG_CURRENT, CURRENT_FULL & ~0xC0 | self.pass_current << 6))
         t0 = self.start_scan("pass", self.pass_mode, motor_power=True)
         try:
             self.wait_data("pass", t0, 3)
@@ -346,6 +354,8 @@ class Scan(FrontEnd):
         seconds = self.clock() - t0
         self.data_end = self.clock()
         self.where = "pass, end"
+        if self.pass_current is not None:
+            self.write((REG_CURRENT, CURRENT_FULL))
         self.send([Write(0x8D, 0, b"\x00")])
         reply = self.io.control_in(0x8E, 0x0018, 1)
         if reply != b"\x02":

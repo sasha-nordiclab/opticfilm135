@@ -135,14 +135,10 @@ class FramePasses(Scan):
     def steps(self) -> dict:
         self._setup()
         result = self._front_end()
-        result.update(self._shading(result["offsets"], result["dac_diff"]))
-        loaded, done = 1, []
+        result.update(self._prepare(result))
+        self.loaded, done = 1, []
         for number, p in enumerate(self.passes):
-            if p["exposure"] != loaded:
-                self.where = "shading table for exposure %d" % p["exposure"]
-                level = tuple(g // p["exposure"] for g in FLAT[1])
-                self._upload_shading(shading.final_entries(result["dark_by_exposure"][p["exposure"]], result["white_lines"], level))
-                loaded = p["exposure"]
+            self._table_for(p["exposure"], result)
             if p.get("here", False):
                 self.where = "pass %d, from where the pass before stopped" % number
                 paused = self.pause_seconds
@@ -166,7 +162,22 @@ class FramePasses(Scan):
             if p.get("here", False) and paused > 0:
                 r["pause_seconds"] = paused
             done.append({"move_seconds": moved, **r})
+        self._finish()
         return {**result, "passes": done, "lines": self.lines, "blocks": self.blocks, "status": self.status}
+
+    # of135/widescan.py has its own of these three
+    def _prepare(self, result: dict) -> dict:
+        return self._shading(result["offsets"], result["dac_diff"])
+
+    def _table_for(self, exposure: int, result: dict) -> None:
+        if exposure != self.loaded:
+            self.where = "shading table for exposure %d" % exposure
+            level = tuple(g // exposure for g in FLAT[1])
+            self._upload_shading(shading.final_entries(result["dark_by_exposure"][exposure], result["white_lines"], level))
+            self.loaded = exposure
+
+    def _finish(self) -> None:
+        pass
 
     def _move(self, first_line: int) -> float:
         self.where = "move to line %d" % first_line

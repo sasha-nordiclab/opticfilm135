@@ -3,9 +3,15 @@ the scanner of test_speedtest.py. Not run on the scanner: this shows what the
 sequence sends and in which order, not that the scanner agrees. The pass is
 cut to LINES lines (the real one is 36219 lines of 62208 bytes)."""
 
+import contextlib
+import io
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
-from of135 import scan, session, shading, widescan
+from of135 import __main__ as cli
+from of135 import scan, session, shading, tiff, widescan
 from of135.speedtest import SPEED2_BACK
 from test_speedtest import SPEED1, SPEED2, Speed1Model
 
@@ -167,6 +173,152 @@ class Refusals(unittest.TestCase):
     def test_dpi_7200_is_accepted(self):
         w = widescan.WideScan(None, None, levels=scan.FLAT, dpi=7200, step_select=scan.QUARTER)
         self.assertEqual((w.dpi, w.sensor_speed), (7200, 1))
+
+
+PASSES = [{"first_line": 3338, "lines": 40, "exposure": 2}, {"first_line": 9000, "lines": 40, "exposure": 3}]
+
+
+def run_frames(passes=PASSES):
+    model, got = WideModel(), {}
+
+    def sink(number, data):
+        got[number] = got.get(number, 0) + len(data)
+
+    run = widescan.WideFramePasses(model, sink, passes, sleep=model.sleep, clock=model.clock)
+    return model, run, run.run(), got
+
+
+class FramePasses(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.model, cls.wide, cls.result, cls.got = run_frames()
+
+    def test_every_start_is_mode_03_and_nothing_is_uploaded(self):
+        starts = [e[1] for e in self.model.log if e[0] == "start" and e[1] & 1]  # the others are the fast moves
+        self.assertTrue(starts)
+        self.assertEqual(set(starts), {0x03})
+        self.assertEqual((self.model.tables, self.model.shading), (0, []))
+        self.assertEqual([s["shading"] for s in self.model.still], [False] * len(self.model.still))
+
+    def test_the_still_blocks(self):
+        stills = self.model.still
+        self.assertEqual([(s["lines"], s["width"], s["lperiod"], s["lamp"]) for s in stills[-4:]],
+                         [(64, 10368, 14000, 0x20), (64, 10368, 28000, 0x20), (64, 10368, 42000, 0x20), (64, 10368, 14000, 0x30)])
+        self.assertEqual(sorted(self.result["blocks"]),
+                         ["dark lines", "dark lines, exposure 2", "dark lines, exposure 3", "white lines"])
+        for name, data in self.result["blocks"].items():
+            self.assertEqual(len(data), STILL_BYTES, name)
+        self.assertEqual(sorted(self.result["still_seconds"], key=str), [1, 2, 3, "white"])
+
+    def test_every_pass_has_its_width_line_period_and_lines(self):
+        m = self.model
+        self.assertEqual([p["width"] for p in m.at_pass], [10368, 10368])
+        self.assertEqual([p["mode"] for p in m.at_pass], [0x03, 0x03])
+        self.assertEqual([p["lperiod"] for p in m.passes], [28000, 42000])
+        self.assertEqual([p["lines"] for p in m.passes], [40, 40])
+        self.assertEqual(self.got, {0: 40 * 62208, 1: 40 * 62208})
+
+    def test_a_fast_move_before_each_pass(self):
+        m = self.model
+        self.assertEqual(m.moves, [p["first_line"] * 2 - 510 for p in PASSES])
+        self.assertEqual([p["place"] for p in m.passes], [p["first_line"] * 2 for p in PASSES])
+        self.assertEqual((m.place, m.status()), (0, 0xF8))  # the chip brought the holder home
+
+    def test_registers_of_speed_2_are_written_once_at_the_end(self):
+        m = self.model
+        self.assertEqual(writes(m, 0x32).count(0x9D), 1)
+        self.assertEqual(writes(m, 0x32)[-1], 0x9D)
+        last_start = max(i for i, e in enumerate(m.log) if e[0] == "start")
+        self.assertEqual([i for i, e in enumerate(m.log) if e == ("w", 0x32, 0x9D)][0] > last_start, True)
+        for reg, value in SPEED2.items():
+            self.assertEqual(m.regs[int(reg, 16)], value, reg)
+        self.assertEqual(self.wide.sensor_speed, 2)
+
+    def test_the_result(self):
+        self.assertEqual(len(self.result["passes"]), 2)
+        for p in self.result["passes"]:
+            self.assertEqual(sorted(p), ["move_seconds", "pass_seconds", "return_seconds"])
+        self.assertIn("still_seconds", self.result)
+
+    def test_info(self):
+        info = widescan.info(self.wide)
+        self.assertEqual(sorted(info["by_exposure"]), ["1", "2", "3"])
+        base = self.wide.pixel_gain
+        for n in (1, 2, 3):
+            self.assertEqual(info["by_exposure"][str(n)]["targets"], [g // n for g in base])
+            self.assertEqual(info["by_exposure"][str(n)]["dark"], widescan.dark_name(n))
+        self.assertEqual(info["by_exposure"]["2"]["dark"], "dark lines, exposure 2")
+
+    def test_info_of_a_scan_has_its_own_exposure_only(self):
+        _, run, _, _ = run_wide(2)
+        info = widescan.info(run)
+        self.assertEqual(list(info["by_exposure"]), ["2"])
+        self.assertEqual(info["by_exposure"]["2"], {"dark": info["dark"], "targets": info["targets"]})
+
+    def test_pass_offsets(self):
+        result = {"offsets": [10, 20, 30], "dac_diff": [0, 0, 0]}
+        self.assertEqual(len(widescan.pass_offsets(result)), 3)
+
+
+class FramePassesRefused(unittest.TestCase):
+    def test_a_pass_that_does_not_run_forward_with_the_chip_back(self):
+        for key in ("reverse", "stay", "here"):
+            with self.subTest(key), self.assertRaises(ValueError):
+                widescan.WideFramePasses(None, None, [dict(PASSES[0], **{key: True})])
+
+
+class RunScanFrames(unittest.TestCase):
+    """cli.run_scan_frames at sensor speed 1 on the model: the files, and the
+    pass developed and cut as a picture."""
+
+    def run_it(self, passes):
+        model = WideModel()
+        model.regs.update({0x32: 0x9D, 0x33: 0x0E, 0x02: 0x1C, 0x01: 0x22})
+
+        class Io:
+            def __getattr__(self, name):
+                return getattr(model, name)
+
+            def read_reg(self, reg, brequest=0x04):
+                return model.read_reg_for_test(reg)
+
+            def join(self):
+                pass
+
+        def make(io_, sink, **more):
+            return widescan.WideFramePasses(io_, sink, passes, sleep=model.sleep, clock=model.clock, **more)
+
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "x"
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                code = cli.run_scan_frames(Io(), out, passes, make=make, sensor_speed=1)
+            files = {p.name: p.stat().st_size for p in out.iterdir()}
+            meta = {n: json.loads((out / n).read_text()) for n in files if n.endswith(".json")}
+            tiff_head = (out / "frame-1.tif").read_bytes()[:64] if "frame-1.tif" in files else b""
+        return code, files, meta, tiff_head
+
+    def test_files_of_a_wide_run(self):
+        passes = [dict(p, pixels=[942, 4432]) for p in PASSES]
+        code, files, meta, _ = self.run_it(passes)
+        self.assertEqual(code, 0)
+        for n in (1, 2):
+            self.assertEqual(files["frame-%d-sensor.raw" % n], 40 * 62208)
+            self.assertEqual(files["frame-%d.raw" % n], 40 * 62208)
+            self.assertIn("frame-%d.json" % n, files)
+            self.assertIn("frame-%d.tif" % n, files)
+        self.assertNotIn("pass.raw", files)
+        self.assertEqual(meta["passes.json"]["sensor_speed"], 1)
+        self.assertEqual(meta["passes.json"]["passes"], passes)
+        self.assertEqual(sorted(meta["sensor.json"]["by_exposure"]), ["1", "2", "3"])
+        self.assertEqual(meta["frame-1.json"]["line_pixels"], 10368)
+        self.assertEqual(meta["frame-1.json"]["lines"], 40)
+
+    def test_the_picture_is_as_large_as_a_normal_one(self):
+        passes = [dict(p, pixels=[942, 4432]) for p in PASSES]
+        code, files, meta, head = self.run_it(passes)
+        width = 40 - 24  # less the 24 lines of the colour rows
+        self.assertEqual(head, tiff.header(width, 3490, 3600)[:len(head)])
+        self.assertEqual(files["frame-1.tif"], len(tiff.header(width, 3490, 3600)) + width * 3490 * 6)
 
 
 if __name__ == "__main__":

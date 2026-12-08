@@ -16,6 +16,14 @@ What no run has had yet: the lines without the motor at speed 1 (64 lines of
 pass at speed 1 longer than 1600 lines or at a longer line period, and `quit`
 right after the registers of speed 2 are written back.
 
+`WideFramePasses` is the scan frame by frame (of135/framescan.py) made the
+same way: one calibration, the dark lines once for every exposure of the plan,
+the open light once, then per frame the fast move, the pass and the chip's
+return, and the registers of speed 2 at the end. Forward passes with the
+chip's return only: a pass backwards would see the two rows in the other
+order. Not run on the scanner; of135/speedtest.py ran one such pass of 1600
+lines.
+
 The chip's shading table has 5184 entries, and where it would keep one of
 twice the length is not known. So nothing is uploaded and every scan is read
 with scan mode 03 (no shading): 64 dark lines at the vendor's line period, 64
@@ -38,6 +46,7 @@ import time
 
 from . import afe, session
 from .calibrate import PAUSE_SETTLE, STATUS_IDLE
+from .framescan import FramePasses
 from .scan import FLAT, LINEDARK, LPERIOD, PAUSE_LAMP_DARK, QUARTER, Scan
 from .sequence import REG_STATUS
 from .speedtest import REG32_SPEED1, REG32_SPEED2, SPEED2_BACK, WIDE
@@ -54,42 +63,24 @@ def dark_name(exposure: int) -> str:
     return DARK if exposure == 1 else "%s, exposure %d" % (DARK, exposure)
 
 
-class WideScan(Scan):
+class Wide:
+    """What a pass at sensor speed 1 has in place of the shading tables;
+    mixed into scan.Scan and framescan.FramePasses."""
     pass_mode = 0x03
     pass_swap = WIDE
     pass_line_bytes = LINE_BYTES
     still_registers = STILL
     still_bytes = STILL_LINES * LINE_BYTES
 
-    def __init__(self, io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
-                 step_select: int = QUARTER, levels=FLAT, exposure: int = 1, dpi: int = 3600, after_pass: bool = False):
-        """As scan.Scan; `sink` gets lines of 62208 bytes, as the sensor gives
-        them. `levels` may not be None (the vendor's)."""
-        if levels is None:
-            raise ValueError("a pass at sensor speed 1 needs levels that keep the white lines below full scale")
-        if dpi not in DPIS:
-            raise ValueError(f"a pass at sensor speed 1 is made at {DPIS} lines per inch")
-        super().__init__(io, sink, sleep, clock, lamp_on, step_select, levels, exposure, dpi, after_pass)
-        self.sensor_speed = 1
-
-    def steps(self) -> dict:
-        self._setup()
-        result = self._front_end()
-        offsets = [afe.adjust_offset(o, LINEDARK, d) for o, d in zip(result["offsets"], result["dac_diff"])]
-        result.update(self._references(offsets))
-        result.update(self._pass())
-        result.update(self._return())
-        self._to_speed2()
-        return {**result, "lines": self.lines, "blocks": self.blocks, "status": self.status}
-
     def _references(self, offsets) -> dict:
-        """The dark lines and the lines of open light, the holder at the home
-        sensor and motor power off. Leaves the lamp on and the offsets set."""
+        """The dark lines, once for every line period of the run, and the
+        lines of open light, the holder at the home sensor and motor power
+        off. Leaves the lamp on and the offsets set."""
         self.where = "lamp off"
         self.text("003=20")
         self.sleep(PAUSE_LAMP_DARK)
         seconds = {}
-        for n in sorted({1, self.exposure}):
+        for n in sorted({1} | self.dark_exposures):
             _, seconds[n] = self._still_lines(dark_name(n), LPERIOD * n, offsets, STATUS_IDLE)
         self.where = "lamp on"
         self.text("003=30")
@@ -106,10 +97,64 @@ class WideScan(Scan):
         self.sensor_speed = 2
 
 
-def info(run: WideScan) -> dict:
-    """What of135/picture/wide.py needs to know of a pass."""
+def pass_offsets(result: dict) -> list:
+    return [afe.adjust_offset(o, LINEDARK, d) for o, d in zip(result["offsets"], result["dac_diff"])]
+
+
+class WideScan(Wide, Scan):
+    def __init__(self, io, sink, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
+                 step_select: int = QUARTER, levels=FLAT, exposure: int = 1, dpi: int = 3600, after_pass: bool = False):
+        """As scan.Scan; `sink` gets lines of 62208 bytes, as the sensor gives
+        them. `levels` may not be None (the vendor's)."""
+        if levels is None:
+            raise ValueError("a pass at sensor speed 1 needs levels that keep the white lines below full scale")
+        if dpi not in DPIS:
+            raise ValueError(f"a pass at sensor speed 1 is made at {DPIS} lines per inch")
+        super().__init__(io, sink, sleep, clock, lamp_on, step_select, levels, exposure, dpi, after_pass)
+        self.sensor_speed = 1
+
+    def steps(self) -> dict:
+        self._setup()
+        result = self._front_end()
+        result.update(self._references(pass_offsets(result)))
+        result.update(self._pass())
+        result.update(self._return())
+        self._to_speed2()
+        return {**result, "lines": self.lines, "blocks": self.blocks, "status": self.status}
+
+
+class WideFramePasses(Wide, FramePasses):
+    def __init__(self, io, sink, passes, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
+                 after_pass: bool = False):
+        """As framescan.FramePasses; `sink(number, data)` gets lines of 62208
+        bytes."""
+        if any(p.get(key) for p in passes for key in ("reverse", "stay", "here")):
+            raise ValueError("at sensor speed 1 a frame's pass runs forward and the chip brings the holder back")
+        super().__init__(io, sink, passes, sleep, clock, lamp_on, after_pass)
+        self.sensor_speed = 1
+
+    def _prepare(self, result: dict) -> dict:
+        return self._references(pass_offsets(result))
+
+    def _table_for(self, exposure: int, result: dict) -> None:
+        pass
+
+    def _finish(self) -> None:
+        self._to_speed2()
+
+
+def info(run) -> dict:
+    """What of135/picture/wide.py needs to know of a run: the files of the
+    still lines and the counts open light at the vendor's line period is
+    brought to, per channel. At the top those of the run's own exposure, under
+    "by_exposure" those of every exposure it has dark lines for (a scan frame
+    by frame)."""
+    base = run.pixel_gain if isinstance(run, FramePasses) else None
+    by = {
+        str(n): {"dark": dark_name(n), "targets": [g // n for g in base] if base else list(run.pixel_gain)}
+        for n in sorted({1} | run.dark_exposures) if base or n == run.exposure
+    }
     return {
         "line_pixels": LINE_PIXELS, "dpi": run.dpi, "exposure": run.exposure, "still_lines": STILL_LINES,
-        "targets": list(run.pixel_gain),  # counts open light at the vendor's line period is brought to, per channel
-        "dark": dark_name(run.exposure), "dark_white": DARK, "white": WHITE,
+        **by[str(run.exposure)], "dark_white": DARK, "white": WHITE, "by_exposure": by,
     }

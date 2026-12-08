@@ -121,6 +121,7 @@ class ScanOptions(NamedTuple):
     dpi: int = 3600
     after_pass: bool = False
     sensor_speed: int = 2  # 1: of135/widescan.py, lines of 10368 pixels in sensor.raw
+    motor_current: int | None = None  # a trial: Scan.pass_current
 
 
 class Driver:
@@ -313,6 +314,7 @@ class Driver:
                 run = (self._wide_class if wide else self._scan_class)(io, sink, sleep=self._sleep, clock=self._clock, lamp_on=reg03 == 0x30,
                                        step_select=options.step_select, levels=options.levels,
                                        exposure=options.exposure, dpi=options.dpi, after_pass=options.after_pass)
+                run.pass_current = options.motor_current
                 try:
                     r = run.run()
                 except Aborted as e:

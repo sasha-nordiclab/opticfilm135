@@ -69,11 +69,16 @@ def corrected(sensor: np.ndarray, y0: int, y1: int, dark: np.ndarray, gain: np.n
     return np.clip(np.rint((block - dark) * gain), 0, 65535).astype("<u2")
 
 
-def develop(directory: Path, report=print) -> Path:
+def develop(directory: Path, report=print, sensor: str = "sensor.raw", out: str = "pass.raw",
+            exposure: int | None = None) -> Path:
     """Write pass.raw and pass.json into `directory` from its sensor.raw,
-    sensor.json and the still lines; returns the path of pass.raw."""
+    sensor.json and the still lines; returns the path of pass.raw. For a pass
+    of a scan frame by frame: its file `sensor`, the file to write, `out`
+    (with its .json beside it) and its `exposure`."""
     directory = Path(directory)
     info = json.loads((directory / "sensor.json").read_text())
+    if exposure is not None:
+        info.update(info["by_exposure"][str(exposure)])
     pixels = info["line_pixels"]
 
     def still(key: str) -> np.ndarray:
@@ -81,13 +86,13 @@ def develop(directory: Path, report=print) -> Path:
 
     dark = still("dark").astype(np.float32)
     gain = table(still("dark_white"), still("white"), info["targets"])
-    sensor = lines_of(np.memmap(directory / "sensor.raw", dtype="<u2", mode="r"), pixels)
+    sensor = lines_of(np.memmap(directory / sensor, dtype="<u2", mode="r"), pixels)
     distance = row_distance(info["dpi"])
-    path = directory / "pass.raw"
+    path = directory / out
     with open(path, "wb") as f:
         for y0 in range(0, len(sensor), CHUNK):
             f.write(corrected(sensor, y0, min(y0 + CHUNK, len(sensor)), dark, gain, distance).tobytes())
-    (directory / "pass.json").write_text(json.dumps(
+    path.with_suffix(".json").write_text(json.dumps(
         {"line_pixels": pixels, "dpi": info["dpi"], "lines": len(sensor), "row_distance": distance}, indent=1))
     report(f"{path}: {len(sensor)} lines of {pixels} pixels, the rows {distance} lines apart brought together")
     return path

@@ -177,5 +177,49 @@ class Develop(unittest.TestCase):
             self.assertEqual(int(got[1, 1].max()), 0)
 
 
+class DevelopByExposure(unittest.TestCase):
+    """Two passes of a scan frame by frame: their own dark file and targets."""
+
+    def directory(self):
+        d = tempfile.TemporaryDirectory()
+        out = Path(d.name)
+        by = {"1": {"dark": "dark lines", "targets": [40000.0, 30000.0, 20000.0]},
+              "2": {"dark": "dark lines, exposure 2", "targets": [20000.0, 15000.0, 10000.0]}}
+        info = {"line_pixels": PIXELS, "dpi": 3600, "exposure": 1, "still_lines": STILL, "dark_white": "dark lines",
+                "white": "white lines", "by_exposure": by, **by["1"]}
+        (out / "sensor.json").write_text(json.dumps(info))
+        for name, level in (("dark lines", 100), ("dark lines, exposure 2", 300), ("white lines", 20100)):
+            block = np.full((STILL, PIXELS, 3), level, dtype="<u2")
+            (out / wide.file_name(name)).write_bytes(block.tobytes())
+        sensor = np.full((6, PIXELS, 3), 10300, dtype="<u2")
+        (out / "frame-1-sensor.raw").write_bytes(sensor.tobytes())
+        (out / "frame-2-sensor.raw").write_bytes(sensor.tobytes())
+        return d, out
+
+    def test_the_dark_file_and_the_targets_of_the_exposure(self):
+        d, out = self.directory()
+        with d:
+            said = []
+            path = wide.develop(out, said.append, sensor="frame-2-sensor.raw", out="frame-2.raw", exposure=2)
+            self.assertEqual(path, out / "frame-2.raw")
+            self.assertEqual(path.stat().st_size, 6 * PIXELS * 6)
+            meta = json.loads((out / "frame-2.json").read_text())
+            self.assertEqual(meta, {"line_pixels": PIXELS, "dpi": 3600, "lines": 6, "row_distance": 2})
+            self.assertFalse((out / "pass.raw").exists() or (out / "pass.json").exists())
+            self.assertIn("frame-2.raw", said[0])
+            # dark 300, open light 20100 - 100 -> targets 20000, 15000, 10000: gain 1, the signal 10000 stays
+            got = np.fromfile(path, dtype="<u2").reshape(6, PIXELS, 3)
+            self.assertTrue(np.all(got[2:4, 4] == [10000, 7500, 5000]), got[2, 4])
+
+    def test_another_exposure_takes_the_other_dark_file(self):
+        d, out = self.directory()
+        with d:
+            wide.develop(out, lambda s: None, sensor="frame-1-sensor.raw", out="frame-1.raw", exposure=1)
+            got = np.fromfile(out / "frame-1.raw", dtype="<u2").reshape(6, PIXELS, 3)
+            # dark 100: signal 10200 against 20000 of light, targets 40000, 30000, 20000
+            self.assertTrue(np.all(got[2:4, 4] == [20400, 15300, 10200]), got[2, 4])
+            self.assertTrue((out / "frame-1.json").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

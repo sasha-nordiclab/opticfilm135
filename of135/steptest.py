@@ -27,6 +27,16 @@ the motor stop is sent.
 Run on the scanner 2026-12-07, half then quarter: forward 5.082 and 5.061 s,
 the sensor back after 0.442 and 0.444 s. Twice the steps in the same time
 over the same distance: the scanner does quarter steps.
+
+Two more things to hear, written 2026-12-08 at the owner's wish and not run:
+`eighth` (reg 0xa0 = 19, step select 3: four times the steps at a quarter of
+the period; whether the motor driver on the board does eighth steps is not
+known, and if it does not the move goes further than 6.35 mm, 25.4 mm at the
+most) and `current` 0 to 3: bits 2-3 of reg 0x3b (VRMOVE, the reference
+voltage of fast moves, which this move is) for the forward move only, ff
+written back before the move home. The vendor's is 3; which value is less
+current is not known. With too little the motor loses steps and the move ends
+short, which the time of the move home shows.
 """
 
 from __future__ import annotations
@@ -41,8 +51,9 @@ from .sequence import (
     Aborted,
 )
 
-HALF, QUARTER = 1, 2             # step select values (reg 0xa0 bits 3-5 for fast moves)
-REG_A0 = {HALF: 0x09, QUARTER: 0x11}
+HALF, QUARTER, EIGHTH = 1, 2, 3  # step select values (reg 0xa0 bits 3-5 for fast moves)
+REG_A0 = {HALF: 0x09, QUARTER: 0x11, EIGHTH: 0x19}
+REG_CURRENT, CURRENT_FULL = 0x3B, 0xFF  # bits 2-3: VRMOVE
 HALF_STEPS = 1800                # 6.35 mm at 7200 half steps per inch
 RAMP_STEPS = 255                 # at each end, off the feed length (reg 0xae/0xaf = 00ff)
 TICK_NS = 250                    # before a scan is set up
@@ -78,11 +89,14 @@ def after_load_problem(state: tuple, reg03: int, status: int) -> str | None:
 
 
 class StepTest(Load):
-    def __init__(self, io, step_select: int, sleep=time.sleep, clock=time.monotonic):
+    def __init__(self, io, step_select: int, sleep=time.sleep, clock=time.monotonic, current: int | None = None):
         if step_select not in REG_A0:
-            raise ValueError("step select must be 1 (half) or 2 (quarter)")
+            raise ValueError("step select must be 1 (half), 2 (quarter) or 3 (eighth)")
+        if current is not None and current not in (0, 1, 2, 3):
+            raise ValueError("current is 0 to 3")
         super().__init__(io, sleep, clock)
         self.step_select = step_select
+        self.current = current
 
     def steps(self) -> dict:
         self.expect(REG_STATUS, STATUS_IDLE)
@@ -101,12 +115,20 @@ class StepTest(Load):
 
     def _slow_forward(self) -> None:
         self.where = "trial, forward"
+        if self.current is not None:
+            self.expect(REG_CURRENT, CURRENT_FULL)
         self.write((0xA0, REG_A0[self.step_select]))
         self.write((0x02, 0x18), (0xAE, 0x00), (0xAF, 0xFF), *_steps(feed_steps(self.step_select)))
         data = motor_tables.pack(table(self.step_select))
         for address in TABLE_ADDRESSES:
             self.upload(address, data)
-        status, self.forward_seconds = self.run_motor(TIME_LIMIT_SECONDS)
+        try:
+            if self.current is not None:
+                self.write((REG_CURRENT, CURRENT_FULL & ~0x0C | self.current << 2))
+            status, self.forward_seconds = self.run_motor(TIME_LIMIT_SECONDS)
+        finally:
+            if self.current is not None:
+                self.write((REG_CURRENT, CURRENT_FULL))
         self.sleep(PAUSE_AFTER_STOP)
         self.write((0xA0, REG_A0[HALF]))
         done = PWRBIT | BUFEMPTY | FEEDFSH | SCANFSH  # 0xf0: feed finished, sensor bit clear
@@ -120,5 +142,5 @@ class StepTest(Load):
         self.expect(REG_STATUS, done)
 
 
-def step_test(io, step_select: int, sleep=time.sleep, clock=time.monotonic) -> dict:
-    return StepTest(io, step_select, sleep, clock).run()
+def step_test(io, step_select: int, sleep=time.sleep, clock=time.monotonic, current: int | None = None) -> dict:
+    return StepTest(io, step_select, sleep, clock, current).run()
