@@ -2575,6 +2575,40 @@ be tried on it by reading alone, a single white line with motor power off, as
 `calibrate --channel-exposure` is; it is not written. Reg 0x90 with `TGMODE`
 0 is not worth a trial if it is the infrared lamp's.
 
+### The infrared bit of the 135i on the 135 (trial of 2026-12-08)
+
+Asked by the author: the 135 turned out to have the second row of pixels the
+vendor never reads, so does it have the infrared lamp too? The driver of the
+135i switches infrared in `CScan::Calibration` with two things only: the lamp
+off (`CAsic::_LAMPPWR`) and bit 5 of reg 0x32 set (`IRMASK` 0x32, 0x20, 0x20).
+
+Two trials on the 135, after the holder load, motor power off throughout
+(scripts of the day, not in the repository; the blocks are in
+`local/captures/irline-20261208` and `irline2-20261208`): the front-end
+calibration as always (gain codes 27, 11, 21, white 31100, 41700, 35100), the
+lamp off, then blocks of 128 lines read as the dark lines are
+(`Scan._still_lines`), reg 0x32 put back to 9d after the blocks with the bit.
+
+| block | red | green | blue |
+|---|---|---|---|
+| dark | 566.8 | 676.4 | 696.5 |
+| reg 0x32 = bd | 566.7 | 676.4 | 696.6 |
+| dark again | 566.9 | 676.6 | 696.8 |
+| second run: dark | 569.8 | 678.3 | 698.5 |
+| reg 0x32 = bd, reg 0x90-0x92 = 00 2a f8 (the 135i's `EXPB`, `TGMODE` 0) | 570.0 | 678.4 | 698.7 |
+| reg 0x32 = bd, reg 0x8a-0x92 = 00 2a f8 three times | 570.3 | 679.0 | 698.7 |
+| dark again | 569.9 | 679.1 | 698.7 |
+
+The noise of a line is 35 to 44 counts, the blocks differ by less than a
+count, in every eighth of the line as well, and that much the dark level
+drifts between two dark blocks. Reg 0x101 read d8 with the bit set, as
+without it. Before that the bit was set once from the state after `start`
+(reg 0x32 9f to bf and back), nothing else changing.
+
+So what switches the infrared lamp of the 135i lights nothing the sensor of
+the 135 sees: no lamp, or none on that output of the chip. Which of the two
+cannot be told from the outside.
+
 ## Cold start, step by step
 
 `of135/start.py` is the vendor's start as code; `tests/test_start.py` runs it
