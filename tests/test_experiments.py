@@ -67,7 +67,7 @@ class PassesOverOneFrame(unittest.TestCase):
         self.assertEqual(set(scan.scan_table(scan.QUARTER, 12)), {42000})  # a quarter step every 16.8 ms
         frametest.FrameTest(None, None, (12, 16))
         with self.assertRaises(ValueError):
-            frametest.FrameTest(None, None, (5,))
+            frametest.FrameTest(None, None, (17,))
         with self.assertRaises(ValueError):
             frametest.FrameTest(None, None, gains=(0, 0, 70))
         self.assertAlmostEqual(frametest.seconds(), 48 * 1600 * 0.0056)

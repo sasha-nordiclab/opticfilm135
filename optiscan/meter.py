@@ -100,6 +100,38 @@ def channel_exposures(peak) -> tuple[int, int, int]:
     return tuple(out)
 
 
+STEP_BETWEEN = 0.1  # exposures between the whole ones are given in these steps (scan.exposure_ticks)
+APART = 1.3         # a longer pass for a colour is worth its time only if it is this much longer than the one before
+
+
+def channel_limits(peak, most: float = max(CHANNEL_EXPOSURES)) -> tuple:
+    """Longest exposure each colour can take in a pass frame by frame, as a number between the whole ones (down to
+    STEP_BETWEEN, 1 to `most`): the thinnest place of the picture (`peak`, as for channel_exposures) has to stay
+    below HEADROOM of the pixel's well and of the converter's scale, whichever ends first."""
+    out = []
+    for c, v in enumerate(peak):
+        share = max(v, 1) / scan.FLAT[1][c]
+        well = HEADROOM * WELL / (share * OPEN_UNIT[c])
+        converter = HEADROOM * FULL_SCALE / (share * PASS_LINE_GAIN)
+        steps = int(min(well, converter) / STEP_BETWEEN + 1e-9)
+        out.append(min(most, max(1, round(steps * STEP_BETWEEN, 1))))
+    return tuple(int(e) if e == int(e) else e for e in out)
+
+
+def frame_plan(peak, most: float = max(scan.EXPOSURES)) -> dict:
+    """For a frame scanned on its own: "exposure", the longest all three colours can take (channel_limits, at
+    most `most`), and "sweep", the passes that give each colour its own light: that one, then one at the limit of
+    each colour that can take at least APART times the pass before (red runs full first on colour negative film,
+    so these are the passes for green and for blue)."""
+    limits = channel_limits(peak)
+    base = min(most, min(limits))
+    sweep = [base]
+    for e in sorted(set(limits)):
+        if e >= APART * sweep[-1]:
+            sweep.append(e)
+    return {"exposure": base, "limits": list(limits), "sweep": sweep}
+
+
 def sweep_exposures(per_channel) -> list[int]:
     """Exposures of the passes a frame gets: the distinct values, shortest
     first. The shortest keeps all three colours unclipped and is the

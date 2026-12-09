@@ -88,6 +88,19 @@ def clean(settings: dict | None) -> dict:
     return s
 
 
+def mono(settings: dict) -> dict:
+    """Cleaned settings as a black and white film takes them: no colour left in the picture and none of the colour
+    corrections applied (the frame's cmy, the cmy of the ranges, the curves of the colours). Tone settings stay."""
+    s = copy.deepcopy(settings)
+    s["saturation"] = 0.0
+    s["cmy"] = [0.0, 0.0, 0.0]
+    for r in s["ranges"].values():
+        r["cmy"] = [0.0, 0.0, 0.0]
+    for c in CURVES[1:]:
+        s["curves"][c] = [[0.0, 0.0], [1.0, 1.0]]
+    return s
+
+
 def _num(v, default=0.0) -> float:
     try:
         v = float(v)

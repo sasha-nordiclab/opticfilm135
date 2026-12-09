@@ -180,6 +180,19 @@ def _numbers(text: str) -> tuple:
         raise argparse.ArgumentTypeError("whole numbers with commas between, e.g. 2,2,4,4")
 
 
+def _exposure(text: str):
+    """An exposure of the command line: 2, or a number in between as 2.5."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("a number, e.g. 2 or 2.5")
+    return int(value) if value == int(value) else value
+
+
+def _exposures(text: str) -> tuple:
+    return tuple(_exposure(v) for v in text.split(","))
+
+
 def _triple(text: str) -> tuple:
     values = _numbers(text)
     if len(values) != 3:
@@ -433,13 +446,13 @@ def run_scan_frames(io: UsbIo, out: Path, passes: list, after_pass: bool = False
     (out / "passes.json").write_text(json.dumps({"passes": passes, "done": r["passes"], **levels}, indent=1) + "\n")
     for number, (p, d) in enumerate(zip(passes, r["passes"]), 1):
         if p.get("here") or p.get("stay") or p.get("reverse"):  # optiscan/backtest.py's passes
-            print("frame %d: exposure %d, %s, %s, pass %.1f s, %s" % (
+            print("frame %d: exposure %g, %s, %s, pass %.1f s, %s" % (
                 number, p["exposure"], "backwards" if p.get("reverse") else "forwards",
                 "from where the pass before stopped" if p.get("here") else "move %.1f s" % d["move_seconds"], d["pass_seconds"],
                 "stopped after %.1f s with reg 0x101 = %02x" % (d["stop_seconds"], d["status_after"]) if p.get("stay")
                 else "holder back %.1f s after the last data" % d["return_seconds"]))
         else:
-            print("frame %d: exposure %d, move %.1f s, pass %.1f s, holder back %.1f s after the last data"
+            print("frame %d: exposure %g, move %.1f s, pass %.1f s, holder back %.1f s after the last data"
                   % (number, p["exposure"], d["move_seconds"], d["pass_seconds"], d["return_seconds"]))
         if wide_run:
             wide.develop(out, sensor=raw_name % number, out=f"frame-{number}.raw", exposure=p["exposure"])
@@ -645,7 +658,7 @@ def _dark_report(r: dict) -> None:
     base = mean(r["dark"])
     for n, seconds in r["dark_seconds"].items():
         rise = ", ".join("%+.1f" % (a - b) for a, b in zip(mean(r["dark_by_exposure"][n]), base))
-        print("dark lines at exposure %d: %s counts against exposure 1 (red, green, blue), scan %.2f s (%.2f if the line period held)"
+        print("dark lines at exposure %g: %s counts against exposure 1 (red, green, blue), scan %.2f s (%.2f if the line period held)"
               % (n, rise, seconds, 0.7168 * n))
 
 
@@ -792,7 +805,7 @@ def _main(argv: list[str] | None = None) -> int:
     sc.add_argument("--motor-current", type=int, choices=(0, 1, 2, 3), help="a trial, not run in a pass (in short moves the current made no audible difference): the motor's reference voltage during the pass (reg 0x3b bits 6-7; the vendor's is 3, which end is less current is not known); a whole pass only")
     sc.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move after the scan")
     sc.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them (default: white lines kept below full scale, so that the scanner evens out the light across the film)")
-    sc.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
+    sc.add_argument("--exposure", type=_exposure, help="exposure of a line in the pass, in units of the vendor's, 1 to 8, also in between as 2.5 (a number in between has not been run on the scanner) (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
     sc.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="lines per inch along the holder (default 3600). Below it the pass is made in half steps, faster: 300 dpi is a pass of 17 s at exposure 1. 7200: twice the lines, twice the time, the pictures average two lines. Not a setting seen in a recording of the vendor's program")
     sc.add_argument("--sensor-speed", type=int, choices=(1, 2), default=2, help="1 reads 10368 pixels a line, 7200 per inch across, in a pass that is not the vendor's mode and has not run on the scanner yet; only with --dpi 3600 or 7200 (pass.raw gets lines of 10368 pixels, pass.json says so); with --plan the scan frame by frame at 10368 pixels, forward passes only. 2 is the vendor's 5184")
     sc.add_argument("--open-light", action="store_true", help="for a pass over an empty holder: open light brought to 3/4 of full scale instead of above it (not a vendor setting)")
@@ -817,7 +830,7 @@ def _main(argv: list[str] | None = None) -> int:
     se.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
     se.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: eighth steps, a quieter motor)")
     se.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them")
-    se.add_argument("--exposure", type=int, choices=scan.EXPOSURES, help="exposure of a line in the pass, in units of the vendor's (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
+    se.add_argument("--exposure", type=_exposure, help="exposure of a line in the pass, in units of the vendor's, 1 to 8, also in between as 2.5 (a number in between has not been run on the scanner) (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
     se.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lies in the holder the other side up (the .raw files stay as scanned)")
     se.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="resolution of the pictures (default 3600); below it the pass is made in half steps, faster")
     sub.add_parser("quit", help="the vendor's quit after a scan (one holder move, standby)")
@@ -829,7 +842,7 @@ def _main(argv: list[str] | None = None) -> int:
     sw.add_argument("--periods", type=_numbers, default=sweep.PERIODS, help="line periods in per cent of the vendor's (default 100,125,150,175,200,250)")
     sw.add_argument("--out", type=Path, help="directory for the blocks (default local/captures/sweep-<time>)")
     ft = sub.add_parser("frametest", help="trial, not a vendor sequence, run on the scanner once: the start of the first frame scanned several times with different exposures at fixed gain codes, after load (moves the holder), then the holder comes out")
-    ft.add_argument("--exposures", type=_numbers, default=frametest.DEFAULT, help="exposure of each pass in units of the vendor's, from %s; the same twice gives the noise (default %s)" % (frametest.EXPOSURES, ",".join(map(str, frametest.DEFAULT))))
+    ft.add_argument("--exposures", type=_exposures, default=frametest.DEFAULT, help="exposure of each pass in units of the vendor's, from %s; the same twice gives the noise (default %s)" % (frametest.EXPOSURES, ",".join(map(str, frametest.DEFAULT))))
     ft.add_argument("--gains", type=_triple, default=frametest.UNIT_GAIN, metavar="R,G,B", help="gain codes, 0 to 63 (default 0,0,0: unit gain)")
     ft.add_argument("--first-line", type=int, default=frametest.FIRST_LINE, help="first line of the passes, counted in a whole pass at 3600 dpi (default %d)" % frametest.FIRST_LINE)
     ft.add_argument("--lines", type=int, default=frametest.LINES, help="lines of each pass (default %d; a whole frame is 5549)" % frametest.LINES)
@@ -891,6 +904,8 @@ def _main(argv: list[str] | None = None) -> int:
             parser.error("--exposure above 1 goes with the default levels only")
         if args.exposure is None:
             args.exposure = 1 if other_levels else scan.EXPOSURE
+        if not scan.exposure_allowed(args.exposure):
+            parser.error("--exposure: a number from 1 to %d" % max(scan.EXPOSURES))
         if args.dpi > 3600 and args.half_steps:
             parser.error("--dpi 7200 is not made in half steps")
 
@@ -950,7 +965,7 @@ def _main(argv: list[str] | None = None) -> int:
                 passes = plan_sweeps(args.plan, wanted, args.frames, args.ultra, args.repeat)
                 return run_scan_per_channel(io, out, passes, args.after_pass, args.keep, mirror)
             if args.plan:
-                wanted = [int(e) for e in args.exposures.split(",")] if args.exposures else None
+                wanted = list(_exposures(args.exposures)) if args.exposures else None
                 passes = plan_passes(args.plan, wanted)
                 more = {"sensor_speed": 1} if args.sensor_speed == 1 else {}
                 return (run_scan_frames if args.keep else run_scan_frames_and_eject)(io, out, passes, args.after_pass, mirror=mirror, **more)

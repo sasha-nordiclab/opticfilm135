@@ -63,7 +63,7 @@ from __future__ import annotations
 import time
 
 from . import moves, session, shading
-from .scan import _HALF_SCALE, DEFAULT_STEPS, EXPOSURES, FLAT, Scan
+from .scan import _HALF_SCALE, DEFAULT_STEPS, EXPOSURES, FLAT, Scan, divided, exposure_allowed
 from .sequence import BUFEMPTY, FEEDFSH, LAMP, LOADER, MOTORENB, PAUSE_AFTER_STOP, PWRBIT, REG_STATUS, SCANFSH, Aborted
 
 RAMP_STEPS = moves.VENDOR_RAMP  # at each end of a fast move, in the vendor's half steps (moves.feed scales both)
@@ -105,8 +105,8 @@ class FramePasses(Scan):
                     raise ValueError("a backward pass must lie within lines %d to %d of the whole pass" % (LEAST_FIRST_LINE, end))
             elif p["lines"] < 1 or p["first_line"] + p["lines"] > end:
                 raise ValueError("a frame's pass must lie within the whole pass of %d lines" % end)
-            if p["exposure"] not in self.exposures:
-                raise ValueError(f"exposure must be one of {self.exposures}")
+            if not exposure_allowed(p["exposure"], self.exposures):
+                raise ValueError(f"exposure must be between 1 and {max(self.exposures)}")
         previous = None
         for n, p in enumerate(self.passes):
             here, stay = p.get("here", False), p.get("stay", False)
@@ -171,8 +171,8 @@ class FramePasses(Scan):
 
     def _table_for(self, exposure: int, result: dict) -> None:
         if exposure != self.loaded:
-            self.where = "shading table for exposure %d" % exposure
-            level = tuple(g // exposure for g in FLAT[1])
+            self.where = "shading table for exposure %g" % exposure
+            level = divided(FLAT[1], exposure)
             self._upload_shading(shading.final_entries(result["dark_by_exposure"][exposure], result["white_lines"], level))
             self.loaded = exposure
 

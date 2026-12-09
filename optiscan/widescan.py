@@ -47,7 +47,7 @@ import time
 from . import afe, session
 from .calibrate import PAUSE_SETTLE, STATUS_IDLE
 from .framescan import FramePasses
-from .scan import DEFAULT_STEPS, FLAT, LINEDARK, LPERIOD, PAUSE_LAMP_DARK, Scan
+from .scan import DEFAULT_STEPS, FLAT, LINEDARK, LPERIOD, PAUSE_LAMP_DARK, Scan, divided, exposure_ticks
 from .sequence import REG_STATUS
 from .speedtest import REG32_SPEED1, REG32_SPEED2, SPEED2_BACK, WIDE
 
@@ -60,7 +60,7 @@ DARK, WHITE = "dark lines", "white lines"
 
 
 def dark_name(exposure: int) -> str:
-    return DARK if exposure == 1 else "%s, exposure %d" % (DARK, exposure)
+    return DARK if exposure == 1 else "%s, exposure %g" % (DARK, exposure)
 
 
 class Wide:
@@ -81,7 +81,7 @@ class Wide:
         self.sleep(PAUSE_LAMP_DARK)
         seconds = {}
         for n in sorted({1} | self.dark_exposures):
-            _, seconds[n] = self._still_lines(dark_name(n), LPERIOD * n, offsets, STATUS_IDLE)
+            _, seconds[n] = self._still_lines(dark_name(n), exposure_ticks(n), offsets, STATUS_IDLE)
         self.where = "lamp on"
         self.text("003=30")
         self.expect(REG_STATUS, self.lit)
@@ -151,7 +151,7 @@ def info(run) -> dict:
     by frame)."""
     base = run.pixel_gain if isinstance(run, FramePasses) else None
     by = {
-        str(n): {"dark": dark_name(n), "targets": [g // n for g in base] if base else list(run.pixel_gain)}
+        str(n): {"dark": dark_name(n), "targets": list(divided(base, n)) if base else list(run.pixel_gain)}
         for n in sorted({1} | run.dark_exposures) if base or n == run.exposure
     }
     return {

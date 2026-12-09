@@ -43,7 +43,7 @@ from __future__ import annotations
 import time
 
 from . import afe, motor_tables, moves, session, shading
-from .calibrate import PAUSE_SETTLE, STATUS_IDLE, FrontEnd
+from .calibrate import PAUSE_SETTLE, SCANFSH, STATUS_IDLE, FrontEnd
 from .sequence import FEEDFSH, REG_STATUS, Aborted, Cancelled, Write
 
 LINEDARK = 0x300   # config: black level asked for the dark lines
@@ -81,6 +81,26 @@ MOTOR_DPI = 3600  # config MotorDPI: full steps per inch
 EXPOSURES = (1, 2, 3, 4, 6, 8)
 EXPOSURE = 2  # what the commands use unless told otherwise; the class below keeps the vendor's 1
 _HALF_SCALE = (0x8000, 0x8000, 0x8000)  # level of the gain codes for exposure 3 and 4
+# An exposure may also be a number in between (2.5): the line period is then the nearest multiple of PERIOD_STEP
+# ticks, which keeps the step period of the motor a whole number of ticks for a line (eighth steps at 3600 per
+# inch divide the line period by 8, at 7200 by 4), so the holder still moves exactly a line per line. The whole
+# exposures give the periods they always gave (14000 is 875 x 16). Not the vendor's, whose MultiExposure is whole.
+PERIOD_STEP = 16
+
+
+def exposure_ticks(exposure) -> int:
+    """The line period of a pass of `exposure`, in ticks."""
+    return round(LPERIOD * exposure / PERIOD_STEP) * PERIOD_STEP
+
+
+def exposure_allowed(exposure, known=EXPOSURES) -> bool:
+    """One of `known`, or any number between 1 and the longest of them."""
+    return isinstance(exposure, (int, float)) and not isinstance(exposure, bool) and (exposure in known or 1 <= exposure <= max(known))
+
+
+def divided(levels, exposure) -> tuple:
+    """Levels of a shading table for a pass of `exposure`: divided by it (by the line period it really gets)."""
+    return tuple(g * LPERIOD // exposure_ticks(exposure) for g in levels)
 
 
 def line_period(ticks: int) -> str:
@@ -106,7 +126,7 @@ def pass_registers(table, exposure: int, dpi: int = 3600, lines: int | None = No
     """session.PASS with the line period, step count and buffer select of a
     longer exposure, and the line count of another resolution along the
     holder or of a part of it (`lines`)."""
-    lperiod, steps = LPERIOD * exposure, step_count(table)
+    lperiod, steps = exposure_ticks(exposure), step_count(table)
     swap = {
         "025=00 026=8d 027=7b": "025=%02x 026=%02x 027=%02x" % tuple((lines or session.pass_lines(dpi)).to_bytes(3, "big")),
         "07d=00 07e=36 07f=b0": "07d=%02x 07e=%02x 07f=%02x" % tuple(lperiod.to_bytes(3, "big")),
@@ -131,7 +151,7 @@ def scan_table(step_select: int, exposure: int = 1, dpi: int = 3600) -> tuple:
     period that moves the holder one line of `dpi` per line period."""
     return motor_tables.curve_table(
         TICK_NS, fast=False, step_select=step_select,
-        slowest_period=LPERIOD * exposure * dpi // (MOTOR_DPI << step_select),
+        slowest_period=exposure_ticks(exposure) * dpi // (MOTOR_DPI << step_select),
     )
 
 
@@ -142,11 +162,14 @@ def ramp_lag(dpi: int, exposure: int = 1) -> float:
     out from the scan table, not measured."""
     table = scan_table(HALF, exposure, dpi)
     steps = step_count(table)
-    return sum(table[:steps]) / (LPERIOD * exposure) - steps * dpi / (MOTOR_DPI << HALF)
+    return sum(table[:steps]) / exposure_ticks(exposure) - steps * dpi / (MOTOR_DPI << HALF)
 
 
 PAUSE_AFTER_RETURN = 0.52
 STATUS_BACK = STATUS_IDLE | FEEDFSH  # 0xf8
+# After a pass ended early the holder is back at the home sensor with the "scan finished" bit clear: 0xe8, and reg 0x33
+# reads 2e for 0e (seen once on the scanner, 2026-12-09, a pass cancelled after 336 lines).
+STATUS_BACK_CUT = STATUS_BACK & ~SCANFSH
 
 
 def samples(data: bytes) -> list:
@@ -192,7 +215,8 @@ class Scan(FrontEnd):
         `levels`: OPEN_LIGHT, FLAT or None for the vendor's.
         `exposure`: line period of the pass in units of the vendor's; above 1
         only with `levels`, whose table level is divided by it, so that the
-        pictures stay as bright (1 to 4, 6, 8; above 2 not run). For film only: what lets through more than
+        pictures stay as bright (1 to 8, also in between, as 2.5: exposure_ticks; a number
+        in between has not been run on the scanner). For film only: what lets through more than
         about 1 / exposure of the open light is cut off. Above 1 the dark
         lines are taken a second time at the line period of the pass
         (_dark_lines; not the vendor's, not run)."""
@@ -201,8 +225,8 @@ class Scan(FrontEnd):
         super().__init__(io, sleep, clock, lamp_on, after_pass)
         self.step_select = step_select
         self.pixel_gain = shading.PIXELGAIN
-        if exposure not in EXPOSURES:
-            raise ValueError(f"exposure must be one of {EXPOSURES}")
+        if not exposure_allowed(exposure):
+            raise ValueError(f"exposure must be between 1 and {max(EXPOSURES)}")
         if exposure > 1 and levels is None:
             raise ValueError("a longer exposure needs levels that keep the white lines below full scale")
         self.exposure = exposure
@@ -225,7 +249,7 @@ class Scan(FrontEnd):
             self.pixel_dark = 0
             self.line_gain, self.pixel_gain = levels
         if exposure > 1:
-            self.pixel_gain = tuple(g // exposure for g in self.pixel_gain)
+            self.pixel_gain = divided(self.pixel_gain, exposure)
             if exposure > 2:
                 self.line_gain = _HALF_SCALE
         self.sink = sink
@@ -256,7 +280,7 @@ class Scan(FrontEnd):
         and all, with LPERIOD written after its registers and put back after
         the scan; nothing moves (reg 0x02 = 00). Returns the level and the
         seconds the scan took: 0.72 x exposure if LPERIOD times these lines."""
-        data, seconds = self._still_lines("dark lines, exposure %d" % exposure, LPERIOD * exposure, offsets, STATUS_IDLE)
+        data, seconds = self._still_lines("dark lines, exposure %g" % exposure, exposure_ticks(exposure), offsets, STATUS_IDLE)
         return shading.level(samples(data)), seconds
 
     def _still_lines(self, name: str, ticks: int, offsets, status_after: int) -> tuple[bytes, float]:
@@ -406,7 +430,7 @@ class Scan(FrontEnd):
             self.io.control_in(0x8E, 0x0018, 1)
             self.read(REG_STATUS)
             self.text("003=20", "001=22")
-            self._return()
+            self._return(cut=True)
         except Aborted as e:  # still the person's cancel, with what went wrong after it
             raise Cancelled(f"cancelled; {e}") from e
         except BaseException:
@@ -414,7 +438,10 @@ class Scan(FrontEnd):
             raise
         self.home = True
 
-    def _return(self) -> dict:
+    def _return(self, cut: bool = False) -> dict:
+        """Waits for the chip to bring the holder home. `cut`: the pass was ended early, and the status may read
+        STATUS_BACK_CUT."""
+        back = (STATUS_BACK, STATUS_BACK_CUT) if cut else (STATUS_BACK,)
         self.where = "holder coming back"
         t0 = self.data_end  # the chip turns the holder round when the last line is taken
         limit = RETURN_LIMIT_SECONDS if self.step_select == HALF else RETURN_LIMIT_QUARTER_SECONDS
@@ -425,12 +452,12 @@ class Scan(FrontEnd):
         seconds = self.clock() - t0
         self.read(0x100)
         self.sleep(0.013)
-        self.expect(REG_STATUS, STATUS_BACK)
+        self.expect(REG_STATUS, *back)
         self.sleep(PAUSE_AFTER_RETURN)
         self.read(0x06)
         self.where = "after the pass"
         self.text("002=30", *session.AFTER_MOVE)
-        self.expect(REG_STATUS, STATUS_BACK)
+        self.expect(REG_STATUS, *back)
         if self.step_select != HALF:
             self.write((0xA0, moves.reg_a0()))
         return {"return_seconds": seconds}

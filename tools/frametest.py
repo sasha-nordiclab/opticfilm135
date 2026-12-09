@@ -84,7 +84,7 @@ def main(argv) -> int:
     info = json.loads((out / "passes.json").read_text())
     exposures = [p["exposure"] for p in info["passes"]]
     passes = [load(out / f"frame-{n}.raw") for n in range(1, len(exposures) + 1)]
-    dark = {int(n): v for n, v in info["dark"].items()}
+    dark = {float(n): v for n, v in info["dark"].items()}  # an exposure may lie between the whole ones
     ceiling = lambda n: [(65535 - dark[n][c]) * info["table_level"][c] / n / max(info["white"][c], 1) for c in range(3)]
     print("gain codes %s, white lines %s, %d lines a pass" % (info["gains"], info["white"], passes[0].shape[0]))
 
@@ -109,7 +109,7 @@ def main(argv) -> int:
         level = [p[:, :, c][keep[c]].mean() / max(first[:, :, c][keep[c]].mean(), 1e-9) if keep[c].any() else float("nan")
                  for c in range(3)]
         cut_share[e] = [float(c.mean()) for c in cut]
-        print("%4d  %8d | %s | %s | %s" % (
+        print("%4d  %8g | %s | %s | %s" % (
             n, e, "  ".join("%6.0f" % t for t in top), "  ".join("%5.1f" % (100 * c.mean()) for c in cut),
             "  ".join("%5.3f" % v for v in level)))
     print()
@@ -136,7 +136,7 @@ def main(argv) -> int:
                 if zone == "dense" and cut_share[exposures[i]][c] <= MOST_CUT:
                     dense[c][exposures[i]] = noise
             cells.append("  ".join(row))
-        print("%d, %d  %8d | %s  %.4f / %.4f | %s | %s | %s" % (
+        print("%d, %d  %8g | %s  %.4f / %.4f | %s | %s | %s" % (
             i + 1, i + 2, exposures[i], best, there, unmoved, *cells))
     print()
     print("noise of the dense places against the exposure, where no more than %.1f %% of the channel is cut off;" % (100 * MOST_CUT))
@@ -147,10 +147,10 @@ def main(argv) -> int:
             print("%-5s  no pair of passes without cut-off" % name)
             continue
         first = min(dense[c])
-        steps = ["%d: %.2f %% (x sqrt %.2f)" % (e, n, dense[c][first] / n / np.sqrt(e / first)) for e, n in sorted(dense[c].items())]
+        steps = ["%g: %.2f %% (x sqrt %.2f)" % (e, n, dense[c][first] / n / np.sqrt(e / first)) for e, n in sorted(dense[c].items())]
         lowest = min(dense[c].values())
         enough = min(e for e, n in dense[c].items() if n <= lowest * WITHIN)
-        print("%-5s  %s -> exposure %d is within %d %% of the lowest noise" % (
+        print("%-5s  %s -> exposure %g is within %d %% of the lowest noise" % (
             name, ",  ".join(steps), enough, round(100 * (WITHIN - 1))))
     return 0
 

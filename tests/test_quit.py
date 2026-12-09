@@ -59,6 +59,14 @@ class StateCheck(unittest.TestCase):
         state = (0x22, 0x1C, 0x00, 0x00, 0xF7, 0x9D, 0x0E, 0xF0, 0xD8)
         self.assertIn("0x002 = 1c", quit.after_scan_problem(state))
 
+    def test_what_a_cancelled_pass_leaves_is_taken(self):
+        cut = {0x33: 0x2E, 0x101: 0xE8}  # the scanner, 2026-12-09: a pass cancelled after 336 lines, the holder back home
+        both = tuple(cut.get(reg, v) for reg, v in zip(quit.AFTER_SCAN_REGS, quit.AFTER_SCAN))
+        self.assertIsNone(quit.after_scan_problem(both))
+        for reg in cut:  # and either alone
+            self.assertIsNone(quit.after_scan_problem(tuple(cut[reg] if r == reg else v for r, v in zip(quit.AFTER_SCAN_REGS, quit.AFTER_SCAN))))
+        self.assertIn("0x101", quit.after_scan_problem((*quit.AFTER_SCAN[:-1], 0xD8)))  # anything else is still refused
+
     def test_running_motor_is_refused(self):
         state = (*quit.AFTER_SCAN[:-1], 0xF9)
         self.assertIn("motor", quit.after_scan_problem(state))

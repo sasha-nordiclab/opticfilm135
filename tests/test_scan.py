@@ -110,7 +110,7 @@ class LongExposure(unittest.TestCase):
         with self.assertRaises(ValueError):
             scan.Scan(None, None, exposure=2)
         with self.assertRaises(ValueError):
-            scan.Scan(None, None, levels=scan.FLAT, exposure=5)
+            scan.Scan(None, None, levels=scan.FLAT, exposure=9)
         self.assertEqual(scan.Scan(None, None, levels=scan.FLAT, exposure=3).line_gain, (0x8000,) * 3)
 
 
@@ -293,3 +293,31 @@ class MatchesRecordings(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExposureInBetween(unittest.TestCase):
+    """An exposure that is not a whole number (scan.exposure_ticks): not the vendor's."""
+
+    def test_whole_exposures_keep_their_line_periods(self):
+        for n in scan.EXPOSURES:
+            self.assertEqual(scan.exposure_ticks(n), scan.LPERIOD * n)
+            self.assertEqual(scan.divided(scan.FLAT[1], n), tuple(g // n for g in scan.FLAT[1]))
+
+    def test_the_holder_moves_a_whole_line_per_line(self):
+        for exposure in (1.1, 2.5, 3.3333, 4.2, 7.9):
+            ticks = scan.exposure_ticks(exposure)
+            self.assertLess(abs(ticks / scan.LPERIOD - exposure), scan.PERIOD_STEP / scan.LPERIOD)
+            for select, dpi in ((scan.HALF, 3600), (2, 3600), (3, 3600), (2, 7200), (3, 7200)):
+                table = scan.scan_table(select, exposure, dpi)
+                per_line = (scan.MOTOR_DPI << select) // dpi  # steps of the motor for a line
+                self.assertEqual(table[-1] * per_line, ticks, (exposure, select, dpi))
+
+    def test_the_registers_of_the_pass(self):
+        table = scan.scan_table(3, 2.5)
+        registers = " ".join(scan.pass_registers(table, 2.5))
+        self.assertIn("07d=%02x 07e=%02x 07f=%02x" % tuple((35008).to_bytes(3, "big")), registers)
+
+    def test_what_is_refused(self):
+        for bad in (0.5, 8.5, "2", True, None):
+            self.assertFalse(scan.exposure_allowed(bad), bad)
+        self.assertTrue(scan.exposure_allowed(12, (1, 12)))

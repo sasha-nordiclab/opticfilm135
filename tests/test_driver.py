@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from optiscan import __main__ as cli
-from optiscan import driver, load, models, quit, scan, session, widescan
+from optiscan import driver, framescan, load, models, quit, scan, session, widescan
 from optiscan.picture import wide
 from optiscan.sequence import Aborted, emergency_stop
 from optiscan.usbio import ScannerNotFound
@@ -285,7 +285,7 @@ class CancelInThePass(unittest.TestCase):
         self.assertFalse(any(t in sent for t in stop))  # the motor is left to the chip
         self.assertEqual(model.regs[0x01], 0x22)
         self.assertEqual(model.place, 0)
-        self.assertEqual(model.read_reg(0x101), scan.STATUS_BACK)
+        self.assertEqual(model.read_reg(0x101), scan.STATUS_BACK_CUT)  # "scan finished" stays clear after a pass ended early
 
     def test_a_holder_that_does_not_come_home_gets_the_motor_stop(self):
         model = ScanModel()
@@ -419,3 +419,47 @@ class Connecting(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FramesModel(ScanModel):
+    def __init__(self):
+        Model.__init__(self)
+        self.regs[0x33] = 0x0E
+        self.sent, self.reads = [], 0
+
+
+FRAME_PASSES = [{"first_line": 3338, "lines": 40, "exposure": 3}, {"first_line": 8714, "lines": 30, "exposure": 2}]
+
+
+class FrameByFrameThroughTheDriver(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.model, cls.events, cls.chunks = FramesModel(), [], []
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.out = Path(cls.directory.name)
+        d = driver.Driver.over(cls.model, report=cls.events.append, sleep=cls.model.sleep, clock=cls.model.clock)
+        cls.result = d.scan_frames(cls.out, FRAME_PASSES, on_data=lambda number, data: cls.chunks.append((number, len(data))))
+        cls.direct = FramesModel()
+        framescan.scan_frames(cls.direct, lambda number, data: None, FRAME_PASSES, sleep=cls.direct.sleep, clock=cls.direct.clock)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def test_sends_what_the_sequence_sends(self):
+        self.assertEqual(self.model.sent, self.direct.sent)
+
+    def test_a_file_for_each_frame(self):
+        sizes = [p["lines"] * session.LINE_BYTES for p in FRAME_PASSES]
+        self.assertEqual([(self.out / f"frame-{n}.raw").stat().st_size for n in (1, 2)], sizes)
+        self.assertEqual([sum(n for k, n in self.chunks if k == i) for i in (0, 1)], sizes)
+        self.assertEqual((self.result["lines"], self.result["of_lines"]), (70, 70))
+        self.assertEqual(json.loads((self.out / "passes.json").read_text())["passes"], FRAME_PASSES)
+        self.assertEqual([e["event"] for e in self.events if e["event"] != "data"], ["begin", "done"])
+
+    def test_a_plan_outside_the_pass_sends_nothing(self):
+        model = FramesModel()
+        d = driver.Driver.over(model, sleep=model.sleep, clock=model.clock)
+        with self.assertRaises(driver.Refused):
+            d.scan_frames(self.out / "no", [{"first_line": 3338, "lines": 99999, "exposure": 3}])
+        self.assertEqual(model.sent, [])

@@ -66,10 +66,15 @@ class Model:
                 self.start()
             else:
                 if reg == 0x01 and self.regs[0x01] & 0x01 and not v & 0x01 and self.data and self.regs[0x02] & 0x30 == 0x30:
-                    self.data, self.returning = 0, 3    # a pass ended early with AGOHOME (assumed; not seen on the scanner)
+                    self.data, self.returning = 0, 3    # a pass ended early with AGOHOME: the chip brings the holder home
+                    self.cut = True                     # and "scan finished" stays clear, reg 0x33 reads 2e (the scanner, 2026-12-09)
+                    self.regs[0x33] = self.regs.get(0x33, 0x0E) | 0x20
                 self.regs[reg] = v
 
+    cut = False
+
     def start(self):
+        self.cut = False
         if self.regs[0x01] & 0x01:                      # a scan
             lines = self.three(0x25)
             width = self.three(0x85) - self.three(0x82)
@@ -88,7 +93,7 @@ class Model:
             self.motor_reads, self.feed_done = 2, True
 
     def status(self):
-        s = PWR | SCANFSH
+        s = PWR | (0 if self.cut else SCANFSH)
         s |= 0 if self.data else EMPTY
         s |= FEED if self.feed_done else 0
         s |= LOADER if self.place == 0 else 0
@@ -210,7 +215,7 @@ class FrameByFrame(unittest.TestCase):
 
     def test_passes_must_lie_within_the_holder(self):
         for bad in ({"first_line": 100, "lines": 500, "exposure": 2}, {"first_line": 33000, "lines": 5000, "exposure": 2},
-                    {"first_line": 5000, "lines": 5000, "exposure": 5}):
+                    {"first_line": 5000, "lines": 5000, "exposure": 9}):
             with self.assertRaises(ValueError):
                 framescan.FramePasses(None, None, [bad])
 
@@ -329,3 +334,11 @@ class Plan(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExposureInBetween(unittest.TestCase):
+    def test_a_pass_at_two_and_a_half(self):
+        passes = [{"first_line": 3338, "lines": 400, "exposure": 2.5}, {"first_line": 3338, "lines": 400, "exposure": 3}]
+        io, result, got = run(passes)
+        self.assertEqual(got, {0: 400 * session.LINE_BYTES, 1: 400 * session.LINE_BYTES})
+        self.assertEqual(sorted(result["dark_by_exposure"]), [1, 2.5, 3])

@@ -21,7 +21,8 @@ by `basis` in the result:
 The result: per channel `peak` (the thinnest place, 99.9th percentile, as the
 meter takes the film base), `typical` (median) and `clipped` (the share of
 samples at the top of the scale, or where the share of the converter is 1 or
-more); `recommended`, the longest of the allowed exposures that keeps every
+more), and, when given, `floor` (the densest place, 0.1th percentile) and
+`zero` (the share of samples at 0: black cut off at the bottom); `recommended`, the longest of the allowed exposures that keeps every
 channel's peak at or below meter.HEADROOM, the measured share scaled to the
 other exposures with the same formula. A peak that clipped is only a lower
 bound, which is why a clipped pass is never recommended its own exposure
@@ -37,7 +38,7 @@ from .. import meter, scan
 CHANNELS = meter.CHANNELS
 HEADROOM = meter.HEADROOM
 TOP = 65531          # a sample this high or higher is at the top of the scale (65535 less a few counts)
-PEAK, TYPICAL = 99.9, 50.0
+PEAK, TYPICAL, FLOOR = 99.9, 50.0, 0.1
 MARGIN = 40          # pixels left out at each edge of a picture, as negative.levels
 SHIFT = 4            # live histogram: sample >> SHIFT, 4096 bins
 BINS = 65536 >> SHIFT
@@ -72,7 +73,7 @@ def _clip_sample(channel: int, exposure: int | None, basis: str) -> float:
     return TOP
 
 
-def describe(peak, typical, clipped, exposure: int | None, basis: str, allowed=None) -> dict:
+def describe(peak, typical, clipped, exposure: int | None, basis: str, allowed=None, floor=None, zero=None) -> dict:
     """The result from per-channel samples: `peak`, `typical` (samples, three
     values each) and `clipped` (shares of samples)."""
     allowed = tuple(allowed or scan.EXPOSURES)
@@ -83,6 +84,10 @@ def describe(peak, typical, clipped, exposure: int | None, basis: str, allowed=N
         out["channels"].append({"name": CHANNELS[c], "peak": round(float(share(peak[c], c, exposure, basis)), 4),
                                 "typical": round(float(share(typical[c], c, exposure, basis)), 4),
                                 "clipped": round(float(clipped[c]), 5)})
+        if floor is not None:
+            out["channels"][-1]["floor"] = round(float(share(floor[c], c, exposure, basis)), 4)
+        if zero is not None:
+            out["channels"][-1]["zero"] = round(float(zero[c]), 5)
     worst = max(ch["peak"] for ch in out["channels"])
     out["worst_peak"] = worst
     if basis == "level":
@@ -106,10 +111,10 @@ def measure(pictures, exposure: int | None, basis: str = "film", allowed=None) -
     if not parts:
         return describe((0, 0, 0), (0, 0, 0), (0, 0, 0), exposure, basis, allowed)
     s = np.concatenate(parts)
-    peak, typical = np.percentile(s, [PEAK, TYPICAL], axis=0)
+    peak, typical, floor = np.percentile(s, [PEAK, TYPICAL, FLOOR], axis=0)
     shown = basis if exposure is not None else "level"
     clipped = [float((s[:, c] >= _clip_sample(c, exposure, shown)).mean()) for c in range(3)]
-    return describe(peak, typical, clipped, exposure, basis, allowed)
+    return describe(peak, typical, clipped, exposure, basis, allowed, floor, [float((s[:, c] <= 0).mean()) for c in range(3)])
 
 
 class Histogram:
@@ -121,6 +126,7 @@ class Histogram:
     def __init__(self):
         self.counts = np.zeros((3, BINS), dtype=np.int64)
         self.clipped = [0, 0, 0]
+        self.zero = [0, 0, 0]
         self.total = 0
 
     def add(self, rows: np.ndarray, exposure: int | None = None, basis: str = "film") -> None:
@@ -130,6 +136,7 @@ class Histogram:
         for c in range(3):
             self.counts[c] += np.bincount(s[:, c] >> SHIFT, minlength=BINS)
             self.clipped[c] += int((s[:, c] >= _clip_sample(c, exposure, basis if exposure is not None else "level")).sum())
+            self.zero[c] += int((s[:, c] == 0).sum())
         self.total += len(s)
 
     def percentile(self, c: int, q: float) -> float:
@@ -142,4 +149,5 @@ class Histogram:
             return None
         peak = [self.percentile(c, PEAK) for c in range(3)]
         typical = [self.percentile(c, TYPICAL) for c in range(3)]
-        return describe(peak, typical, [n / self.total for n in self.clipped], exposure, basis, allowed)
+        floor = [self.percentile(c, FLOOR) for c in range(3)]
+        return describe(peak, typical, [n / self.total for n in self.clipped], exposure, basis, allowed, floor, [n / self.total for n in self.zero])

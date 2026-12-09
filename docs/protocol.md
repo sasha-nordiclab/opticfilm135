@@ -758,6 +758,43 @@ vendor's would send what `--after-pass` sends; no recording shows one.
 `prescan --after-pass` and `scan --after-pass` without `--plan` have not been
 run.
 
+### An exposure between the whole ones (written 2026-12-09, run once that day by `frametest`)
+
+The vendor's MultiExposure is a whole number. Nothing in its arithmetic needs
+that: the line period, the step period of the scan table, STEPNO, BUFSEL and
+the level of the shading table all follow from the line period
+(`scan.exposure_ticks`, `scan.divided`). An exposure such as 2.5 is taken as
+the nearest line period that is a multiple of 16 ticks (2.5 gives 35008 ticks,
+2.5006 of the vendor's), so that the step period stays a whole number of ticks
+for a line in eighth steps at 3600 and 7200 lines per inch and the holder
+moves exactly a line per line. The whole exposures give the periods they
+always gave. The dark lines at the line period of the pass are taken for the
+number in between as for a whole one (`dark-lines-exposure-2.5.bin`).
+
+On the command line: `scan --exposure 2.5`, `scan --plan ... --exposures
+2.5,3,3,...`, `frametest --exposures 2,2.5,3,3.5`. The editor still offers 1,
+2 and 3. What the sweep of 2026-12-07 showed is only that LPERIOD holds
+between the whole periods with the motor off; a pass with the motor at such a
+period has not been made. To read from the first trial (`frametest` with
+whole and in-between exposures of the same lines): the level against the
+exposure, the shift along the film between the passes, and the noise.
+
+The trial (2026-12-09, `frametest --after-pass --exposures 2,2.5,3,3.5,4,4.2`,
+`local/scans/20261209-fraction-frametest`, gain codes 0,0,0, started from the
+state a whole pass leaves): all six passes ran and the holder came home after
+each. The passes took 17.9, 22.4, 26.9, 31.4, 35.9 and 37.7 s for 1600 lines,
+in proportion to the exposure. The dark lines at the period of the pass rise
+evenly with it (+2.2 counts at 2, +3.6 at 2.5, +4.8 at 3, +5.9 at 3.5, +7.2
+at 4, +7.5 at 4.2, red). Against the pass at 2 every other pass lies 0 lines
+and 0 pixels off (likeness 0.984 to 0.997), the in-between ones no worse than
+the whole ones. The level, which the table should hold, rises by 0.7 % at
+2.5, 1.1 % at 3, 1.7 % at 3.5 and 2 to 2.6 % at 4.2: the same slow rise the
+whole exposures showed on 2026-12-07, with nothing particular to the numbers
+in between. Nothing was cut off up to 4.2; the thinnest film of this frame
+reads red 46600 where the converter ends at 55000, so red has room up to
+about 4.9 here. Not tried: a whole pass and a pass at 7200 at such a period,
+and the pass at sensor speed 1.
+
 ### Frame by frame (written 2026-12-07, run that day by `frametest` and once by `scan --plan`)
 
 `optiscan/framescan.py`, `scan --plan`; `optiscan/preview.py`. `scan --plan` ran on
@@ -3404,3 +3441,21 @@ that has been initialised by anyone, the vendor application included, is
 switched off and on before the next start. For users of the vendor application
 the same applies: after pulling the holder out, switch the scanner off and on
 before starting QuickScan Plus again.
+
+### A pass cancelled from the editor (2026-12-09 22:03, once)
+
+Cancel was pressed 8.8 s into a whole pass at 3600 lines per inch, exposure 2,
+after 336 of 36219 lines. `Scan._cancelled_home` sent the end of a whole pass
+early (the read ended, the scan bit cleared, reg 0x02 left at 30). The motor
+stopped within the wait and the registers read as after a whole pass but for
+two: 0x33 = 2e (0e after a whole pass) and 0x101 = e8 (f8: the "scan finished"
+bit is clear). The driver expected f8 there, took the holder for not back and
+sent nothing more, so the editor asked for the power switch and `quit` refused
+the state. **[hw]** for the registers; whether the holder stood at the home
+sensor was not looked at.
+
+Written after it, not run on the scanner: the holder return of a cancelled
+pass takes e8 as well as f8 (`STATUS_BACK_CUT`), and `quit` starts from
+0x33 = 2e and 0x101 = e8 too, so that the editor brings the holder out after
+a cancel. Whether the registers written after the return put 0x33 back to 0e
+is not known.

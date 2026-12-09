@@ -177,3 +177,13 @@ class Balance(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BetweenTheWholeExposures(unittest.TestCase):
+    def test_the_plan_of_a_frame(self):
+        plan = meter.frame_plan((47865, 21444, 12362))
+        self.assertEqual(plan["exposure"], min(plan["limits"]))
+        self.assertEqual(plan["sweep"][0], plan["exposure"])
+        self.assertTrue(all(b >= meter.APART * a for a, b in zip(plan["sweep"], plan["sweep"][1:])))
+        self.assertTrue(all(1 <= e <= 12 and round(e * 10) == e * 10 for e in plan["limits"]))
+        self.assertLessEqual(meter.frame_plan((100, 100, 100), most=8)["exposure"], 8)

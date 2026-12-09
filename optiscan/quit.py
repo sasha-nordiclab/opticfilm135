@@ -23,7 +23,7 @@ from __future__ import annotations
 import time
 
 from . import moves
-from .scan import STATUS_BACK
+from .scan import STATUS_BACK, STATUS_BACK_CUT
 from .sequence import (
     FEEDFSH, HOME_SENSOR, LOADER, MOTORENB, PAUSE_AFTER_STOP, REG_STATUS, STANDBY,
     TABLE_ADDRESSES, Aborted, Sequence,
@@ -40,15 +40,21 @@ AFTER_SCAN_REGS = (0x01, 0x02, 0x03, 0x09, 0x31, 0x32, 0x33, 0x100, 0x101)
 AFTER_SCAN = (0x22, 0x30, 0x20, 0x00, REG31, REG32, 0x0E, 0xF0, STATUS_BACK)
 
 
+# What a pass ended early may leave once the chip has brought the holder home (seen once on the scanner, 2026-12-09,
+# read before the registers that follow a holder return were written): reg 0x33 = 2e for 0e, and the status without
+# its "scan finished" bit. Either is taken, alone or together.
+AFTER_CUT_SCAN = {0x33: 0x2E, 0x101: STATUS_BACK_CUT}
+
+
 def after_scan_problem(state: tuple) -> str | None:
     """Reason not to start, or None if `state` (the values of AFTER_SCAN_REGS)
-    is what a whole scan leaves."""
+    is what a whole scan leaves, or a pass ended early."""
     if state[-1] & MOTORENB:
         return "the motor is running (reg 0x101 bit 0)"
     differ = ", ".join(
         f"{reg:#05x} = {got:02x} (want {want:02x})"
         for reg, got, want in zip(AFTER_SCAN_REGS, state, AFTER_SCAN)
-        if got != want
+        if got != want and AFTER_CUT_SCAN.get(reg) != got
     )
     return "the scanner is not as a whole scan leaves it: " + differ if differ else None
 
@@ -59,18 +65,19 @@ class Quit(Sequence):
         self.move_seconds: float | None = None
 
     def steps(self) -> dict:
+        back = (STATUS_BACK, STATUS_BACK_CUT)  # the second after a pass ended early
         self.where = "lamp off"
         self.write((0x03, 0x00))
         self.write((0x03, 0x00))
         self.set_bit(STANDBY, False, REG31)
         self.where = "sensors"
-        self.expect(REG_STATUS, STATUS_BACK)
+        self.expect(REG_STATUS, *back)
         self.set_bit(HOME_SENSOR, False, REG32)
-        self.expect(REG_STATUS, STATUS_BACK)
+        self.expect(REG_STATUS, *back)
         self.write((0x36, 0xFC))
         self.write((0x33, 0x8E))
         self.set_bit(HOME_SENSOR, True, REG32)
-        self.expect(REG_STATUS, STATUS_BACK)
+        self.expect(REG_STATUS, *back)
         self._move()
         self.set_bit(STANDBY, False, REG31 & ~STANDBY[1])
         return {"move_seconds": self.move_seconds, "status": self.status}
