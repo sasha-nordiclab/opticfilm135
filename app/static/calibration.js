@@ -27,6 +27,7 @@ function show() {
       const again = line("The open scan was made without it: ");
       const b = document.createElement("button");
       b.textContent = "Open again";
+      b.title = "Open the scan again with the bad sensor pixels left out";
       b.onclick = async () => {
         await fetch("/api/open", { method: "POST", body: JSON.stringify(target) });
         location.reload();

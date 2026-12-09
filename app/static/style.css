@@ -68,7 +68,8 @@ footer { display: flex; justify-content: space-between; align-items: center; pad
 .q-row { display: flex; align-items: center; gap: 6px; margin: 5px 0; font-variant-numeric: tabular-nums; }
 .q-row > span:first-child { width: 10px; color: #999; }
 .q-bar { position: relative; flex: 1; height: 10px; background: #1f1f1f; border: 1px solid #1a1a1a; }
-.q-fill { position: absolute; left: 0; top: 0; bottom: 0; opacity: .85; }
+.q-fill { position: absolute; top: 0; bottom: 0; opacity: .85; }
+.q-mid { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: rgba(0, 0, 0, .55); }
 .q-bar.red .q-fill { background: #c25a5a; }
 .q-bar.green .q-fill { background: #5aa05a; }
 .q-bar.blue .q-fill { background: #5a7ec2; }
@@ -119,3 +120,84 @@ button.key.none { color: #777; }
 button.key.on { color: #fff; box-shadow: inset 0 -2px 0 #ed6b21; }
 button.small { padding: 3px 6px; margin-left: 3px; }
 .check { display: flex; align-items: center; gap: 8px; margin: 5px 0; }
+.icon { display: block; margin: auto; }
+button[data-icon] { padding: 4px 8px; }
+.seg button[data-icon] { padding: 3px 8px; }
+.row.tools button { flex: none; }
+.field > .seg + button { margin-left: 4px; }
+:disabled { pointer-events: none; }
+#tip { position: fixed; inset: auto; margin: 0; max-width: 260px; padding: 4px 8px; border: 1px solid #111; border-radius: 4px; background: #1c1c1c; color: #e6e6e6;
+  font-size: 12px; line-height: 1.35; white-space: normal; pointer-events: none; box-shadow: 0 4px 14px rgba(0, 0, 0, .45); z-index: 10; overflow: visible; }
+#tip[hidden] { display: none; }
+#tip kbd { font: inherit; margin-left: 8px; padding: 0 5px; border: 1px solid #555; border-radius: 3px; color: #fff; background: #333; white-space: nowrap; }
+.q-zone { position: absolute; top: 0; bottom: 0; background: rgba(127, 199, 127, .22); box-shadow: inset 1px 0 0 rgba(127, 199, 127, .6); }
+.q-num.good { color: #7fc77f; }
+.q-num.under { color: #e0c070; }
+.q-num.over { color: #e8a0a0; }
+#app.bw #strip-img, #app.bw #live, #app.bw .card img, #app.bw #nav-img { filter: grayscale(1); }
+#app.bw #pack, #app.bw .slider:has(#saturation), #app.bw .field:has(#mode), #app.bw #curve-which { display: none; }
+
+/* the windows of the editor: Scan and Dust (tabs.js) */
+#tabs { height: 30px; display: flex; align-items: stretch; gap: 0; padding: 0 12px; background: #242424; border-bottom: 1px solid #1a1a1a; }
+#tabs button { border: 0; border-radius: 0; background: none; padding: 0 16px; color: #aaa; font-size: 13px; }
+#tabs button:hover:not(.on) { background: #2e2e2e; }
+#tabs button.on { color: #fff; box-shadow: inset 0 -2px 0 #ed6b21; background: #2e2e2e; }
+body:has(#tabs) #app { height: calc(100vh - 30px); }
+#dust-tab { display: block; width: 100%; height: calc(100vh - 30px); border: 0; }
+#dust-tab[hidden] { display: none; }
+body:has(#app.bare) #tabs { display: none; }
+body:has(#tabs) #app.bare { height: 100vh; }
+
+/* Scan and Cut table: the pass fills the window. Scan keeps the scanner, the quality and the calibration in the left
+   column and shows the pass raw, without the frame boxes; the cut table keeps the cutting and the turning, and the
+   frames along the bottom. Edit keeps the corrections. */
+#app:is(.tab-scan, .tab-cut) { grid-template-columns: 280px minmax(0, 1fr) 0; }
+#app.tab-scan { grid-template-rows: minmax(0, 1fr) 0; }
+#app:is(.tab-scan, .tab-cut) #strip { display: flex !important; justify-content: center; align-items: flex-start; grid-column: 2; grid-row: 1; padding: 16px; overflow: auto; background: #383838; }
+#app:is(.tab-scan, .tab-cut) #strip-box { flex: none; width: min(480px, 100%); height: auto; aspect-ratio: var(--strip-ratio, 121 / 842); box-shadow: 0 0 0 1px #1e1e1e; }
+#app:is(.tab-scan, .tab-cut) :is(#strip-img, #live) { width: 100%; height: 100%; }
+#app.tab-cut .win span { font-size: 14px; left: 5px; top: 2px; }
+#app.tab-cut #filmstrip { grid-column: 2; display: flex !important; }
+#app.tab-scan .win, #app.tab-scan #filmstrip { display: none !important; }
+#app:is(.tab-scan, .tab-cut) :is(#editor, #frame-section, #detail-section, #steps-section, #view-section, #export-opts, #export) { display: none !important; }
+#app.tab-scan #frames-cut, #app.tab-cut :is(#scanner, #quality, #calibration) { display: none !important; }
+#app.tab-edit :is(#scanner, #quality, #calibration, #frames-cut) { display: none !important; }
+#sc-frames h3 { margin: 10px 0 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #9a9a9a; }
+.frame-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.frame-row .exp { width: 52px; background: #3a3a3a; color: #e0e0e0; border: 1px solid #1e1e1e; border-radius: 3px; padding: 2px 4px; font: inherit; }
+.frame-row span { display: flex; align-items: center; gap: 8px; }
+.frame-row label { display: flex; align-items: center; gap: 4px; }
+
+/* The cut table in halves: the pass on the left, the chosen frame as it is cut on the right (cutview.js) */
+#cut-view { display: none; }
+#app.tab-cut { grid-template-columns: 280px minmax(0, 1fr) minmax(0, 1fr); }
+#app.tab-cut #filmstrip { grid-column: 2 / 4; }
+#app.tab-cut #cut-view { display: block; grid-column: 3; grid-row: 1; position: relative; overflow: hidden; background: #2b2b2b; border-left: 1px solid #1e1e1e; }
+#cut-stage { position: absolute; left: 0; top: 0; will-change: transform; background: #222; }
+#cut-stage img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; pointer-events: none; }
+#cut-stage img:not([src]) { visibility: hidden; }
+#cut-stage.full { cursor: grab; touch-action: none; }
+#cut-stage.full.held { cursor: grabbing; }
+#cut-view-name { position: absolute; bottom: 10px; right: 10px; font-size: 11px; color: #c8c8c8; text-shadow: 0 0 3px #000; }
+#cut-view-bar { position: absolute; top: 10px; left: 10px; display: flex; align-items: center; gap: 10px; font-size: 11px; color: #c8c8c8; text-shadow: 0 0 3px #000; }
+#cut-nav { position: absolute; top: 10px; right: 10px; width: 150px; border: 1px solid #1e1e1e; background: #222; overflow: hidden; cursor: crosshair; touch-action: none; }
+#cut-nav-img { display: block; width: 100%; height: 100%; pointer-events: none; }
+#cut-nav-patch { position: absolute; border: 1px solid #fff; outline: 1px solid #000; pointer-events: none; }
+#cut-view-note { position: absolute; bottom: 10px; left: 10px; font-size: 11px; color: #c8c8c8; text-shadow: 0 0 3px #000; }
+#app.bw #cut-stage img, #app.bw #cut-nav-img { filter: grayscale(1); }
+#cut-view.busy #cut-view-note { padding-left: 18px; }
+#cut-view.busy #cut-view-note::before { content: ""; position: absolute; left: 0; top: 0; width: 10px; height: 10px; border: 2px solid #777; border-top-color: #e8e8e8; border-radius: 50%; animation: cut-spin 0.8s linear infinite; }
+@keyframes cut-spin { to { transform: rotate(360deg); } }
+#cut-view-bar, #cut-view-name, #cut-view-note:not(:empty) { background: rgba(24, 24, 24, 0.78); border-radius: 4px; padding: 3px 7px; z-index: 2; text-shadow: none; }
+#cut-view.busy #cut-view-note:not(:empty) { padding-left: 24px; }
+#cut-view.busy #cut-view-note::before { left: 7px; top: 5px; }
+#cut-nav { z-index: 2; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); }
+/* The boxes of the cut table (cut.js): the chosen one has grips on its edges and corners */
+.cut-box { border: 1px solid #d8d8d8; background: transparent; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55); }
+.cut-box.on { border: 2px solid #ed6b21; background: rgba(237, 107, 33, 0.08); }
+.cut-box.bad { border-color: #e05050; background: rgba(224, 80, 80, 0.3); }
+#app.tab-cut .cut-box span { font-size: 14px; left: 5px; top: 2px; }
+.cut-grip { position: absolute; width: 9px; height: 9px; margin: -5px 0 0 -5px; background: #ed6b21; border: 1px solid #1e1e1e; box-sizing: border-box; pointer-events: none; }
+.cut-grip.tl, .cut-grip.t, .cut-grip.tr { top: 0; } .cut-grip.bl, .cut-grip.b, .cut-grip.br { top: 100%; } .cut-grip.l, .cut-grip.r { top: 50%; }
+.cut-grip.tl, .cut-grip.l, .cut-grip.bl { left: 0; } .cut-grip.tr, .cut-grip.r, .cut-grip.br { left: 100%; } .cut-grip.t, .cut-grip.b { left: 50%; }
+.cut-x { right: 12px; top: 10px; }

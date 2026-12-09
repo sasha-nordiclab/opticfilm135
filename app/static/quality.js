@@ -5,6 +5,7 @@
 const $ = (id) => document.getElementById(id);
 const NAMES = { red: "Red", green: "Green", blue: "Blue" };
 const HEADROOM = 0.9;      // meter.HEADROOM: the thinnest place of the film should stay below this share of the scale
+const LOW = 0.5;           // the range to keep the brightest channel in starts at this share of the headroom: below it a stop of the scale is unused
 const SHOW_CLIPPED = 0.001; // a clipped share above this is shown red and advised against
 
 let stored = null, live = null, scanning = false;
@@ -17,6 +18,17 @@ function bars(f) {
   const box = $("q-bars");
   box.replaceChildren();
   if (!f) return;
+  const top = f.headroom ?? HEADROOM, low = top * LOW;
+  const lead = f.channels.reduce((a, b) => (b.peak > a.peak ? b : a));  // the exposure is one for all: the brightest channel sets it
+  const where = (v) => (v > top ? "over" : v < low ? "under" : "good");
+  // The picture is inside what the scanner can read when nothing is cut off at either end of the scale.
+  const cutTop = (ch) => ch.clipped > SHOW_CLIPPED, cutBottom = (ch) => (ch.zero ?? 0) > SHOW_CLIPPED;
+  const fits = document.createElement("div");
+  fits.className = "yn";
+  const inside = !f.channels.some((ch) => cutTop(ch) || cutBottom(ch));
+  fits.title = "Whether the frames, from their darkest to their lightest place, are inside what the scanner can read: nothing cut off at the top of the scale or at zero";
+  fits.innerHTML = `<span>Picture in range</span><b class="${inside ? "yes" : "no"}">${inside ? "Yes" : "No"}</b>`;
+  box.append(fits);
   for (const ch of f.channels) {
     const row = document.createElement("div");
     row.className = "q-row";
@@ -24,25 +36,39 @@ function bars(f) {
     name.textContent = ch.name[0].toUpperCase();
     const bar = document.createElement("div");
     bar.className = `q-bar ${ch.name}`;
-    bar.title = `${NAMES[ch.name]}: typical (median) ${pct(ch.typical)}, thinnest place ${pct(ch.peak)} of full scale`;
+    const verdict = ch !== lead ? "The exposure is set by the brightest channel, not this one."
+      : { good: "It is inside the range.", under: "Below the range: a longer exposure would give less noise.", over: "Above the range: the thinnest film may clip, use a shorter exposure." }[where(ch.peak)];
+    const from = ch.floor ?? 0;
+    const ends = cutTop(ch) ? ` Cut off at the top in ${clipText(ch.clipped)} of the picture.` : cutBottom(ch) ? ` Cut off at zero in ${clipText(ch.zero)} of the picture.` : "";
+    bar.title = `${NAMES[ch.name]}: the picture takes ${pct(from)} to ${pct(ch.peak)} of the scale (coloured part: densest to thinnest film; white mark: the thinnest), typical ${pct(ch.typical)} (dark mark).${ends} `
+      + `Lighter band: where to keep the mark of the brightest channel, ${pct(low)} to ${pct(top)}. ${verdict}`;
+    const zone = document.createElement("div");
+    zone.className = "q-zone";
+    zone.style.left = `${100 * low}%`;
+    zone.style.width = `${100 * (top - low)}%`;
     const fillPart = document.createElement("div");
     fillPart.className = "q-fill";
-    fillPart.style.width = `${Math.min(100, 100 * ch.typical)}%`;
+    fillPart.style.left = `${Math.min(100, 100 * from)}%`;
+    fillPart.style.width = `${Math.max(0.5, Math.min(100, 100 * ch.peak) - 100 * from)}%`;
+    const mid = document.createElement("div");
+    mid.className = "q-mid";
+    mid.style.left = `${Math.min(100, 100 * ch.typical)}%`;
     const peak = document.createElement("div");
     peak.className = "q-peak";
     peak.style.left = `${Math.min(100, 100 * ch.peak)}%`;
     const tick = document.createElement("div");
     tick.className = "q-tick";
-    tick.style.left = `${100 * (f.headroom ?? HEADROOM)}%`;
-    bar.append(fillPart, tick, peak);
+    tick.style.left = `${100 * top}%`;
+    bar.append(zone, fillPart, mid, tick, peak);
     const num = document.createElement("span");
     num.className = "q-num";
     num.textContent = pct(ch.peak);
+    if (ch === lead) num.classList.add(where(ch.peak));
     row.append(name, bar, num);
-    if (ch.clipped > SHOW_CLIPPED) {
+    if (cutTop(ch) || cutBottom(ch)) {
       const clip = document.createElement("span");
       clip.className = "q-clip";
-      clip.textContent = `clips ${clipText(ch.clipped)}`;
+      clip.textContent = cutTop(ch) ? `clips ${clipText(ch.clipped)}` : `zero ${clipText(ch.zero)}`;
       row.append(clip);
     }
     box.append(row);

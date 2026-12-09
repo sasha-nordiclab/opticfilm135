@@ -22,7 +22,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from optiscan import frames, scan as scan_seq, session  # noqa: E402
+from optiscan import frames, framescan, meter, scan as scan_seq, session  # noqa: E402
 from optiscan.driver import Busy, Driver, Refused, ScanOptions, Stopped, VendorAppRunning  # noqa: E402
 from optiscan.usbio import ScannerNotFound  # noqa: E402
 from optiscan.picture import defects, fill  # noqa: E402  (numpy, like the rest of the station)
@@ -36,6 +36,9 @@ LOG_LINES = 50
 DPIS = (300, 1200, 1800, 3600, 7200)  # below 3600: the fast passes of scan --dpi, in half steps, exposure 1
 EXPOSURES = (1, 2, 3)
 WIDE_DPIS = (3600, 7200)   # a pass at sensor speed 1 (lines of 10368 pixels) is made at these only
+PLAN_SCALE = frames.DPI // meter.PRESCAN_DPI  # lines of a whole pass at 3600 per line of the preview
+CUT_FILE = "cut.json"      # the frame windows beside pass.raw (app/server.py reads it)
+FRAME_MOST = 8             # the longest exposure of a frame's own pass that the page may ask for
 WAY_OUT = "Off 10 s, on, then Eject."
 
 
@@ -45,6 +48,17 @@ def strip_step(dpi: int) -> int:
 
 
 STRIP_WIDTH = len(range(0, frames.WIDTH, STRIP_PIXELS))
+# The picture of a pass under way that the Scan window shows large: this many times finer than the strip each way
+# (as the picture of the pass on the cutting table, app/server.py TABLE_FINER).
+FINE = 4
+FINE_PIXELS = max(1, STRIP_PIXELS // FINE)
+FINE_WIDTH = len(range(0, frames.WIDTH, FINE_PIXELS))
+
+
+def fine_step(dpi: int) -> int:
+    """Lines of the pass between two rows of the fine picture."""
+    return max(1, strip_step(dpi) // FINE)
+
 # Strip columns that lie within the film across the holder (frames.ACROSS, an edge of fill.MARGIN pixels left out).
 FILM_COLUMNS = np.array([j for j in range(STRIP_WIDTH)
                          if frames.ACROSS[0] + 120 <= j * STRIP_PIXELS <= frames.ACROSS[1] - 120])
@@ -89,10 +103,12 @@ class Station:
         self._log = deque(maxlen=LOG_LINES)
         self._pass = None
         self._rows: list = []
+        self._fine: list = []  # the same pass FINE times finer, for the large picture of the Scan window
         self._pending = bytearray()
         self._lines = 0
         self._line_bytes = session.LINE_BYTES
         self._last_scan = None
+        self._plan = None  # (key, plan) of the preview measured last
         self._hist = fill.Histogram()
         self._hist_basis, self._hist_exposure = "film", None
 
@@ -105,6 +121,8 @@ class Station:
                 end = p.pop("end", None)
                 p["seconds"] = round((end or time.monotonic()) - p.pop("start"), 1)
                 p["rows"] = len(self._rows)
+                p["fine_rows"] = len(self._fine)
+                p["of_fine"] = -(-p["of_rows"] * strip_step(p["dpi"]) // fine_step(p["dpi"]))
                 # How full the converter is so far: the thinnest place and the median of the rows that lay inside the
                 # windows of the holder (basis "film"); the raw converter share for a pass at sensor speed 1, whose
                 # rows are not flattened by the chip. See optiscan/picture/fill.py; "whole strip, live".
@@ -115,13 +133,15 @@ class Station:
                     "message": self._message, "error": self._error, "log": list(self._log), "pass": p,
                     "last_scan": self._last_scan, "holder": self._holder, "button": dict(self._button)}
 
-    def strip_rows(self, since: int = 0) -> tuple:
-        """(first_row, rows) with rows of shape (n, STRIP_WIDTH, 3), uint16."""
+    def strip_rows(self, since: int = 0, fine: bool = False) -> tuple:
+        """(first_row, rows) with rows of shape (n, STRIP_WIDTH, 3), uint16; `fine`: of the fine picture,
+        (n, FINE_WIDTH, 3)."""
         with self._lock:
-            since = min(max(0, since), len(self._rows))
-            got = self._rows[since:]
+            rows = self._fine if fine else self._rows
+            since = min(max(0, since), len(rows))
+            got = rows[since:]
         if not got:
-            return since, np.zeros((0, STRIP_WIDTH, 3), dtype="<u2")
+            return since, np.zeros((0, FINE_WIDTH if fine else STRIP_WIDTH, 3), dtype="<u2")
         return since, np.stack(got)
 
     # ---- the buttons: each returns False if a job is running ----
@@ -156,6 +176,72 @@ class Station:
                 self._message = str(e)
             return True
         return self._submit("scan", lambda: self._scan(dpi, exposure, mirror, speed))
+
+    def plan(self, folder: Path) -> dict:
+        """What a preview (a pass at 300 dpi in `folder`) says about the frames: for each its place in a whole pass
+        at 3600 dpi, the lines a pass over it alone takes, and the longest exposure of EXPOSURES its film can take
+        (optiscan/meter.py). Reads the file only; {"error"} when the folder holds no preview."""
+        folder = Path(folder)
+        raw = folder / "pass.raw"
+        try:
+            about = json.loads((folder / "scan.json").read_text())
+        except (OSError, ValueError):
+            about = {}
+        preview_bytes = session.pass_lines(meter.PRESCAN_DPI) * session.LINE_BYTES  # a preview made by the command line has no scan.json
+        if not raw.exists() or about.get("dpi", meter.PRESCAN_DPI) != meter.PRESCAN_DPI or raw.stat().st_size != preview_bytes:
+            return {"error": "Frames are measured on a preview: press Preview first."}
+        key = (str(folder), raw.stat().st_mtime_ns)
+        with self._lock:
+            if self._plan and self._plan[0] == key:
+                return self._plan[1]
+        data = np.fromfile(raw, dtype="<u2")
+        result = meter.measure(frames.words(memoryview(data).cast("B")))
+        out = {"name": folder.name, "frames": [
+            {"number": n, "first_line": f["pass"]["first_line"], "lines": f["pass"]["lines"],
+             "window": [f["lines"][0] * PLAN_SCALE, f["lines"][1] * PLAN_SCALE, *f["pixels"]],
+             "pixels": list(f["pass"]["pixels"]), "seconds": round(f["pass"]["lines"] * meter.SECONDS_PER_LINE, 1),
+             # "advised": the longest exposure the frame's film takes in all three colours; "sweep": the passes
+             # of the mode that gives green and blue a pass of their own (meter.frame_plan)
+             **{{"exposure": "advised"}.get(k, k): v for k, v in meter.frame_plan(f["picture_peak"], FRAME_MOST).items()}}
+            for n, f in enumerate(result["frames"], 1)]}
+        with self._lock:
+            self._plan = (key, out)
+        return out
+
+    def scan_frames(self, options: dict) -> bool:
+        """The scan frame by frame: `options` has "name" (the preview among the scans), "frames" (one entry per
+        frame of its plan: {"exposure": a number from 1 to FRAME_MOST, or 0 to leave the frame out, "colours":
+        true for a pass of their own for green and blue}; "exposures", a list of numbers, is the same without
+        "colours") and "mirror"."""
+        with self._lock:
+            if self._busy:
+                return False
+        try:
+            name, mirror = options.get("name"), options.get("mirror", False)
+            wanted = options.get("frames", [{"exposure": e} for e in options["exposures"]] if isinstance(options.get("exposures"), list) else None)
+            if not isinstance(name, str) or Path(name).name != name or not isinstance(mirror, bool):
+                raise ValueError("Which preview, and which side of the film?")
+            plan = self.plan(self.scans / name)
+            if "error" in plan:
+                raise ValueError(plan["error"])
+            real = lambda e: isinstance(e, (int, float)) and not isinstance(e, bool)
+            if (not isinstance(wanted, list) or len(wanted) != len(plan["frames"])
+                    or any(not isinstance(w, dict) or not real(w.get("exposure")) or not (w["exposure"] == 0 or 1 <= w["exposure"] <= FRAME_MOST) for w in wanted)):
+                raise ValueError(f"One exposure for each of the {len(plan['frames'])} frames: a number from 1 to {FRAME_MOST}, or 0 to leave it out.")
+            chosen = []
+            for f, w in zip(plan["frames"], wanted):
+                if w["exposure"]:
+                    e = w["exposure"]
+                    longer = [s for s in f["sweep"][1:] if s >= meter.APART * e] if w.get("colours") else []
+                    chosen.append({**f, "exposure": e, "sweep": [e, *longer]})
+            if not chosen:
+                raise ValueError("No frame chosen.")
+        except ValueError as e:
+            with self._lock:
+                self._error = {"kind": "refused", "text": str(e)}
+                self._message = str(e)
+            return True
+        return self._submit("scan", lambda: self._scan_frames(chosen, mirror))
 
     def calibrate(self) -> bool:
         """One pass over an empty holder, then the bad columns of the sensor from its dark and white lines."""
@@ -284,7 +370,8 @@ class Station:
             with self._lock:
                 if self._pass:
                     self._pass["total"] = event["total"] // self._line_bytes
-                    self._pass["of_rows"] = -(-self._pass["total"] // strip_step(self._pass["dpi"]))
+                    if "frames_total" not in self._pass:  # frame by frame the strip is that of a whole pass
+                        self._pass["of_rows"] = -(-self._pass["total"] // strip_step(self._pass["dpi"]))
         self._say(texts.get((step, what), f"{step}: {what}"))
 
     def _driver_for_job(self):
@@ -316,7 +403,8 @@ class Station:
             self._stale = True
             return
         if isinstance(e, Stopped):
-            how = "Cancelled." if e.cancelled else f"Stopped: {str(e.reason).rstrip('.')}."
+            why = str(e.reason).removeprefix("cancelled").lstrip("; ").rstrip(".")
+            how = (f"Cancelled; {why}." if why else "Cancelled.") if e.cancelled else f"Stopped: {str(e.reason).rstrip('.')}."
             if e.of_lines:
                 how += f" {e.lines} of {e.of_lines} lines."
             self._fail("stopped", f"{how} {WAY_OUT}")
@@ -423,7 +511,7 @@ class Station:
         with self._lock:
             k = strip_step(dpi)
             self._line_bytes = session.LINE_BYTES * (3 - speed)  # speed 1: lines of 10368 pixels
-            self._rows, self._pending, self._lines = [], bytearray(), 0
+            self._rows, self._fine, self._pending, self._lines = [], [], bytearray(), 0
             self._pass = {"got": 0, "total": session.pass_lines(dpi), "of_rows": -(-session.pass_lines(dpi) // k),
                           "dpi": dpi, "exposure": exposure, "start": time.monotonic()}
             self._hist, self._hist_basis = fill.Histogram(), "converter" if speed == 1 else "film"
@@ -473,6 +561,70 @@ class Station:
                 self._last_scan = str(out)
                 self._message = "Scan done."
 
+    def _scan_frames(self, chosen: list, mirror: bool) -> None:
+        """Every frame of `chosen` by passes of its own (Driver.scan_frames), one per exposure of its "sweep", all
+        forward; the passes of a frame joined into one (tools/merge.py: every colour takes the light of every pass
+        that does not cut it off); then the frames put together as one pass.raw, each at its lines of a whole
+        pass and nothing in between, with the windows of the plan as its cut: the scan opens like any other."""
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        out, n = self.scans / stamp, 1
+        while out.exists():
+            n += 1
+            out = self.scans / f"{stamp}-{n}"
+        dpi, k = frames.DPI, strip_step(frames.DPI)
+        whole = session.pass_lines(dpi)
+        passes = framescan.frame_sweeps(chosen, forward=True)  # "frame": from 1 among the chosen
+        with self._lock:
+            self._line_bytes = session.LINE_BYTES
+            self._rows, self._fine, self._pending, self._lines = [], [], bytearray(), 0
+            self._pass = {"got": 0, "total": sum(p["lines"] for p in passes), "of_rows": -(-whole // k), "frames_total": len(chosen),
+                          "dpi": dpi, "exposure": passes[0]["exposure"], "start": time.monotonic(), "frame": chosen[0]["number"]}
+            self._hist, self._hist_basis, self._hist_exposure = fill.Histogram(), "film", passes[0]["exposure"]
+        at = [-1]
+
+        def on_data(number: int, data: bytes) -> None:
+            p = passes[number]
+            if number != at[0]:  # a new pass; the rows of the strip up to a new frame stay empty
+                at[0] = number
+                with self._lock:
+                    self._pending = bytearray()
+                    if p["pass_of_frame"] == 0:
+                        self._rows.extend(np.zeros((max(0, -(-p["first_line"] // k) - len(self._rows)), STRIP_WIDTH, 3), dtype="<u2"))
+                        kf = max(1, k // FINE)
+                        self._fine.extend(np.zeros((max(0, -(-p["first_line"] // kf) - len(self._fine)), FINE_WIDTH, 3), dtype="<u2"))
+                        self._lines = p["first_line"]
+                        self._hist_exposure = p["exposure"]
+                    if self._pass:
+                        self._pass["frame"], self._pass["exposure"] = chosen[p["frame"] - 1]["number"], p["exposure"]
+            if p["pass_of_frame"] == 0:  # the strip and the fill show the first pass of a frame
+                self._on_data(data, k)
+
+        after_pass = False
+        try:
+            after_pass = self._driver is not None and self._connected and self._driver.stage()["stage"] == "after_pass"
+        except Exception:
+            pass  # the scan's own check says what is wrong
+        result = self._call("scan", lambda d: d.scan_frames(out, passes, after_pass=after_pass, on_data=on_data), f"Frames scanned: {out.name}")
+        if result is not None:
+            self._say("Putting the frames together...")
+            try:
+                joined = join_passes(out, passes, len(chosen))
+                join_frames(out, chosen)
+                (out / "scan.json").write_text(json.dumps({"dpi": dpi, "exposure": max(f["exposure"] for f in chosen), "mirror": mirror,
+                                                          "frames": [{"number": f["number"], "exposure": f["exposure"], "passes": f["sweep"], **j}
+                                                                     for f, j in zip(chosen, joined)]}, indent=1))
+            except Exception as e:
+                self._fail("develop", f"Frames not put together: {type(e).__name__}: {e}. The frame-N.raw files are in {out.name}.")
+                result = None
+        with self._lock:
+            if self._pass:
+                self._pass["end"] = time.monotonic()
+                if result is None:
+                    self._pass = None
+            if result is not None:
+                self._last_scan = str(out)
+                self._message = "Scan done."
+
     def _on_data(self, data: bytes, k: int) -> None:
         """Chunks of any size in; whole lines out. Every k-th line becomes a
         row of the strip: every 43rd pixel, the three colours from the same
@@ -486,6 +638,15 @@ class Station:
         del self._pending[: whole * size]
         first = self._lines
         self._lines += whole
+        kf = max(1, k // FINE)
+        finer = range(-first % kf, whole, kf)
+        if size == session.LINE_BYTES:
+            fine = [block[i, ::FINE_PIXELS].copy() for i in finer]
+        else:
+            fine = [((block[i, ::2 * FINE_PIXELS].astype(np.uint32) + block[i, 1 :: 2 * FINE_PIXELS]) // 2).astype("<u2") for i in finer]
+        if fine:
+            with self._lock:
+                self._fine.extend(fine)
         take = range(-first % k, whole, k)  # lines whose global index is a multiple of k
         if size == session.LINE_BYTES:
             rows = [block[i, ::STRIP_PIXELS].copy() for i in take]
@@ -500,6 +661,49 @@ class Station:
                     self._hist.add(np.stack(rows)[keep][:, FILM_COLUMNS], self._hist_exposure, self._hist_basis)
 
 
+def join_passes(out: Path, passes: list, count: int) -> list:
+    """The passes of `out` (frame-N.raw, N the place in `passes`) made into one file per frame, part-F.raw: the
+    only pass of a frame as it is, several joined by tools/merge.py. Returns per frame what the join says: {} for
+    one pass, else {"joined": passes used, "noise": {colour: noise of the dense film against the first pass alone}}."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    try:
+        import merge  # numpy; tools/merge.py
+    finally:
+        sys.path.pop(0)
+    recs, said = merge.read_passes(out), []
+    for frame in range(1, count + 1):
+        mine = [r for r in recs if passes[r["number"] - 1]["frame"] == frame]
+        if len(mine) == 1:
+            mine[0]["path"].rename(out / f"part-{frame}.raw")
+            said.append({})
+            continue
+        merged, entry, _ = merge.join_group(frame, mine, log=lambda text: None)
+        merged.astype("<u2").tofile(out / f"part-{frame}.raw")
+        noise = entry["stats"].get("noise", {})
+        said.append({"joined": 1 + sum(1 for p in entry["passes"] if p["used"]),
+                     "noise": {c: round(v["ratio"], 3) for c, v in noise.items() if isinstance(v, dict) and v.get("ratio") is not None}})
+        for r in mine:
+            r["path"].unlink()
+    return said
+
+
+def join_frames(out: Path, chosen: list) -> None:
+    """pass.raw in `out` from its part-F.raw files (one per entry of `chosen`, in order): a whole pass at 3600 dpi
+    with each frame's lines at their place and zeros where no pass went (holes of the file: they take no room on the
+    disk). The windows of the plan go to cut.json; the part files are removed, their bytes being in pass.raw."""
+    size = session.LINE_BYTES
+    with open(out / "pass.raw", "wb") as dst:
+        dst.truncate(session.pass_lines(frames.DPI) * size)
+        for n, f in enumerate(chosen, 1):
+            dst.seek(f["first_line"] * size)
+            with open(out / f"part-{n}.raw", "rb") as src:
+                while block := src.read(1 << 24):
+                    dst.write(block)
+    (out / CUT_FILE).write_text(json.dumps({"windows": [f["window"] for f in chosen]}))
+    for n in range(1, len(chosen) + 1):
+        (out / f"part-{n}.raw").unlink()
+
+
 # ---- simulation: the same methods, exceptions and events, no scanner ----
 class SimulatedDriver:
     """A driver on a stored pass: for demos and tests. `scan` replays
@@ -508,7 +712,8 @@ class SimulatedDriver:
 
     MODEL = "OpticFilm 135 (simulated)"
 
-    def __init__(self, pass_raw: Path, report=None, seconds: float = 25.0, load_seconds: float = 2.0):
+    def __init__(self, pass_raw: Path, report=None, seconds: float = 25.0, load_seconds: float = 2.0, preview_raw: Path | None = None):
+        self.whole_raw, self.preview_raw = Path(pass_raw), Path(preview_raw) if preview_raw else None  # a pass at 300 dpi replays preview_raw
         self.pass_raw, self.seconds, self.load_seconds = Path(pass_raw), seconds, load_seconds
         self._report = report
         self.state = "off"
@@ -588,6 +793,7 @@ class SimulatedDriver:
             raise Refused("the simulation has no sensor speed 1", "state")
         self._enter(("loaded", "scanned"), "the holder is not loaded: press Connect first")
         try:
+            self.pass_raw = self.preview_raw if self.preview_raw and options.dpi == meter.PRESCAN_DPI else self.whole_raw
             out.mkdir(parents=True, exist_ok=True)
             of_lines = self.pass_raw.stat().st_size // session.LINE_BYTES
             total = of_lines * session.LINE_BYTES
@@ -615,6 +821,43 @@ class SimulatedDriver:
             self.state = "scanned"
             self._emit("scan", "done")
             return {"raw": raw, "lines": lines, "of_lines": of_lines, "after": {}}
+        finally:
+            self._lock.release()
+
+    def scan_frames(self, out: Path, passes: list, after_pass: bool = False, on_data=None) -> dict:
+        """The frames from the stored pass (taken as a whole pass at 3600 dpi; zeros past its end)."""
+        self._enter(("loaded", "scanned"), "the holder is not loaded: press Connect first")
+        try:
+            out.mkdir(parents=True, exist_ok=True)
+            size, chunk = session.LINE_BYTES, session.READ_CHUNK
+            total = sum(p["lines"] for p in passes) * size
+            got, cancelled, paths = 0, False, []
+            self._emit("scan", "begin", total=total)
+            with open(self.whole_raw, "rb") as src:
+                for number, p in enumerate(passes):
+                    paths.append(out / f"frame-{number + 1}.raw")
+                    src.seek(p["first_line"] * size)
+                    left = p["lines"] * size
+                    with open(paths[-1], "wb") as dst:
+                        while left and not cancelled:
+                            data = src.read(min(chunk, left)).ljust(min(chunk, left), b"\0")
+                            dst.write(data)
+                            left -= len(data)
+                            got += len(data)
+                            if on_data:
+                                on_data(number, data)
+                            self._emit("scan", "data", got=got, total=total)
+                            cancelled = self._cancel.wait(self.seconds * len(data) / total)
+                    if cancelled:
+                        break
+            self._calibration_lines(out)
+            (out / "passes.json").write_text(json.dumps({"passes": passes}))
+            self.state = "scanned"
+            if cancelled:
+                self._emit("scan", "stopped")
+                raise Stopped("cancelled", cancelled=True, raw=paths[0], lines=got // size, of_lines=total // size, home=True)
+            self._emit("scan", "done")
+            return {"frames": paths, "lines": got // size, "of_lines": total // size, "after": {}}
         finally:
             self._lock.release()
 

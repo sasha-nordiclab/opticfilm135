@@ -96,6 +96,32 @@ class Fill(unittest.TestCase):
     def picture(self, red, green, blue, size=300):
         return np.stack([np.full((size, size), v, dtype=np.float32) for v in (red, green, blue)], axis=-1)
 
+    def test_the_dark_end_of_the_picture_is_reported(self):
+        p = self.picture(40000, 40000, 40000)
+        p[: 150] = 8000   # half the picture is dense film
+        p[150:, :, 2] = 0  # and blue is cut off at zero in the other half
+        r = fill.measure([p], 2)
+        red, _, blue = r["channels"]
+        self.assertAlmostEqual(red["floor"], 8000 / scan.FLAT[1][0] * 1.5, places=3)
+        self.assertLess(red["floor"], red["peak"])
+        self.assertEqual(red["zero"], 0)
+        self.assertAlmostEqual(blue["zero"], 0.5, places=2)
+        h = fill.Histogram()
+        h.add(p.astype(np.uint16), 2)
+        live = h.result(2)["channels"]
+        self.assertAlmostEqual(live[0]["floor"], red["floor"], places=2)
+        self.assertAlmostEqual(live[2]["zero"], 0.5, places=2)
+
+    def test_black_and_white_drops_the_colour_and_keeps_the_tone(self):
+        from optiscan.picture import chain
+        s = chain.clean({"cmy": [10, -10, 0], "brightness": 7, "saturation": 1.4, "ranges": {"shadows": {"cmy": [5, 0, -5], "brightness": 3}},
+                         "curves": {"master": [[0, 0.1], [1, 1]], "red": [[0, 0], [0.5, 0.7], [1, 1]]}})
+        m = chain.mono(s)
+        self.assertEqual((m["saturation"], m["cmy"], m["ranges"]["shadows"]["cmy"]), (0.0, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
+        self.assertEqual(m["curves"]["red"], [[0.0, 0.0], [1.0, 1.0]])
+        self.assertEqual((m["brightness"], m["ranges"]["shadows"]["brightness"], m["curves"]["master"]), (7.0, 3.0, s["curves"]["master"]))
+        self.assertEqual(s["saturation"], 1.4)  # the settings themselves are left as they were
+
     def test_known_levels_at_exposure_2(self):
         r = fill.measure([self.picture(40000, 50000, 30000)], 2)
         self.assertEqual(r["basis"], "film")

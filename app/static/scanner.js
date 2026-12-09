@@ -84,6 +84,61 @@ $("sc-preview").onclick = () => {
   resetLive();
   press("scan", { dpi: 300, exposure: 1, mirror: mirror(), sensor_speed: 2 });
 };
+// ---------- frame by frame: after a preview, an exposure for each frame it found ----------
+// A row per frame: whether it is scanned, its exposure (a number, tenths allowed) and OptiScan: after the pass at
+// that exposure, which is as long as red can take, the frame is passed again at the longer exposures green and blue
+// can take, and the passes are joined so that every colour has its own light.
+let plan = null;
+const frameRows = () => [...document.querySelectorAll("#sc-frame-list .frame-row")];
+const wanted = () => frameRows().map((r) => ({
+  exposure: r.querySelector(".on").checked ? Math.round(10 * +r.querySelector(".exp").value) / 10 : 0,
+  colours: r.querySelector(".colours").checked,
+}));
+function framesNote() {
+  if (!plan) return;
+  const picks = wanted();
+  let seconds = 60, n = 0, bad = false;
+  plan.frames.forEach((f, i) => {
+    const w = picks[i];
+    if (!w.exposure) return;
+    if (!(w.exposure >= 1 && w.exposure <= 8)) { bad = true; return; }
+    const sweep = [w.exposure, ...(w.colours ? f.sweep.slice(1).filter((e) => e >= 1.3 * w.exposure) : [])];
+    seconds += sweep.reduce((s, e) => s + f.seconds * e + 10, 0);
+    n += 1;
+  });
+  $("sc-frames-note").textContent = bad ? "Exposure: a number from 1 to 8" : n ? `${n} frame${n > 1 ? "s" : ""}, about ${Math.ceil(seconds / 60)} min` : "No frame chosen";
+  $("sc-frames-go").disabled = bad || !n || !!snap?.busy;
+}
+async function loadPlan() {
+  try { plan = (await get("/api/scanner/plan")).data; } catch (e) { plan = null; }
+  if (!plan || plan.error || !plan.frames?.length) { plan = null; $("sc-frames").hidden = true; return; }
+  const list = $("sc-frame-list");
+  list.replaceChildren();
+  for (const f of plan.frames) {
+    const row = document.createElement("div");
+    row.className = "field frame-row";
+    const more = f.sweep.slice(1);
+    row.innerHTML = `<label title="Scan frame ${f.number}"><input type="checkbox" class="on" checked> Frame ${f.number}</label>`
+      + `<span><input type="number" class="exp" min="1" max="8" step="0.1" value="${f.advised}" title="Exposure of frame ${f.number}, 1 to 8, tenths allowed. The preview advises ${f.advised}: the longest its film takes in all three colours (red ${f.limits[0]}, green ${f.limits[1]}, blue ${f.limits[2]})">`
+      + `<label title="OptiScan: after the pass at this exposure, ${more.length ? `pass the frame again at ${more.join(" and ")} for green and blue` : "nothing more: no colour of this frame takes a longer pass"}, and join the passes"><input type="checkbox" class="colours"${more.length ? "" : " disabled"}> OptiScan</label></span>`;
+    for (const input of row.querySelectorAll("input")) input.oninput = framesNote;
+    list.append(row);
+  }
+  $("sc-frames").hidden = false;
+  framesNote();
+}
+loadPlan();
+$("sc-frames-best").onclick = () => { frameRows().forEach((r, i) => { r.querySelector(".exp").value = plan.frames[i].advised; r.querySelector(".on").checked = true; }); framesNote(); };
+$("sc-frames-colours").onclick = () => {
+  const boxes = frameRows().map((r) => r.querySelector(".colours")).filter((b) => !b.disabled), all = boxes.every((b) => b.checked);
+  for (const b of boxes) b.checked = !all;
+  framesNote();
+};
+$("sc-frames-go").onclick = () => {
+  if (!plan) return;
+  resetLive();
+  press("frames", { name: plan.name, frames: wanted(), mirror: mirror() });
+};
 $("sc-cancel").onclick = () => press("cancel");
 $("sc-eject").onclick = () => press("eject");
 
@@ -156,7 +211,9 @@ function apply(s) {
     status.append(msg);
   }
   const p = s.pass;
-  $("sc-progress").textContent = p && p.total ? `${Math.floor((100 * p.got) / p.total)} %, ${p.got} of ${p.total} lines, ${p.seconds} s` : "";
+  $("sc-progress").textContent = p && p.total ? `${p.frames_total ? `Frame ${p.frame}, exposure ${p.exposure}: ` : ""}${Math.floor((100 * p.got) / p.total)} %, ${p.got} of ${p.total} lines, ${p.seconds} s` : "";
+  framesNote();
+  for (const s of document.querySelectorAll("#sc-frame-list input, #sc-frames-best, #sc-frames-colours")) if (!s.matches(".colours[disabled]") || busy) s.disabled = !!busy || (s.matches(".colours") && s.dataset.none === "1");
   for (const id of ["connect", "preview", "scan", "eject"]) $(`sc-${id}`).disabled = !!busy;
   $("sc-cancel").disabled = !(busy === "load" || busy === "prepare" || busy === "scan" || busy === "calibrate");
   for (const id of ["sc-dpi", "sc-side", "sc-width"]) $(id).disabled = !!busy;
@@ -200,7 +257,7 @@ function showLive() {
   if (!live.canvas.isConnected) box.append(live.canvas);
   $("strip-img").style.display = "none";
   box.querySelectorAll(".win").forEach((w) => (w.style.display = "none"));
-  const h = snap.pass.of_rows;
+  const h = snap.pass.of_fine || snap.pass.of_rows;  // the fine picture: the Scan window shows it large
   if (live.height !== h) {
     live.height = h;
     live.canvas.width = live.width;
@@ -224,9 +281,10 @@ function pullRows() {
   if (pulling) return pulling;
   pulling = (async () => {
     try {
-      const res = await fetch(`/api/scanner/strip?since=${live.rows.length}`);
+      const res = await fetch(`/api/scanner/strip?fine=1&since=${live.rows.length}`);
       const first = +res.headers.get("X-First"), n = +res.headers.get("X-Rows");
-      live.width = +res.headers.get("X-Width") || live.width;
+      const width = +res.headers.get("X-Width") || live.width;
+      if (width !== live.width) { live.width = width; if (live.canvas) { live.canvas.width = width; redrawLive(); } }
       const all = new Uint16Array(await res.arrayBuffer());
       if (first !== live.rows.length || !n) return;
       const per = live.width * 3;

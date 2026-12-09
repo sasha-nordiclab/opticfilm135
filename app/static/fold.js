@@ -5,6 +5,7 @@ let shut = pref("folded", []);
 document.querySelectorAll("#controls > section").forEach((section, i) => {
   const head = section.querySelector("h2");
   if (!head) return;
+  head.title = "Fold or unfold this section";
   const id = section.id || `section-${i}`;
   section.classList.toggle("shut", shut.includes(id));
   head.addEventListener("click", () => {

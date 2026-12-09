@@ -28,6 +28,12 @@ function pretty(combo) {
   return mods + (NAMES[code] || code.replace(/^(Key|Digit)/, ""));
 }
 
+// The key of an action as shown to the person, "" when it has none (for the hints).
+export function keyOf(id) {
+  const a = actions.get(id), key = a ? bound(a) : "";
+  return key ? pretty(key) : "";
+}
+
 const tag = () => document.activeElement?.tagName || "";
 const typing = () => /^(SELECT|INPUT|TEXTAREA)$/.test(tag()) && document.activeElement.type !== "range";
 const dialogOpen = () => !!document.querySelector("dialog[open]");
@@ -125,6 +131,7 @@ function drawPanels() {
   for (const [id, label] of PANELS) {
     const row = document.createElement("label");
     row.className = "check";
+    row.title = `Show or hide: ${label}`;
     row.innerHTML = `<input type="checkbox"><span></span>`;
     row.children[1].textContent = label;
     row.children[0].checked = !hidden.includes(id);

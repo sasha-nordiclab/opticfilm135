@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dust and scratches</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  #app { grid-template-columns: 280px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  #controls { grid-row: 1; }
+  #controls section > h2 { cursor: default; }
+  #controls section > h2::before { content: none; }
+  #stage { grid-column: 2; grid-row: 1; position: relative; background: #404040; overflow: hidden; }
+  #c { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: none; }
+  #cards { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  .fcard { position: relative; border: 2px solid #3a3a3a; background: #222; cursor: pointer; padding: 0; height: 58px; border-radius: 0; overflow: hidden; }
+  .fcard img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .fcard span { position: absolute; left: 3px; bottom: 1px; font-size: 11px; color: #eee; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+  .fcard em { position: absolute; right: 3px; top: 1px; font-size: 10px; font-style: normal; color: #fff; background: rgba(0, 0, 0, .55); padding: 0 4px; border-radius: 7px; }
+  .fcard.on { border-color: #ed6b21; }
+  .seg.wide { display: flex; } .seg.wide button { flex: 1; padding: 4px 4px; }
+  #piece { flex: 1; text-align: center; align-self: center; font-variant-numeric: tabular-nums; }
+  #size { width: 52px; text-align: center; align-self: center; font-variant-numeric: tabular-nums; }
+  button.dust.on { box-shadow: inset 0 -2px 0 #ff4d6a; } button.scratch.on { box-shadow: inset 0 -2px 0 #35b7ff; } button.area.on { box-shadow: inset 0 -2px 0 #4cd964; }
+  #good.on { background: #2c6b3a; color: #fff; } #bad.on { background: #7d2a37; color: #fff; }
+  #repair { flex: 1; padding: 6px; background: #b8531a; color: #fff; border-color: #7a3610; }
+  #repair:hover:not(:disabled) { background: #d2601f; }
+  .only-check, .only-pieces { display: none; }
+  #app.v-check .only-check, #app.v-check .only-pieces, #app.v-mark .only-pieces { display: flex; }
+  #what { min-height: 48px; }
+  kbd { background: #444; border-radius: 3px; padding: 0 4px; font: 11px ui-monospace, monospace; }
+  #state { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); max-width: calc(100% - 20px); padding: 4px 12px; border-radius: 4px;
+    background: rgba(24, 24, 24, .78); color: #e6e6e6; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; pointer-events: none; }
+  #badge { position: absolute; left: 10px; top: 10px; padding: 3px 10px; border-radius: 4px; background: rgba(24, 24, 24, .78); color: #fff; font-size: 12px; pointer-events: none; }
+  #badge:empty { display: none; }
+</style>
+</head>
+<body>
+<div id="app" class="v-whole">
+  <aside id="controls">
+    <section>
+      <h2>Frames of the film</h2>
+      <div id="cards"></div>
+    </section>
+    <section>
+      <h2>View of the frame</h2>
+      <div class="seg wide" id="modes">
+        <button data-mode="whole" title="The whole frame as scanned, to move about freely (Esc)">Whole</button>
+        <button data-mode="mark" title="The frame as scanned, a piece at a time: mark the dust in the piece, then go to the next (T)">Mark</button>
+        <button data-mode="check" title="The same pieces after Repair, to judge the result (R)">Check</button>
+      </div>
+      <div id="what" class="text note"></div>
+      <div class="row only-pieces" title="The pieces of the frame, left to right and top to bottom">
+        <button id="back" title="The piece before (Left arrow, Backspace)" aria-label="The piece before">◀</button>
+        <span id="piece"></span>
+        <button id="next" title="The next piece; while marking, the piece left behind counts as checked (Right arrow, Enter)" aria-label="The next piece">▶</button>
+      </div>
+      <div class="row only-check">
+        <button id="good" title="The repair of this piece is good; go to the next repaired piece (G)">Good</button>
+        <button id="bad" title="The repair failed here: mark what is wrong and repair again (B)">Bad</button>
+        <button id="before" title="Hold down to see this piece as it was before the repair (A)">Before</button>
+      </div>
+    </section>
+    <section>
+      <h2>Brush</h2>
+      <div class="seg wide">
+        <button class="dust on" data-kind="dust" title="Mark dust: click on a speck or drag over it (D)">Dust</button>
+        <button class="scratch" data-kind="scratch" title="Mark scratches and hairs (S)">Scratch</button>
+        <button class="area" data-kind="area" title="Draw a box around a part where everything is marked: what is left unmarked inside is not dust (C)">Area</button>
+        <button id="erase" title="Rub marks out, or a checked area by its edge (E, or hold Alt)">Erase</button>
+      </div>
+      <div class="row" title="Half the width of the brush, in pixels of the frame (+ and −)">
+        <button id="smaller">−</button><span id="size"></span><button id="larger">+</button>
+        <span style="flex:1"></span>
+        <button id="undo" data-icon="reset" title="Take the last change back (Z)">Undo</button>
+      </div>
+      <div class="row">
+        <button id="hide" title="Hold down to hide the marks; in Check, to show the repaired ones (H)">Marks</button>
+        <button id="found" title="Show what the finder found, in yellow (F)">Found</button>
+      </div>
+    </section>
+    <section>
+      <h2>Repair</h2>
+      <div class="row"><button id="repair" title="Replace everything marked in this frame; then the repaired pieces are shown to check">Repair this frame</button></div>
+      <div id="repair-note" class="text note"></div>
+    </section>
+    <section>
+      <h2>Samples for the finder</h2>
+      <div id="samples-note" class="text note" title="What you mark teaches the dust finder. A sample is a square of 32 pixels (0.23 mm of film) of how the density differs from the film around a small dark place, with your answer: dust, scratch or not dust. With it go the scanner, the resolution and whether the film is black and white. No pictures, no file names, no places in the frame, no dates. Samples are kept on this computer and are taken at every Repair."></div>
+      <div class="row"><button id="export" data-icon="export" title="Write every sample kept on this computer into one file, to send by hand. Nothing is sent by the program.">Export samples</button></div>
+    </section>
+  </aside>
+  <main id="stage">
+    <canvas id="c"></canvas>
+    <div id="badge"></div>
+    <div id="state"></div>
+  </main>
+</div>
+<script type="module">
+import './icons.js';
+const c = document.getElementById('c'), g = c.getContext('2d'), $ = id => document.getElementById(id), app = $('app');
+const API = '/api/dust/', COLOUR = { dust: '255,77,106', scratch: '53,183,255' }, TILE = [1280, 800];
+const WHAT = {
+  whole: 'The whole frame <b>as scanned</b>. Paint with the mouse; wheel zooms, <kbd>Space</kbd> + drag moves.',
+  mark: 'The frame <b>as scanned</b>, piece by piece. Mark the dust you see, then <kbd>Enter</kbd> for the next piece. A piece you leave counts as fully marked.',
+  check: 'The same pieces <b>after the repair</b>. <kbd>G</kbd> good, <kbd>B</kbd> bad; hold <kbd>A</kbd> to see the piece before. Where it is bad, mark again and repair again.' };
+let info, frame = 0, picture = null, repaired = null, repairedInfo = null, found = null, showFound = false;
+let marks = [], checked = [], review = [], kind = 'dust', erase = false, r = 6, mode = 'whole', ti = 0, note = '';
+let zoom = 1, ox = 0, oy = 0, mouse = null, stroke = null, pan = null, space = false, hDown = false, aDown = false, alt = false, saving = 0, job = null;
+const get = async path => (await fetch(API + path)).json();
+
+// ---- the view ----
+function resize() { const b = c.getBoundingClientRect(); c.width = b.width * devicePixelRatio; c.height = b.height * devicePixelRatio; mode == 'whole' ? draw() : showPiece(); }
+function toFrame(e) { const b = c.getBoundingClientRect();
+  return [((e.clientX - b.left) * devicePixelRatio - ox) / zoom, ((e.clientY - b.top) * devicePixelRatio - oy) / zoom]; }
+function fitBox(b, share) { zoom = Math.min(c.width / (b[2] - b[0]), c.height / (b[3] - b[1])) * share;
+  ox = (c.width - (b[0] + b[2]) * zoom) / 2; oy = (c.height - (b[1] + b[3]) * zoom) / 2; draw(); }
+function fit() { if (picture) fitBox([0, 0, picture.width, picture.height], 1); }
+function zoomAt(x, y, z) { const fx = (x - ox) / zoom, fy = (y - oy) / zoom; zoom = Math.max(.05, Math.min(16, z)); ox = x - fx * zoom; oy = y - fy * zoom; draw(); }
+
+// ---- the pieces: the same ones, with the same numbers, while marking and while checking ----
+function pieces() { if (!picture) return []; const w = picture.width, h = picture.height, nx = Math.ceil(w / TILE[0]), ny = Math.ceil(h / TILE[1]), out = [];
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++)
+    out.push([Math.round(i * w / nx), Math.round(j * h / ny), Math.round((i + 1) * w / nx), Math.round((j + 1) * h / ny)]);
+  return out; }
+function touches(m, b) { return m.points.some(p => p[0] > b[0] - m.r && p[0] < b[2] + m.r && p[1] > b[1] - m.r && p[1] < b[3] + m.r); }
+const marked = b => marks.some(m => touches(m, b));
+const same = (a, b) => a.every((v, i) => v == b[i]);
+function piece() { const p = pieces(); return mode == 'whole' || !p.length ? null : p[Math.min(ti, p.length - 1)]; }
+function showPiece() { const b = piece(); if (b) fitBox(b, .97); else draw(); }
+function verdict(b) { const v = review.find(v => same(v.box, b)); return v ? v.verdict : null; }
+function setMode(m) { if (m == 'check' && !repaired) { note = 'Nothing is repaired in this frame yet: press Repair.'; draw(); return; }
+  const from = mode; mode = m; note = ''; app.className = 'v-' + m;
+  if (m == 'mark' && from == 'whole') { const p = pieces(), first = p.findIndex(b => !checked.some(k => same(k, b))); ti = first < 0 ? 0 : first; }
+  if (m == 'check' && from == 'whole') { const p = pieces(), first = p.findIndex(b => marked(b) && !verdict(b)); ti = first < 0 ? Math.max(0, p.findIndex(marked)) : first; }
+  show(); m == 'whole' ? fit() : showPiece(); }
+function go(d) { const p = pieces(); if (mode == 'whole' || !p.length) return;
+  if (d > 0 && mode == 'mark' && !checked.some(k => same(k, p[ti]))) change(marks, checked.concat([p[ti]]));
+  if (ti + d >= p.length) { note = mode == 'mark' ? 'That was the last piece: press Repair.' : 'That was the last piece.'; draw(); return; }
+  note = ''; ti = Math.max(0, ti + d); showPiece(); }
+function judge(v) { const b = piece(), p = pieces(); if (mode != 'check' || !b) return;
+  change(marks, checked, review.filter(x => !same(x.box, b)).concat([{ box: b, verdict: v }]));
+  if (v == 'bad') { note = 'Mark what is wrong here, then press Repair.'; draw(); return; }
+  const next = p.findIndex((q, i) => i > ti && marked(q));          // on to the next piece that had something to repair
+  if (next < 0) { note = 'That was the last repaired piece.'; draw(); } else { note = ''; ti = next; showPiece(); } }
+
+// ---- drawing ----
+function path(m) { g.beginPath(); const p = m.points; g.moveTo(p[0][0], p[0][1]);
+  if (p.length == 1) g.lineTo(p[0][0] + .01, p[0][1]); for (let i = 1; i < p.length; i++) g.lineTo(p[i][0], p[i][1]); }
+function draw() {
+  g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#404040'; g.fillRect(0, 0, c.width, c.height);
+  $('what').innerHTML = WHAT[mode]; $('size').textContent = r + ' px';
+  const p = pieces(), b = piece(), at = Math.min(ti, p.length - 1) + 1;
+  $('piece').textContent = p.length ? `Piece ${at} of ${p.length}` : '';
+  if (!picture) { g.fillStyle = '#bbb'; g.font = `${15 * devicePixelRatio}px -apple-system, sans-serif`; g.textAlign = 'center';
+    g.fillText(frame ? `Opening frame ${frame}… (about 15 seconds the first time)` : note, c.width / 2, c.height / 2); $('state').textContent = ''; $('badge').textContent = ''; return; }
+  const after = mode == 'check' && repaired && !aDown;
+  g.setTransform(zoom, 0, 0, zoom, ox, oy); g.imageSmoothingEnabled = zoom < 1; g.drawImage(after ? repaired : picture, 0, 0);
+  if (showFound && found) g.drawImage(found, 0, 0);
+  const old = mode == 'check' && repairedInfo ? repairedInfo.marks : 0;   // while checking, the repaired marks stay out of the way
+  if (mode != 'check' && !hDown) { g.lineWidth = 2 / zoom; g.strokeStyle = 'rgba(76,217,100,.8)'; g.fillStyle = 'rgba(76,217,100,.05)';
+    for (const k of checked.concat(stroke && stroke.box ? [stroke.box] : [])) { g.fillRect(k[0], k[1], k[2] - k[0], k[3] - k[1]); g.strokeRect(k[0], k[1], k[2] - k[0], k[3] - k[1]); } }
+  g.lineCap = g.lineJoin = 'round';
+  marks.concat(stroke && stroke.points ? [stroke] : []).forEach((m, i) => {
+    if (mode == 'check' ? (i < old) != hDown : hDown) return;
+    path(m); g.lineWidth = 2 * m.r; g.strokeStyle = `rgba(${COLOUR[m.kind]},.55)`; g.stroke(); });
+  if (b) { const W = picture.width, far = 1e5; g.fillStyle = 'rgba(30,30,30,.86)';
+    g.fillRect(-far, -far, 2 * far + W, far + b[1]); g.fillRect(-far, b[3], 2 * far + W, far);
+    g.fillRect(-far, b[1], far + b[0], b[3] - b[1]); g.fillRect(b[2], b[1], far, b[3] - b[1]);
+    const v = mode == 'check' ? verdict(b) : null;
+    if (v) { g.lineWidth = 4 / zoom; g.strokeStyle = v == 'good' ? '#4cd964' : '#ff4d6a'; g.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]); } }
+  if (mouse && !pan) { g.beginPath(); g.lineWidth = 1.5 / zoom; const a = kind == 'area' && !erasing(), l = 12 / zoom;
+    if (a) { g.moveTo(mouse[0] - l, mouse[1]); g.lineTo(mouse[0] + l, mouse[1]); g.moveTo(mouse[0], mouse[1] - l); g.lineTo(mouse[0], mouse[1] + l); }
+    else g.arc(mouse[0], mouse[1], r, 0, 7);
+    g.strokeStyle = erasing() ? '#fff' : a ? '#4cd964' : `rgb(${COLOUR[kind]})`; g.stroke(); }
+  const n = { dust: 0, scratch: 0 }; marks.forEach(m => n[m.kind]++);
+  const fresh = repairedInfo ? marks.length - repairedInfo.marks : marks.length;
+  $('badge').textContent = `Frame ${frame}` + (b ? ` · piece ${at} of ${p.length}` : '') + (mode == 'check' ? (aDown ? ' · BEFORE the repair' : ' · AFTER the repair') + (b && !marked(b) ? ' · nothing was marked here' : '') : ' · as scanned');
+  $('state').textContent = (note ? note + '   ' : '') + `${n.dust} dust, ${n.scratch} scratches · ${Math.round(zoom / devicePixelRatio * 100)} %` + (saving ? ' · saving…' : '');
+  $('repair-note').textContent = job && job.running ? `Repairing: ${job.total ? Math.round(100 * job.done / job.total) : 0} %`
+    : !marks.length ? 'Nothing is marked in this frame yet.' : !repairedInfo ? `${marks.length} marks, not repaired yet.`
+    : fresh > 0 ? `Repaired with ${repairedInfo.marks} marks; ${fresh} newer ones wait for another Repair.` : `Repaired with all ${repairedInfo.marks} marks.`;
+  $('good').classList.toggle('on', !!b && verdict(b) == 'good'); $('bad').classList.toggle('on', !!b && verdict(b) == 'bad');
+}
+const erasing = () => erase || alt;
+
+// ---- marks ----
+function near(m, x, y, d) { const p = m.points;
+  for (let i = 0; i < p.length; i++) { const a = p[i], b = p[Math.min(i + 1, p.length - 1)];
+    const vx = b[0] - a[0], vy = b[1] - a[1], l = vx * vx + vy * vy, t = l ? Math.max(0, Math.min(1, ((x - a[0]) * vx + (y - a[1]) * vy) / l)) : 0;
+    if (Math.hypot(x - a[0] - t * vx, y - a[1] - t * vy) <= d + m.r) return true; }
+  return false; }
+let history = [];
+function change(m, k, v) { history.push([marks, checked, review]); if (history.length > 200) history.shift();
+  marks = m; if (k) checked = k; if (v) review = v; save(); draw(); }
+async function save() { saving++; draw(); const n = frame;
+  await fetch(API + 'marks/' + n, { method: 'PUT', body: JSON.stringify({ marks, checked, review }) });
+  saving--; info.marked[n] = marks.length; info.checked[n] = checked.length; cards(); draw(); }
+function undo() { if (history.length) { [marks, checked, review] = history.pop(); save(); draw(); } }
+
+function cards() { const f = $('cards'); f.innerHTML = '';
+  for (let n = 1; n <= info.frames; n++) { const b = document.createElement('button'); b.className = 'fcard' + (n == frame ? ' on' : '');
+    b.innerHTML = `<img src="/api/frame/${n}/thumb.jpg" alt=""><span>Frame ${n}</span>` + (info.marked[n] ? `<em>${info.marked[n]}</em>` : '');
+    b.title = `Frame ${n} of the film` + (info.marked[n] ? `: ${info.marked[n]} marks` : ': nothing marked') + (info.repaired.includes(n) ? ', repaired' : '');
+    b.onclick = () => open(n); f.appendChild(b); } }
+async function load(src) { const img = new Image(); img.src = src; await img.decode(); return img; }
+async function open(n) { frame = n; picture = repaired = found = repairedInfo = null; marks = []; checked = []; review = []; history = []; mode = 'whole'; app.className = 'v-' + mode; ti = 0; note = '';
+  cards(); show();
+  const img = await load(API + 'frame/' + n + '.jpg'); if (frame != n) return;
+  const kept = await get('marks/' + n); marks = kept.marks; checked = kept.checked; review = kept.review; repairedInfo = kept.repaired; picture = img; resize(); fit();
+  if (repairedInfo) load(API + 'repaired/' + n + '.jpg?' + Date.now()).then(i => { if (frame == n) { repaired = i; draw(); } });
+  load(API + 'found/' + n + '.png').then(i => { if (frame == n) { found = i; draw(); } }).catch(() => {}); }
+
+// ---- the repair ----
+async function repair() { if (!marks.length) { note = 'Nothing is marked in this frame.'; draw(); return; }
+  const n = frame, a = await (await fetch(API + 'repair/' + n, { method: 'POST' })).json(); if (a.error) { note = a.error; draw(); return; }
+  note = ''; $('repair').disabled = true; job = { running: true, done: 0, total: 0 };
+  while (job.running) { await new Promise(f => setTimeout(f, 700)); job = await get('repair'); draw(); }
+  $('repair').disabled = false;
+  if (job.error) { note = 'The repair failed: ' + job.error; draw(); return; }
+  if (frame != n) return;
+  const kept = await get('marks/' + n); review = kept.review; repairedInfo = kept.repaired; if (!info.repaired.includes(n)) info.repaired.push(n);
+  samples(); repaired = await load(API + 'repaired/' + n + '.jpg?' + Date.now()); const was = mode; setMode('check'); if (was != 'whole') showPiece(); }
+
+// ---- the mouse ----
+c.onpointerdown = e => { c.setPointerCapture(e.pointerId); const p = toFrame(e);
+  if (e.button == 2 || e.button == 1 || space) { pan = [e.clientX, e.clientY, ox, oy]; return; }
+  if (!picture) return;
+  if (erasing()) { rub(p); stroke = 'rub'; return; }
+  stroke = kind == 'area' ? { from: p, box: [p[0], p[1], p[0], p[1]] } : { kind, r, points: [p] }; draw(); };
+function onEdge(b, x, y, d) { const inside = x > b[0] - d && x < b[2] + d && y > b[1] - d && y < b[3] + d;
+  return inside && !(x > b[0] + d && x < b[2] - d && y > b[1] + d && y < b[3] - d); }
+function rub(p) { const left = marks.filter(m => !near(m, p[0], p[1], r)), d = Math.max(r, 6 / zoom), boxes = checked.filter(b => !onEdge(b, p[0], p[1], d));
+  if (left.length != marks.length || boxes.length != checked.length) change(left, boxes); }
+c.onpointermove = e => { mouse = toFrame(e);
+  if (pan) { ox = pan[2] + (e.clientX - pan[0]) * devicePixelRatio; oy = pan[3] + (e.clientY - pan[1]) * devicePixelRatio; }
+  else if (stroke == 'rub') rub(mouse);
+  else if (stroke && stroke.box) { const f = stroke.from, w = picture.width, h = picture.height, cl = (v, m) => Math.max(0, Math.min(m, v));
+    stroke.box = [cl(Math.min(f[0], mouse[0]), w), cl(Math.min(f[1], mouse[1]), h), cl(Math.max(f[0], mouse[0]), w), cl(Math.max(f[1], mouse[1]), h)]; }
+  else if (stroke) { const l = stroke.points[stroke.points.length - 1]; if (Math.hypot(mouse[0] - l[0], mouse[1] - l[1]) > Math.max(1, r / 3)) stroke.points.push(mouse); }
+  draw(); };
+c.onpointerup = () => { if (stroke && stroke.box) { const b = stroke.box.map(Math.round); if (b[2] - b[0] >= 8 && b[3] - b[1] >= 8) change(marks, checked.concat([b])); }
+  else if (stroke && stroke != 'rub') change(marks.concat([stroke])); stroke = null; pan = null; draw(); };
+c.onpointerleave = () => { mouse = null; draw(); };
+c.oncontextmenu = e => e.preventDefault();
+c.addEventListener('wheel', e => { e.preventDefault(); const b = c.getBoundingClientRect();
+  zoomAt((e.clientX - b.left) * devicePixelRatio, (e.clientY - b.top) * devicePixelRatio, zoom * Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .002))); }, { passive: false });
+
+// ---- buttons and keys ----
+function setKind(k) { kind = k; erase = false; show(); }
+function show() { document.querySelectorAll('[data-kind]').forEach(b => b.classList.toggle('on', !erase && b.dataset.kind == kind));
+  document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode == mode));
+  $('erase').classList.toggle('on', erase); $('found').classList.toggle('on', showFound); draw(); }
+function size(k) { r = Math.max(1, Math.min(200, Math.round(r * k) == r ? r + Math.sign(k - 1) : Math.round(r * k))); draw(); }
+function step(dx, dy) { ox -= dx * c.width * .8; oy -= dy * c.height * .8; draw(); }
+function hold(id, set) { $(id).onpointerdown = () => { set(true); draw(); }; $(id).onpointerup = $(id).onpointerleave = () => { set(false); draw(); }; }
+document.querySelectorAll('[data-kind]').forEach(b => b.onclick = () => setKind(b.dataset.kind));
+document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+$('erase').onclick = () => { erase = !erase; show(); };
+$('smaller').onclick = () => size(1 / 1.25); $('larger').onclick = () => size(1.25);
+$('undo').onclick = undo; $('repair').onclick = repair;
+$('back').onclick = () => go(-1); $('next').onclick = () => go(1); $('good').onclick = () => judge('good'); $('bad').onclick = () => judge('bad');
+$('found').onclick = () => { showFound = !showFound; show(); };
+hold('hide', v => hDown = v); hold('before', v => aDown = v);
+async function samples(said) { const s = await get('samples');
+  $('samples-note').textContent = said || (s.files ? `Kept on this computer: ${s.dust} dust, ${s.scratch} scratches and ${s.not_dust} places that are not dust, from ${s.files} frame${s.files == 1 ? '' : 's'}.` : 'None kept yet: they are taken at Repair.'); }
+$('export').onclick = async () => { $('export').disabled = true; $('samples-note').textContent = 'Gathering the samples…';
+  const a = await (await fetch(API + 'samples/export', { method: 'POST' })).json(); $('export').disabled = false;
+  samples(a.error ? 'Export failed: ' + a.error : `Written ${a.samples} samples of ${a.frames} frames to ${a.path}`); };
+onkeydown = e => { if (e.metaKey || e.ctrlKey) return; alt = e.altKey; const k = e.key.toLowerCase(), steps = mode != 'whole';
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  if (k == ' ') { space = true; e.preventDefault(); } else if (k == 'd') setKind('dust'); else if (k == 's') setKind('scratch'); else if (k == 'c') setKind('area');
+  else if (k == 'e') { erase = !erase; show(); } else if (k == '[' || k == '-' || k == '_') size(1 / 1.25); else if (k == ']' || k == '+' || k == '=') size(1.25);
+  else if (k == 'z') undo(); else if (k == 'h') hDown = true; else if (k == 'a') aDown = true; else if (k == 'f') { showFound = !showFound; show(); }
+  else if (k == 't') setMode('mark'); else if (k == 'r') setMode('check'); else if (k == 'escape') setMode('whole');
+  else if (k == 'g') judge('good'); else if (k == 'b') judge('bad');
+  else if (k == 'enter') { e.preventDefault(); if (!e.repeat) go(1); } else if (k == 'backspace') go(-1);
+  else if (k == '0') steps ? showPiece() : fit(); else if (k == '1') zoomAt(mouse ? mouse[0] * zoom + ox : c.width / 2, mouse ? mouse[1] * zoom + oy : c.height / 2, devicePixelRatio);
+  else if (k == 'arrowright') steps ? go(1) : step(1, 0); else if (k == 'arrowleft') steps ? go(-1) : step(-1, 0);
+  else if (k == 'arrowdown') step(0, 1); else if (k == 'arrowup') step(0, -1);
+  draw(); };
+onkeyup = e => { alt = e.altKey; const k = e.key.toLowerCase(); if (k == ' ') space = false; if (k == 'h') hDown = false; if (k == 'a') aDown = false; draw(); };
+onresize = resize;
+(async () => { info = await get('info');
+  if (info.error) { note = 'Open a scan in the Scan tab first.'; resize(); return; }
+  const want = +new URLSearchParams(location.hash.slice(1)).get('frame') || 1;
+  resize(); show(); samples(); open(Math.min(Math.max(want, 1), info.frames)); })();
+</script>
+</body>
+</html>

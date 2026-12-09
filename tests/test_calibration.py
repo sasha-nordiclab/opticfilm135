@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 import scanner  # noqa: E402
 import server  # noqa: E402
 from optiscan import frames, session  # noqa: E402
-from optiscan.picture import defects, negative  # noqa: E402
+from optiscan.picture import chain, defects, negative  # noqa: E402
 
 W = frames.WIDTH
 
@@ -146,6 +146,20 @@ class Served(Base):
         self.assertEqual(self.call("/api/prefs")[1], {"keys": {"plain": "KeyP"}, "hidden": ["strip"]})
         self.assertTrue((self.scans / server.PREFS_FILE).is_file())
         self.assertEqual(self.call("/api/prefs", ["not", "an", "object"], "PUT")[0], 400)
+
+    def test_black_and_white_is_kept_with_the_scan(self):
+        d = self.make_scan()
+        self.assertFalse(server.Scan(d, False).bw)
+        (self.scans / server.PREFS_FILE).write_text(json.dumps({"bw": True}))
+        self.assertTrue(server.Scan(d, False).bw)  # a scan that says nothing takes the last choice of the page
+        server.Handler.scan = scan = server.Scan(d, False)
+        self.assertEqual(self.call("/api/bw", {"bw": False}), (200, {"bw": False}))
+        self.assertFalse(scan.bw)
+        self.assertIs(json.loads((d / "scan.json").read_text())["bw"], False)
+        self.assertFalse(server.Scan(d, False).bw)  # what the scan says wins
+        self.assertEqual(scan.look(chain.clean({"saturation": 1.5}))["saturation"], 1.5)
+        scan.set_bw(True)
+        self.assertEqual(scan.look(chain.clean({"saturation": 1.5}))["saturation"], 0.0)
 
     def test_a_page_of_another_site_is_refused(self):
         url = f"http://127.0.0.1:{self.http.server_address[1]}/api/scanner/eject"

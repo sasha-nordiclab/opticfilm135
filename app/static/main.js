@@ -4,7 +4,7 @@ import { buildCurves, drawCurves } from "./curves.js";
 import { createDetail } from "./detail.js";
 import { pref, setPref } from "./prefs.js";
 import { action } from "./settings.js";
-import { clampPatch, clean, CURVES, curveTable, displayed, fullText, geometry, hitSector, isIdentity, modeText, normalizeCmy, panPatch, patchAtScale, PATCH_SIZE, RANGES, rangeDelta, scaleOf, sectorSettings, shownRect, sourceUv, zoomPatch } from "./ring.js";
+import { clampPatch, clean, CURVES, curveTable, displayed, fullText, geometry, hitSector, isIdentity, modeText, mono, normalizeCmy, panPatch, patchAtScale, PATCH_SIZE, RANGES, rangeDelta, scaleOf, sectorSettings, shownRect, sourceUv, zoomPatch } from "./ring.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("gl");
@@ -18,6 +18,29 @@ const dirty = new Set();
 
 const json = (url, init) => fetch(url, init).then((r) => r.json());
 const cur = () => state.settings[state.frame];
+// Black and white film: the pictures without colour, the colour corrections put away (kept, not applied). The choice
+// stays with the open scan (the server keeps it in scan.json) and is the one a new scan starts with.
+let bw = pref("bw") === true;
+const look = (s) => (bw ? mono(s) : s);
+function showBw() {
+  $("app").classList.toggle("bw", bw);
+  document.querySelectorAll("#film button").forEach((b) => b.classList.toggle("on", (b.dataset.v === "bw") === bw));
+  if (!bw) return;
+  state.mode = "tone";
+  const which = $("curve-which");
+  if (which.value !== "master") { which.value = "master"; which.dispatchEvent(new Event("change")); }
+}
+function setBw(on) {
+  if (on === bw) return;
+  bw = on;
+  setPref("bw", bw);
+  fetch("/api/bw", { method: "POST", body: JSON.stringify({ bw }) });
+  showBw();
+  if (!state.scan?.ready) return;
+  state.hover = -1;
+  updateUi(); requestRedraw();
+  if (detailView) detailView.request(0);
+}
 const frameInfo = () => state.scan.frames[state.frame - 1];
 const sectors = () => state.scan.sectors[state.mode];
 
@@ -108,7 +131,7 @@ function draw() {
   if (!entry || !entry.tex) return;
   const t0 = performance.now();
   const dpr = canvas.width / canvas.clientWidth;
-  const s = cur(), info = frameInfo(), scan = state.scan;
+  const s = look(cur()), info = frameInfo(), scan = state.scan;
   const [dw, dh] = displayed(info, s.rotation);
   geom = layout();
   const cmy = new Float32Array(27), br = new Float32Array(9), con = new Float32Array(9);
@@ -117,7 +140,7 @@ function draw() {
     cmy.set(o.cmy, i * 3); br[i] = o.brightness; con[i] = o.contrast;
     RANGES.forEach((r, j) => rd.set(rangeDelta(o.ranges[r]), (i * 3 + j) * 3));
   };
-  sectors().forEach((sec, k) => put(k, sectorSettings(s, sec, state.step, state.range)));
+  sectors().forEach((sec, k) => put(k, look(sectorSettings(s, sec, state.step, state.range))));
   put(8, s);
   const f = geom.frame, off = new Float32Array(16);
   geom.off.forEach((o, k) => off.set([o[0] * dpr, o[1] * dpr], k * 2));
@@ -150,7 +173,7 @@ function resize() {
 // ---------- status line: the correction of the frame, and what a click would do ----------
 function updateStatus() {
   const s = cur();
-  let text = fullText(s);
+  let text = bw ? `black and white · brightness ${Math.round(s.brightness)} · contrast ×${s.contrast.toFixed(2)}` : fullText(s);
   if (state.cells && !state.plain && state.hover >= 0) {
     const sec = sectors()[state.hover];
     const where = state.range === "all" ? "" : ` in ${state.range}`;
@@ -269,7 +292,8 @@ function buildControls() {
     if (i) pack.insertAdjacentHTML("beforeend", '<span class="dot">·</span>');
     const f = document.createElement("span");
     f.className = "f";
-    f.innerHTML = `<button title="Less ${"CMY"[i]}">−</button><b></b><button title="More ${"CMY"[i]}">+</button>`;
+    const name = ["cyan", "magenta", "yellow"][i];
+    f.innerHTML = `<button title="Less ${name}, by the step">−</button><b title="${name[0].toUpperCase() + name.slice(1)} of the frame"></b><button title="More ${name}, by the step">+</button>`;
     const bump = (d) => { const s = cur(); s.cmy[i] += d * state.step; s.cmy = normalizeCmy(s.cmy); changed(); };
     f.children[0].onclick = () => bump(-1);
     f.children[2].onclick = () => bump(1);
@@ -277,11 +301,13 @@ function buildControls() {
   });
   for (const v of STEPS) {
     const b = document.createElement("button");
-    b.textContent = v; b.dataset.v = v;
+    b.textContent = v; b.dataset.v = v; b.dataset.act = `step-${v}`;
+    b.title = `Step ${v}; hold its key to use it only while held`;
     b.onclick = () => { state.step = v; updateUi(); requestRedraw(); };
     $("step").append(b);
   }
-  document.querySelectorAll("#mode button").forEach((b) => (b.onclick = () => { state.mode = b.dataset.v; state.hover = -1; updateUi(); requestRedraw(); }));
+  document.querySelectorAll("#film button").forEach((b) => (b.onclick = () => setBw(b.dataset.v === "bw")));
+  document.querySelectorAll("#mode button").forEach((b) => (b.onclick = () => { if (bw) return; state.mode = b.dataset.v; state.hover = -1; updateUi(); requestRedraw(); }));
   document.querySelectorAll("#range button").forEach((b) => (b.onclick = () => { state.range = b.dataset.v; updateUi(); requestRedraw(); }));
   $("reset-ranges").onclick = () => { cur().ranges = clean({}).ranges; changed(true); };
   buildCurves({ cur, changed });
@@ -291,7 +317,7 @@ function buildControls() {
     setPref("layout", state.layout);
     updateUi(); requestRedraw();
   }));
-  $("zoom").insertAdjacentHTML("beforeend", ZOOMS.map((z) => `<button data-z="${z}" title="${z === 1 ? "One pixel of the frame on one pixel of the screen" : `${z * 100} % of the full size`}">${z * 100} %</button>`).join(""));
+  $("zoom").insertAdjacentHTML("beforeend", ZOOMS.map((z) => `<button data-z="${z}" data-act="zoom-${z * 100}" title="${z === 1 ? "One pixel of the frame on one pixel of the screen" : `${z * 100} % of the full size`}">${z * 100} %</button>`).join(""));
   document.querySelectorAll("#zoom button").forEach((b) => (b.onclick = () => (b.dataset.z === "fit" ? setView("whole") : setScale(+b.dataset.z))));
   document.querySelectorAll("#cells button").forEach((b) => (b.onclick = () => { state.cells = b.dataset.v === "1"; state.hover = -1; updateUi(); requestRedraw(); }));
   $("rot-left").onclick = () => { cur().rotation = (cur().rotation + 270) % 360; changed(true); };
@@ -339,6 +365,7 @@ function buildKeys() {
   ZOOMS.forEach((z) => action(`zoom-${z * 100}`, `Zoom ${z * 100} %`, z === 1 ? "KeyZ" : "", () => setScale(z)));
   action("cells", "Cells on or off", "KeyC", other("cells", () => (state.cells ? 1 : 0)));
   action("layout", "Tiles or ring", "KeyT", other("layout", () => state.layout));
+  action("bw", "Black and white film on or off", "", () => setBw(!bw));
   action("mode", "Colour or tone steps", "KeyM", other("mode", () => state.mode));
   for (const r of RANGES) action(`range-${r}`, `Range: ${r}`, "", click(`#range button[data-v="${r}"]`));
   action("range-all", "Range: all", "", click('#range button[data-v="all"]'));
@@ -492,13 +519,13 @@ function buildStrips() {
   $("strip-img").src = "/api/strip.jpg";
   for (const f of state.scan.frames) {
     const w = f.window, el = document.createElement("div");
-    el.className = "win"; el.dataset.n = f.number;
+    el.className = "win"; el.dataset.n = f.number; el.title = `Frame ${f.number}`;
     Object.assign(el.style, { left: `${(w.x / width) * 100}%`, top: `${(w.y / height) * 100}%`, width: `${(w.w / width) * 100}%`, height: `${(w.h / height) * 100}%` });
     el.innerHTML = `<span>${f.number}</span>`;
     el.onclick = () => show(f.number);
     $("strip-box").append(el);
     const card = document.createElement("div");
-    card.className = "card"; card.dataset.n = f.number;
+    card.className = "card"; card.dataset.n = f.number; card.title = `Frame ${f.number}`;
     card.innerHTML = `<img alt="" src="/api/frame/${f.number}/thumb.jpg?v=${version}"><span>${f.number}</span>`;
     card.onclick = () => show(f.number);
     $("filmstrip").append(card);
@@ -522,11 +549,14 @@ async function start() {
     scan = await json("/api/scan");
   }
   state.scan = scan;
+  bw = !!scan.bw;
+  showBw();
   for (const f of scan.frames) state.settings[f.number] = clean(await json(`/api/frame/${f.number}/settings`));
   buildStrips();
   await show(1);
 }
 
+showBw();
 start()
   .then(() => { if (new URLSearchParams(location.search).has("check")) runCheck(); })
   .catch((e) => { console.error(e); $("message").textContent = String(e); });

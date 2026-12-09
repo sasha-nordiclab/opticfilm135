@@ -359,3 +359,65 @@ class Scanning(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FrameByFrame(Base):
+    FRAMES = [{"number": 1, "first_line": 100, "lines": 50, "window": [110, 140, 900, 4400], "advised": 3, "seconds": 1, "sweep": [3, 6], "pixels": [900, 4400]},
+              {"number": 2, "first_line": 200, "lines": 60, "window": [210, 250, 900, 4400], "advised": 2, "seconds": 1, "sweep": [2], "pixels": [900, 4400]},
+              {"number": 3, "first_line": 300, "lines": 40, "window": [310, 330, 900, 4400], "advised": 3, "seconds": 1, "sweep": [3, 6, 12], "pixels": [900, 4400]}]
+
+    def station(self):
+        station = self.simulated()
+        station.plan = lambda folder: {"name": "preview", "frames": self.FRAMES}
+        for button in (station.connect, station.start, station.load):
+            button(); wait(station)
+        return station
+
+    def test_the_frames_land_at_their_lines_of_one_pass(self):
+        station = self.station()
+        self.assertTrue(station.scan_frames({"name": "preview", "exposures": [3, 0, 2], "mirror": True}))
+        s = wait(station)
+        self.assertIsNone(s["error"])
+        out, size = Path(s["last_scan"]), session.LINE_BYTES
+        self.assertEqual((out / "pass.raw").stat().st_size, session.pass_lines(3600) * size)
+        with open(out / "pass.raw", "rb") as f:
+            for first, lines in ((100, 50), (300, 40)):
+                f.seek(first * size)
+                self.assertEqual(f.read(lines * size), self.data[first : first + lines].tobytes())
+            f.seek(200 * size)
+            self.assertEqual(f.read(60 * size), bytes(60 * size))  # the frame left out
+        json = __import__("json")
+        self.assertEqual(json.loads((out / "cut.json").read_text())["windows"], [self.FRAMES[0]["window"], self.FRAMES[2]["window"]])
+        about = json.loads((out / "scan.json").read_text())
+        self.assertEqual((about["dpi"], about["mirror"], about["frames"]), (3600, True, [{"number": 1, "exposure": 3, "passes": [3]}, {"number": 3, "exposure": 2, "passes": [2]}]))
+        self.assertFalse(list(out.glob("frame-*.raw")))
+        k = scanner.strip_step(3600)
+        first, rows = station.strip_rows(0)
+        self.assertTrue((rows[: -(-100 // k)] == 0).all())
+        self.assertTrue((rows[-(-100 // k)] == self.data[-(-100 // k) * k, :: scanner.STRIP_PIXELS]).all())
+
+    def test_wrong_choices_send_nothing(self):
+        station = self.station()
+        for exposures in ([3, 3], [3, 3, 9], [0, 0, 0], "3", [3, 0.5, 3], [3, True, 3]):
+            station.scan_frames({"name": "preview", "exposures": exposures, "mirror": False})
+            s = wait(station)
+            self.assertEqual(s["error"]["kind"], "refused")
+            self.assertIsNone(s["last_scan"])
+
+    def test_a_folder_that_is_no_preview_has_no_plan(self):
+        self.assertIn("error", self.simulated().plan(self.dir))
+
+    def test_a_frame_with_passes_of_its_own_for_green_and_blue(self):
+        station = self.station()
+        station.scan_frames({"name": "preview", "frames": [{"exposure": 2.5, "colours": True}, {"exposure": 0}, {"exposure": 3.3}], "mirror": False})
+        s = wait(station, 60)
+        self.assertIsNone(s["error"])
+        out, size = Path(s["last_scan"]), session.LINE_BYTES
+        about = __import__("json").loads((out / "scan.json").read_text())
+        self.assertEqual([f["passes"] for f in about["frames"]], [[2.5, 6], [3.3]])
+        self.assertEqual(s["pass"]["total"], 50 * 2 + 40)  # lines of all passes
+        with open(out / "pass.raw", "rb") as f:  # the simulation gives both passes the same lines: the join is those lines
+            f.seek(100 * size)
+            got = np.frombuffer(f.read(50 * size), dtype="<u2").astype(int)
+        self.assertLessEqual(np.abs(got - self.data[100:150].reshape(-1)).max(), 1)
+        self.assertFalse(list(out.glob("frame-*.raw")) + list(out.glob("part-*.raw")))

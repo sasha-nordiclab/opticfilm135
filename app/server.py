@@ -34,11 +34,14 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from optiscan import frames, session  # noqa: E402
-from optiscan.picture import chain, colour, defects, detail, develop, fill, negative, sharpness, stripes  # noqa: E402
+from optiscan.picture import chain, colour, crop, defects, detail, develop, fill, negative, sharpness, stripes  # noqa: E402
+import dust  # noqa: E402  (app/dust.py)
 import scanner  # noqa: E402  (app/scanner.py)
 
 STATIC = Path(__file__).resolve().parent / "static"
 STRIP_PIXELS = 43  # every 43rd pixel of the sensor: 120 wide
+SKY, SKY_SHARE, SKY_MORE = 0.85, 0.5, 0.4  # the upright guess: sky is above this share of the brightest; a side is the top when this share of it is sky, and this much more than of the side across
+TABLE_FINER = 4    # the picture of the pass on the cutting table: this many times finer than the strip
 FINE_SIDE = 2048   # pixels a side of a full-size part of the density sent to the page
 CACHE_VERSION = 4  # of the cached previews, strip and meta: 3 = streaks of the sensor taken out, the numbers of the strip kept in the meta; 4 = the width of the lines in the meta
 HOLDER = 0.15      # the grey of the holder in the strip, encoded
@@ -56,6 +59,7 @@ PREFS_FILE = "editor.json"  # in SCANS: the person's choices in the page
 PREFS_LIMIT = 65536
 CUT_FILE = "cut.json"   # the frame windows the person set, beside pass.raw: {"windows": [[x0, x1, y0, y1], ...]} (frames.find_windows' tuples)
 MAX_FRAMES = 40
+MOST_TRIM = 10          # per cent a side: the most Auto crop takes off on top of what it finds
 
 
 def validate_windows(windows, lines: int, width: int, dpi: int) -> list[tuple[int, int, int, int]]:
@@ -85,6 +89,7 @@ def validate_windows(windows, lines: int, width: int, dpi: int) -> list[tuple[in
 class Scan:
     def __init__(self, directory: Path, mirror: bool):
         self.dir, self.mirror = directory, mirror
+        self.bw = self._bw()
         self.cache = directory / "app-cache"
         self.lock = threading.Lock()
         self.ready, self.error, self.stage, self.done, self.total = False, None, "starting", 0, 0
@@ -105,6 +110,34 @@ class Scan:
         edit = directory / "edit.json"
         if edit.exists():
             self.edits = json.loads(edit.read_text()).get("frames", {})
+
+    def _bw(self) -> bool:
+        """Whether the film is black and white: what scan.json says, else the choice last made in the page."""
+        try:
+            kept = json.loads((self.dir / "scan.json").read_text()).get("bw")
+        except (OSError, ValueError, AttributeError):
+            kept = None
+        if isinstance(kept, bool):
+            return kept
+        try:
+            return json.loads((SCANS / PREFS_FILE).read_text()).get("bw") is True
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def set_bw(self, bw: bool) -> None:
+        """Keeps the choice with the scan. The pictures are not made again: the settings of a frame are read through look()."""
+        try:
+            kept = json.loads((self.dir / "scan.json").read_text())
+        except (OSError, ValueError):
+            kept = {}
+        (self.dir / "scan.json").write_text(json.dumps({**(kept if isinstance(kept, dict) else {}), "bw": bw}, indent=1))
+        with self.detail_lock:
+            self.bw = bw
+            self.fit_cache.clear()
+
+    def look(self, s: dict) -> dict:
+        """Cleaned settings as the pictures are made with them: for a black and white film, without colour."""
+        return chain.mono(s) if self.bw else s
 
     def _used(self) -> int | None:
         """The exposure the pass was made with, from scan.json (the app writes it); None when unknown."""
@@ -159,6 +192,46 @@ class Scan:
             self.edits = moved
             (self.dir / "edit.json").write_text(json.dumps({"frames": moved}, indent=1))
             (self.dir / CUT_FILE).write_text(json.dumps({"windows": [list(w) for w in windows]}))
+
+    def auto_cut(self, trim: float = 0.0) -> dict:
+        """The windows of the holder found anew (frames.find_windows), each brought in to its picture
+        (optiscan/picture/crop.py: the slivers of clear film between two pictures and the half shadow of the
+        holder's edge are left out), kept as the cut. Frame numbers and their settings stay. Returns per frame the
+        lines and pixels taken off each side, and the frames where no picture was told from clear film. `trim`: per cent
+        of the picture's length and height taken off every side on top of that (0 to MOST_TRIM), for a clean edge."""
+        if not (isinstance(trim, (int, float)) and not isinstance(trim, bool) and 0 <= trim <= MOST_TRIM):
+            raise ValueError(f"trim: 0 to {MOST_TRIM} per cent")
+        def work(samples, data):
+            windows, lag = frames.find_windows(samples, self.dpi, self.width), frames.shift(self.dpi)
+            if not windows:
+                raise ValueError("no frames found in this pass")
+            base = crop.base_level(data, windows, lag, self.dpi, self.width)
+            return windows, [crop.tighten(data, w, lag, self.dpi, self.width, base) for w in windows]
+
+        kept = self.cache / "auto-crop.json"  # the search does not depend on the cut or the side: another trim is arithmetic on it
+        try:
+            doc = json.loads(kept.read_text())
+            if doc["cache"] != CACHE_VERSION or doc["pass"] != (self.dir / "pass.raw").stat().st_mtime_ns:
+                raise ValueError
+            windows, tight = [tuple(w) for w in doc["windows"]], [(tuple(t), ok) for t, ok in doc["tight"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            windows, tight = self.with_pass(work)
+            kept.write_text(json.dumps({"cache": CACHE_VERSION, "pass": (self.dir / "pass.raw").stat().st_mtime_ns,
+                                        "windows": [[int(v) for v in w] for w in windows], "tight": [[[int(v) for v in t], bool(ok)] for t, ok in tight]}))
+        found = [[t[0] - w[0], w[1] - t[1], t[2] - w[2], w[3] - t[3]] for w, (t, _) in zip(windows, tight)]  # before the trim
+        inside = lambda t: (lambda dx, dy: (t[0] + dx, t[1] - dx, t[2] + dy, t[3] - dy))(round((t[1] - t[0]) * trim / 100), round((t[3] - t[2]) * trim / 100))
+        tight = [(inside(t), ok) for t, ok in tight]
+        self.put_cut([list(t) for t, _ in tight], list(range(1, len(tight) + 1)) if len(tight) == len(self.windows) else None)
+        self.windows = [t for t, _ in tight]  # for strip_window below; the caller opens the scan again
+        return {"found": found, "trim": trim, "strip": list(self.strip_size),
+                # where the page draws each frame on the strip: with the trim, and as found (the page moves the
+                # boxes itself for another trim)
+                "boxes": [self.strip_window(t) for t, _ in tight],
+                "untrimmed": [self.strip_window((w[0] + f[0], w[1] - f[1], w[2] + f[2], w[3] - f[3])) for w, f in zip(windows, found)],
+                "windows": [list(t) for t, _ in tight],  # in the units of the pass, with the trim and as found
+                "windows_untrimmed": [[w[0] + f[0], w[1] - f[1], w[2] + f[2], w[3] - f[3]] for w, f in zip(windows, found)],
+                "taken": [[t[0] - w[0], w[1] - t[1], t[2] - w[2], w[3] - t[3]] for w, (t, _) in zip(windows, tight)],
+                "unsure": [n for n, (_, ok) in enumerate(tight, 1) if not ok]}
 
     def reset_cut(self) -> None:
         """Back to the windows that frames.find_windows finds; the settings stay with the frame numbers."""
@@ -236,8 +309,16 @@ class Scan:
             windows = self.cut or frames.find_windows(samples, dpi, self.width)
             self.dpi, self.windows, self.total = dpi, [tuple(w) for w in windows], len(windows) + 1
             self.stage = "streaks of the sensor"
-            self.gains = stripes.gains(data, dpi)
-            np.save(self.cache / "gains.npy", self.gains)  # the streaks alone: the bad columns are added after, whatever the calibration
+            kept = self.cache / "gains.npy"  # the streaks belong to the pass, not to the cut: another cut reads them back
+            self.gains = None
+            if kept.exists() and kept.stat().st_mtime >= (self.dir / "pass.raw").stat().st_mtime:
+                try:
+                    self.gains = np.load(kept)
+                except (OSError, ValueError):
+                    self.gains = None
+            if self.gains is None or self.gains.shape != (data.shape[1], 3):
+                self.gains = stripes.gains(data, dpi)
+                np.save(kept, self.gains)  # the streaks alone: the bad columns are added after, whatever the calibration
             self.gains = self._with_defects(self.gains)
             previews = {}
             for n, w in enumerate(self.windows, 1):
@@ -296,6 +377,37 @@ class Scan:
         rgb[~film] = HOLDER
         return jpeg(rgb, 88)
 
+    def table_jpg(self, raw: bool = False) -> bytes:
+        """The whole pass, large: TABLE_FINER times finer than the strip each way. For the cutting table all of it
+        as a positive (the holder between the frames too: the frame boxes are set by what is seen there). `raw`:
+        the negative as the sensor read it, for the Scan window: one scale for the three colours (the brightest
+        places white), a display gamma, nothing else. Made once."""
+        # One picture per side of the film, whatever the cut: it is the ground the frame boxes are drawn on, and a new
+        # cut must not wait for it (its tones come from the frames of the cut that was in force when it was made).
+        path = self.cache / f"table-{'raw-' if raw else ''}{'m' if self.mirror else 'p'}.jpg"
+        with self.detail_lock:
+            if path.exists():
+                return path.read_bytes()
+
+        def work(samples, data):
+            kl = max(1, STRIP_PIXELS * self.dpi // frames.DPI // TABLE_FINER)
+            kp = max(1, self.strip_pixels() // TABLE_FINER)
+            lag = frames.shift(self.dpi)
+            rows = np.arange(0, data.shape[0] - max(lag), kl)
+            picture = np.stack([data[rows + lag[c], ::kp, c] for c in range(3)], axis=-1).astype(np.float32)
+            picture *= np.where(np.isnan(self.gains), 1.0, self.gains)[::kp][None]
+            if self.mirror:
+                picture = picture[:, ::-1]
+            if raw:
+                top = max(1.0, float(np.percentile(picture[::4, ::4], 99.5)))
+                return jpeg(np.clip(picture / top, 0, 1) ** (1 / 2.2), 88)
+            black, white, pivot = np.mean(list(self.stats.values()), axis=0)
+            return jpeg(colour.to_srgb(chain.render_wide(develop.density(picture, self.numbers), chain.clean(None), self.exposure, black, white, pivot)), 88)
+
+        body = self.with_pass(work)
+        path.write_bytes(body)
+        return body
+
     # ---- queries ----
     def strip_window(self, w):
         x0, x1, y0, y1 = w
@@ -309,7 +421,7 @@ class Scan:
 
     def info(self) -> dict:
         out = {"name": self.dir.name, "path": str(self.dir), "where": folder_text(self.dir), "elsewhere": self.dir.parent != SCANS.resolve(), "custom_cut": self.cut is not None,
-               "mirror": self.mirror, "ready": self.ready, "error": self.error,
+               "mirror": self.mirror, "bw": self.bw, "ready": self.ready, "error": self.error,
                "progress": {"stage": self.stage, "done": self.done, "total": self.total},
                "calibration": self.calibration["date"] if self.calibration else None}
         if self.ready:
@@ -388,14 +500,14 @@ class Scan:
         """The picture burned for an output: "srgb" (previews, thumbnails), "p3" (Display P3, what a P3 canvas
         shows), "p3proof" (the sRGB burn re-expressed in P3: what the sRGB file looks like on a P3 canvas)."""
         black, white, pivot = self.stats[n]
-        wide = chain.render_wide(d, self.settings(n) if settings is None else chain.clean(settings), self.exposure, black, white, pivot)
+        wide = chain.render_wide(d, self.look(self.settings(n) if settings is None else chain.clean(settings)), self.exposure, black, white, pivot)
         return {"srgb": colour.to_srgb, "p3": colour.to_display_p3, "p3proof": colour.srgb_proof_in_p3}[space](wide)
 
     def grain_level(self, n: int, settings: dict) -> dict:
         """The grain level of frame n by tone (detail.measure_grain), measured on the centre of the
         frame rendered with the colour settings but without detail work; kept in memory per frame
         and those settings (a change of colour measures again; the detail sliders do not)."""
-        s = chain.clean(settings)
+        s = self.look(chain.clean(settings))
         key = (n, json.dumps({k: v for k, v in s.items() if k not in ("rotation", "patch", *detail.KEYS)}, sort_keys=True))
         with self.detail_lock:
             if key not in self.grain:
@@ -421,7 +533,7 @@ class Scan:
     def detail_crop(self, n: int, settings: dict, cx: float, cy: float, w: int, h: int) -> bytes:
         """JPEG of w x h full-size pixels of the developed, turned frame round (cx, cy) (0..1): exactly
         what the export writes there. The region is rendered with the margin the filters read."""
-        s = chain.clean(settings)
+        s = self.look(chain.clean(settings))
         grain = self.grain_level(n, s) if self.needs_grain(s) else None
         W, H = self.final_size(n, s["rotation"])
         w, h = max(1, min(w, W)), max(1, min(h, H))
@@ -440,7 +552,7 @@ class Scan:
     def detail_fit(self, n: int, settings: dict, fit: int) -> bytes:
         """JPEG of the whole frame rendered at full size with the settings (the last render is kept per
         frame and settings), reduced with Lanczos to fit a square of `fit` pixels."""
-        s = chain.clean(settings)
+        s = self.look(chain.clean(settings))
         key = (n, json.dumps({k: v for k, v in s.items() if k not in ("patch",)}, sort_keys=True))
         grain = self.grain_level(n, s) if self.needs_grain(s) else None
         with self.detail_lock:
@@ -474,7 +586,7 @@ class Scan:
             def work(samples, data):
                 files = []
                 for n in numbers:
-                    s = self.settings(n)
+                    s = self.look(self.settings(n))
                     grain = self.grain_level(n, s) if self.needs_grain(s) else None
                     window = self.windows[n - 1]
                     if fmt in ("tiff", "tiff-prophoto"):
@@ -495,9 +607,33 @@ class Scan:
         finally:
             self.export_lock.release()
 
-    def thumb(self, n: int) -> bytes:
+    def upright(self, n: int) -> int | None:
+        """A guess at the turn that puts the frame upright, from the sky alone: the side of the positive that is
+        mostly near white, while the side across is not, goes up. None when no side is like that (indoors, no sky,
+        sky on two sides): the turn already set is then left alone. Tried on six frames of one film only."""
         d = self.density[n]
         k = max(1, round(d.shape[1] / 240))
+        v = np.asarray(self.render(n, negative.binned(d, k)), dtype=np.float32).mean(axis=2)
+        sky = v > SKY * max(float(v.max()), 1e-6)
+        h, w = sky.shape
+        sides = {0: sky[: h // 4].mean(), 180: sky[-(h // 4) :].mean(), 90: sky[:, : w // 4].mean(), 270: sky[:, -(w // 4) :].mean()}  # the turn that brings that side up
+        best = max(sides, key=sides.get)
+        return best if sides[best] >= SKY_SHARE and sides[best] - sides[(best + 180) % 360] >= SKY_MORE else None
+
+    def turn_upright(self) -> dict:
+        """Sets the turn of every frame the guess is sure of; {frame: turn or None}."""
+        out = {}
+        for n in sorted(self.density):
+            turn = self.upright(n)
+            out[n] = turn
+            if turn is not None and turn != self.settings(n)["rotation"]:
+                self.put_settings(n, {**self.settings(n), "rotation": turn})
+        return out
+
+    def thumb(self, n: int, size: int = 240) -> bytes:
+        """The frame from its preview, about `size` pixels wide before the turn (no more than the preview has)."""
+        d = self.density[n]
+        k = max(1, round(d.shape[1] / size))
         rgb = self.render(n, negative.binned(d, k))
         return jpeg(np.rot90(rgb, -self.settings(n)["rotation"] // 90), 85)
 
@@ -585,6 +721,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(path.read_bytes(), TYPES.get(path.suffix, "application/octet-stream"))
         if parts[1:2] == ["scanner"]:
             return self.scanner_route(method, parts[2:], query)
+        if parts[1:2] == ["dust"]:
+            return dust.route(self, method, parts[2:], scan)
         if parts[1:] == ["prefs"] and method in ("GET", "PUT"):
             return self.prefs(method)
         if parts[1:] == ["scans"] and method == "GET":
@@ -597,6 +735,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(self.calibration())
         if parts[1:] == ["calibration", "from-scan"] and method == "POST":
             return self.calibrate_from(self.body())
+        if parts[1:] == ["bw"] and method == "POST":
+            bw = self.body().get("bw") is True
+            if Handler.scan is not None:
+                Handler.scan.set_bw(bw)
+            return self.json({"bw": bw})
         if parts[1:] == ["open"] and method == "POST":
             return self.open(self.body())
         if parts[1:] == ["open-folder"] and method == "POST":
@@ -609,8 +752,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"error": "not ready"}, 503)
         if parts[1:2] == ["cut"] and len(parts) <= 3:
             return self.cut_route(method, parts[2:])
+        if parts[1:] == ["upright"] and method == "POST":
+            return self.json({"turns": scan.turn_upright()})
         if parts[1:] == ["strip.jpg"]:
-            return self.send(scan.strip_jpg, "image/jpeg")
+            return self.send(scan.table_jpg(query.get("look") == "raw") if query.get("size") == "table" else scan.strip_jpg, "image/jpeg")
         if len(parts) == 4 and parts[1] == "frame" and parts[2].isdigit() and int(parts[2]) in scan.density:
             n, what = int(parts[2]), parts[3]
             if what == "density" and "crop" in query:  # a part at full size: crop=u0,v0,u1,v1
@@ -627,7 +772,7 @@ class Handler(BaseHTTPRequestHandler):
             if what == "sharpness":
                 return self.json(scan.sharpness(n))
             if what == "thumb.jpg":
-                return self.send(scan.thumb(n), "image/jpeg")
+                return self.send(scan.thumb(n, max(60, min(4096, int(query.get("size", 240))))), "image/jpeg")
             if what == "settings":
                 if method == "PUT":
                     return self.json(scan.put_settings(n, self.body()))
@@ -636,7 +781,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     settings = json.loads(query["settings"]) if "settings" in query else scan.settings(n)
                     if "fit" in query:
-                        body = scan.detail_fit(n, settings, max(16, min(4096, int(query["fit"]))))
+                        body = scan.detail_fit(n, settings, max(16, min(16384, int(query["fit"]))))
                     else:
                         body = scan.detail_crop(n, settings, float(query.get("x", 0.5)), float(query.get("y", 0.5)),
                                                 max(16, min(4096, int(query.get("w", 900)))), max(16, min(4096, int(query.get("h", 900)))))
@@ -685,10 +830,13 @@ class Handler(BaseHTTPRequestHandler):
         station = self.station
         if method == "GET" and parts == []:
             return self.json(station.snapshot())  # what is stored; never touches USB
+        if method == "GET" and parts == ["plan"]:  # the frames of the open scan, when it is a preview; reads its file only
+            return self.json(station.plan(Handler.scan.dir) if Handler.scan is not None else {"error": "No scan is open."})
         if method == "GET" and parts == ["strip"]:
-            first, rows = station.strip_rows(int(query.get("since", 0)))
+            fine = query.get("fine") == "1"  # the picture the Scan window shows large
+            first, rows = station.strip_rows(int(query.get("since", 0)), fine)
             body = rows.astype("<u2").tobytes()
-            return self.send(body, "application/octet-stream", headers={"X-First": first, "X-Rows": len(rows), "X-Width": scanner.STRIP_WIDTH})
+            return self.send(body, "application/octet-stream", headers={"X-First": first, "X-Rows": len(rows), "X-Width": rows.shape[1]})
         if method == "POST" and len(parts) == 1:
             if parts[0] == "cancel":
                 station.cancel()
@@ -698,6 +846,8 @@ class Handler(BaseHTTPRequestHandler):
             if parts[0] == "scan":
                 options = self.body()
                 accepted = station.scan(options)
+            elif parts[0] == "frames":
+                accepted = station.scan_frames(self.body())
             elif parts[0] in jobs:
                 accepted = jobs[parts[0]]()
             else:
@@ -752,6 +902,14 @@ class Handler(BaseHTTPRequestHandler):
                 scan.put_cut(body.get("windows"), body.get("origin"))
             except ValueError as e:
                 return self.json({"error": str(e)}, 400)
+        elif method == "POST" and parts == ["auto"]:
+            try:
+                said = scan.auto_cut(self.body().get("trim", 0))
+            except ValueError as e:
+                return self.json({"error": str(e)}, 400)
+            Handler.scan = Scan(scan.dir, scan.mirror)
+            threading.Thread(target=Handler.scan.load, daemon=True).start()
+            return self.json({"ok": True, **said})
         elif (method == "DELETE" and not parts) or (method == "POST" and parts == ["reset"]):
             scan.reset_cut()
         else:
@@ -866,7 +1024,13 @@ def main(argv=None) -> int:
     parser.add_argument("--mirror", action="store_true", help="the film lay the other side up (for a scan without scan.json)")
     parser.add_argument("--port", type=int, default=8135)
     parser.add_argument("--simulate", type=Path, metavar="PASS_RAW", help="no scanner: replay this stored pass instead")
+    parser.add_argument("--simulate-preview", type=Path, metavar="PASS_RAW", help="with --simulate: the stored 300 dpi pass that a Preview replays")
+    parser.add_argument("--scans", type=Path, metavar="DIR", help="keep and list the scans in this folder instead of local/scans (for a simulation: its scans are copies)")
     args = parser.parse_args(argv)
+    if args.scans:
+        global SCANS
+        args.scans.mkdir(parents=True, exist_ok=True)
+        SCANS = args.scans.resolve()
     from optiscan import moves
     moves.select = moves.DEFAULT  # fast holder moves in eighth steps, as the commands make them
     Handler.mirror = args.mirror
@@ -874,7 +1038,7 @@ def main(argv=None) -> int:
         if not args.simulate.is_file():
             print(f"no such file: {args.simulate}", file=sys.stderr)
             return 2
-        make = lambda report: scanner.SimulatedDriver(args.simulate, report=report)
+        make = lambda report: scanner.SimulatedDriver(args.simulate, report=report, preview_raw=args.simulate_preview)
         Handler.station = scanner.Station(make, SCANS)
     else:
         Handler.station = scanner.Station(scans=SCANS)

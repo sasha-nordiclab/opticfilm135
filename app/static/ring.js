@@ -102,6 +102,17 @@ export function clean(s) {
   return o;
 }
 
+// Cleaned settings as a black and white film takes them: no colour in the picture, no colour correction applied
+// (chain.mono). The tone settings stay.
+export function mono(s) {
+  const o = clean(s);
+  o.saturation = 0;
+  o.cmy = [0, 0, 0];
+  for (const r of RANGES) o.ranges[r].cmy = [0, 0, 0];
+  for (const c of CURVES.slice(1)) o.curves[c] = [[0, 0], [1, 1]];
+  return o;
+}
+
 // range: "all", or "shadows" / "mids" / "highs": the cmy and brightness of the sector go to that range.
 export function sectorSettings(s, sector, step, range = "all") {
   const o = clean(s);
