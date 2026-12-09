@@ -80,6 +80,8 @@ def selftest(window) -> None:
             time.sleep(1)
             if window.evaluate_js(ready):
                 break
+        window.evaluate_js("document.querySelector('#tabs [data-tab=edit]').click()")  # the check draws in the Edit tab's canvas
+        time.sleep(3)
         window.evaluate_js("window.__check = null; window.selfCheck().then(r => { window.__check = "
                            "{points: r.points, worst: r.worst, off: r.off_by_more_than_1, space: window.debug.space}; })"
                            ".catch(e => { window.__check = {error: String(e)}; });")

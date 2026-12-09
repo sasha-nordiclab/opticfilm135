@@ -13,7 +13,8 @@ $PY -m PyInstaller --noconfirm --clean --windowed \
   --name "OptiScan 135" \
   --icon "$PWD/packaging/macos/OptiScan.icns" \
   --osx-bundle-identifier com.nordiclab.optiscan135 \
-  --paths "$PWD" --paths "$PWD/app" \
+  --paths "$PWD" --paths "$PWD/app" --paths "$PWD/tools" \
+  --hidden-import merge --hidden-import backtest \
   --add-data "$PWD/app/static:static" \
   --add-binary "$LIBUSB:." \
   --collect-submodules optiscan \
