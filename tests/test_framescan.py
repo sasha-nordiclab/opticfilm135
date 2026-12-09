@@ -65,6 +65,8 @@ class Model:
             if reg == 0x0F and v == 0x01:
                 self.start()
             else:
+                if reg == 0x01 and self.regs[0x01] & 0x01 and not v & 0x01 and self.data and self.regs[0x02] & 0x30 == 0x30:
+                    self.data, self.returning = 0, 3    # a pass ended early with AGOHOME (assumed; not seen on the scanner)
                 self.regs[reg] = v
 
     def start(self):

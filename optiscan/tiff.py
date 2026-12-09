@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import struct
 
-_SHORT, _LONG, _RATIONAL = 3, 4, 5
+_SHORT, _LONG, _RATIONAL, _UNDEFINED = 3, 4, 5, 7
+ICC_PROFILE = 34675
 
 
-def header(width: int, height: int, dpi: int, dpi_down: int | None = None) -> bytes:
+def header(width: int, height: int, dpi: int, dpi_down: int | None = None, icc: bytes | None = None) -> bytes:
     """Everything before the pixel data: little-endian, one strip. `dpi_down`
-    is the resolution down the picture where it differs from the one across."""
+    is the resolution down the picture where it differs from the one across.
+    `icc` is an ICC profile to embed (tag 34675); without it the header is as it always was."""
     tags = [  # (tag, type, count, value or None for "stored after the directory")
         (256, _LONG, 1, width),
         (257, _LONG, 1, height),
@@ -25,9 +27,14 @@ def header(width: int, height: int, dpi: int, dpi_down: int | None = None) -> by
         (284, _SHORT, 1, 1),         # samples of a pixel stored together
         (296, _SHORT, 1, 2),         # resolution in inches
     ]
+    if icc:
+        tags.append((ICC_PROFILE, _UNDEFINED, len(icc), None))
     extra = struct.pack("<3H", 16, 16, 16) + b"\x00\x00" + struct.pack("<4L", dpi, 1, dpi_down or dpi, 1)
+    icc_at = len(extra)
+    if icc:
+        extra += icc + b"\x00" * (len(icc) % 2)  # the pixel data starts on an even byte
     extra_at = 8 + 2 + 12 * len(tags) + 4
-    stored = {258: extra_at, 282: extra_at + 8, 283: extra_at + 16, 273: extra_at + len(extra)}
+    stored = {258: extra_at, 282: extra_at + 8, 283: extra_at + 16, 273: extra_at + len(extra), ICC_PROFILE: extra_at + icc_at}
     out = struct.pack("<2sHL", b"II", 42, 8) + struct.pack("<H", len(tags))
     for tag, kind, count, value in tags:
         value = stored[tag] if value is None else value
@@ -36,11 +43,11 @@ def header(width: int, height: int, dpi: int, dpi_down: int | None = None) -> by
     return out + struct.pack("<L", 0) + extra
 
 
-def write(path, width: int, height: int, rows, dpi: int, dpi_down: int | None = None) -> None:
+def write(path, width: int, height: int, rows, dpi: int, dpi_down: int | None = None, icc: bytes | None = None) -> None:
     """`rows`: `height` byte strings of `width` pixels, each three
-    little-endian 16-bit samples (red, green, blue)."""
+    little-endian 16-bit samples (red, green, blue). `icc`: a profile to embed."""
     with open(path, "wb") as f:
-        f.write(header(width, height, dpi, dpi_down))
+        f.write(header(width, height, dpi, dpi_down, icc))
         n = 0
         for row in rows:
             if len(row) != width * 6:

@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import calibrate, load as load_seq, models, quit as quit_seq, scan as scan_seq, session, start as start_seq, widescan
-from .sequence import Aborted
+from .sequence import Aborted, Cancelled
 from .usbio import UsbIo
 
 # Registers the vendor driver itself reads while idle (config keys in
@@ -62,15 +62,19 @@ class Stopped(Exception):
     else None. `cancelled`: it was cancel(), not a fault. For a scan, `raw`,
     `lines` and `of_lines` say what pass.raw holds.
 
-    After a cancelled or an aborted pass the driver sends nothing more, no
-    quit and no eject: the motor stop that the sequence sends itself is the
-    last transfer. The way out is to switch the scanner off and on and then
-    `eject`."""
+    `home`: a cancelled pass ended as the vendor driver ends one and the chip
+    brought the holder back to the home sensor; the scanner is as after a
+    whole pass and `quit()` can follow.
+
+    Without `home` the driver sends nothing more after a cancelled or an
+    aborted pass, no quit and no eject: the motor stop that the sequence
+    sends itself is the last transfer. The way out is then to switch the
+    scanner off and on and then `eject`."""
 
     def __init__(self, reason: str, status=None, after=None, cancelled: bool = False,
-                 raw=None, lines=None, of_lines=None):
+                 raw=None, lines=None, of_lines=None, home: bool = False):
         super().__init__(reason)
-        self.reason, self.status, self.after, self.cancelled = reason, status, after, cancelled
+        self.reason, self.status, self.after, self.cancelled, self.home = reason, status, after, cancelled, home
         self.raw, self.lines, self.of_lines = raw, lines, of_lines
 
 
@@ -80,11 +84,6 @@ class VendorAppRunning(Exception):
 
 class Busy(Exception):
     """Another call of this Driver is running."""
-
-
-class Cancelled(Aborted):
-    """Raised from the sink of the pass, so that the sequence sends its motor
-    stop and ends."""
 
 
 def vendor_app_running() -> bool:
@@ -189,6 +188,43 @@ class Driver:
         self._enter(False)
         try:
             return collect(self.io, brequest)
+        finally:
+            self._lock.release()
+
+    def stage(self) -> dict:
+        """Where the scanner stands, from reads alone: "cold" (just switched on,
+        a holder at the slot), "cold_no_holder", "started" (after the cold start
+        with a holder: the load can follow), "loaded" (after the holder load),
+        "after_pass" (after a whole pass, the holder inside) or "other" (nothing
+        of ours starts from there). The checks are those the calls make before
+        they write; "why" holds what each of them said."""
+        self._enter(False)
+        try:
+            io, rq = self.io, start_seq.BREQUEST
+            reg01, reg03, reg101 = io.read_reg(0x01, rq), io.read_reg(0x03, rq), io.read_reg(0x101, rq)
+            why = {"cold": start_seq.cold_state_problem(io.read_gpio(rq), reg01, reg03, reg101)}
+            if why["cold"] is None:
+                return {"stage": "cold" if reg101 & start_seq.LOADER else "cold_no_holder", "why": why}
+            why["started"] = load_seq.after_start_problem(tuple(io.read_reg(reg, rq) for reg in load_seq.AFTER_START_REGS))
+            if why["started"] is None:
+                return {"stage": "started", "why": why}
+            state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
+            why["loaded"] = calibrate.after_load_problem(state, reg03, reg101)
+            why["after_pass"] = calibrate.after_pass_problem(state, reg03, reg101)
+            for name in ("loaded", "after_pass"):
+                if why[name] is None:
+                    return {"stage": name, "why": why}
+            return {"stage": "other", "why": why}
+        finally:
+            self._lock.release()
+
+    def button(self, timeout_ms: int = 200) -> int | None:
+        """One byte from the interrupt endpoint, or None when none came in time: a button of the scanner
+        (config ButtonID: 44 eject, 20, 40 and 04 the three others) or 08, the holder pushed in. A read;
+        nothing is written. See "Interrupt bytes and the eject" in docs/protocol.md."""
+        self._enter(False)
+        try:
+            return self.io.read_interrupt(timeout_ms)
         finally:
             self._lock.release()
 
@@ -327,7 +363,8 @@ class Driver:
                 (out / "sensor.json").write_text(json.dumps({**widescan.info(run), "lines": lines}, indent=1))
             if stopped is not None:
                 self._emit("scan", "stopped")
-                raise Stopped(str(stopped), run.status, after, isinstance(stopped, Cancelled), raw, lines, of_lines) from stopped
+                raise Stopped(str(stopped), run.status, after, isinstance(stopped, Cancelled), raw, lines, of_lines,
+                              home=isinstance(stopped, Cancelled) and run.home) from stopped
             self._emit("scan", "done")
             return {**r, "calibration_lines": r["lines"], "raw": raw, "line_bytes": line_bytes, "lines": lines, "of_lines": of_lines, "after": after}
         finally:

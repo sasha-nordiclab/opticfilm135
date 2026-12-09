@@ -118,6 +118,23 @@ class Refusals(unittest.TestCase):
         self.assertTrue(err.getvalue().endswith("nothing sent: no insert signal came\n"))
 
 
+class Stage(unittest.TestCase):
+    def test_reads_only_and_names_the_state(self):
+        silent = Silent()
+        self.assertEqual(driver.Driver.over(silent).stage()["stage"], "other")  # a write would have raised
+        self.assertGreater(silent.reads, 0)
+        loaded = ScanModel()
+        loaded.read_gpio = lambda brequest=0x0C: 0x00
+        self.assertEqual(driver.Driver.over(loaded).stage()["stage"], "loaded")
+        cold = {0x01: 0x00, 0x03: 0x8F, 0x101: 0x48}
+        for regs, name in ((cold, "cold"), ({**cold, 0x101: 0x40}, "cold_no_holder")):
+            scanner = Silent(regs=regs)
+            scanner.read_gpio = lambda brequest=0x0C: 0x00
+            self.assertEqual(driver.Driver.over(scanner).stage()["stage"], name)
+        after_start = dict(zip(load.AFTER_START_REGS, load.AFTER_START))
+        self.assertEqual(driver.Driver.over(Silent(regs=after_start)).stage()["stage"], "started")
+
+
 class FullScan(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -237,8 +254,8 @@ class WideRefusals(unittest.TestCase):
 
 
 class CancelInThePass(unittest.TestCase):
-    def test_the_motor_stop_is_the_last_thing_sent(self):
-        model, events = ScanModel(), []
+    def cancel_after_three_chunks(self, model):
+        events = []
         d = driver.Driver.over(model, report=events.append, sleep=model.sleep, clock=model.clock)
         seen = {}
 
@@ -253,13 +270,29 @@ class CancelInThePass(unittest.TestCase):
         e = raised.exception
         self.assertTrue(e.cancelled)
         self.assertEqual(seen["chunks"], 3)
-        self.assertEqual(model.sent[seen["sent"]:],
-                         [("OUT", t.value, t.index, bytes(t.data)) for t in emergency_stop(seen["reg02"])])
         self.assertEqual(model.reads, seen["reads"])  # no more image data was asked for
         self.assertEqual(e.lines, 3 * session.READ_CHUNK // session.LINE_BYTES)
         self.assertEqual(e.of_lines, session.pass_lines(300))
         self.assertIsNotNone(e.after)
         self.assertEqual(events[-1]["event"], "stopped")
+        return d, e, model.sent[seen["sent"]:], seen
+
+    def test_the_scan_bit_is_cleared_and_the_chip_brings_the_holder_home(self):
+        model = ScanModel()
+        d, e, sent, seen = self.cancel_after_three_chunks(model)
+        self.assertTrue(e.home)
+        stop = [("OUT", t.value, t.index, bytes(t.data)) for t in emergency_stop(seen["reg02"])]
+        self.assertFalse(any(t in sent for t in stop))  # the motor is left to the chip
+        self.assertEqual(model.regs[0x01], 0x22)
+        self.assertEqual(model.place, 0)
+        self.assertEqual(model.read_reg(0x101), scan.STATUS_BACK)
+
+    def test_a_holder_that_does_not_come_home_gets_the_motor_stop(self):
+        model = ScanModel()
+        model.comes_home = False
+        d, e, sent, seen = self.cancel_after_three_chunks(model)
+        self.assertFalse(e.home)
+        self.assertIn("cancelled; holder coming back", e.reason)  # the motor has stopped away from the sensor
 
     def test_a_fault_is_not_a_cancel(self):
         model = ScanModel()

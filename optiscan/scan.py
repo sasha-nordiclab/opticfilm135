@@ -44,7 +44,7 @@ import time
 
 from . import afe, motor_tables, moves, session, shading
 from .calibrate import PAUSE_SETTLE, STATUS_IDLE, FrontEnd
-from .sequence import FEEDFSH, REG_STATUS, Aborted, Write
+from .sequence import FEEDFSH, REG_STATUS, Aborted, Cancelled, Write
 
 LINEDARK = 0x300   # config: black level asked for the dark lines
 PIXELDARK = 0x200  # and added for the white lines and the pass
@@ -363,6 +363,12 @@ class Scan(FrontEnd):
                 self.send(session._read(n)[:1])
                 self.sink(self.io.bulk_in(n))
                 left -= n
+        except Cancelled:
+            if self.pass_reg02 != 0x30:  # no AGOHOME, or a pass backwards: nothing brings the holder home
+                self.stop()
+                raise
+            self._cancelled_home()
+            raise
         except BaseException:
             self.stop()
             raise
@@ -378,6 +384,35 @@ class Scan(FrontEnd):
         self.read(REG_STATUS)
         self.text("003=20", "001=22")
         return {"pass_seconds": seconds}
+
+    home = False  # a cancelled pass ended with the holder back at the home sensor
+
+    def _cancelled_home(self) -> None:
+        """A cancelled pass: the end of a whole pass sent early. The vendor
+        driver (CScan::StopScanThread, CScanApi::StopScan, decompiled) ends the
+        read, clears the scan bit and waits for the motor; reg 0x02 keeps
+        AGOHOME, so the chip turns the holder round as it does after the last
+        line. `home` is set when the holder is back and the scanner reads as
+        after a whole pass; anything else raises Aborted, with the motor stop
+        sent if the holder did not come back in time. Not in the recordings;
+        not yet run on the scanner."""
+        self.home = False
+        self.where = "pass, cancelled"
+        self.data_end = self.clock()
+        try:
+            if self.pass_current is not None:
+                self.write((REG_CURRENT, CURRENT_FULL))
+            self.send([Write(0x8D, 0, b"\x00")])
+            self.io.control_in(0x8E, 0x0018, 1)
+            self.read(REG_STATUS)
+            self.text("003=20", "001=22")
+            self._return()
+        except Aborted as e:  # still the person's cancel, with what went wrong after it
+            raise Cancelled(f"cancelled; {e}") from e
+        except BaseException:
+            self.stop()
+            raise
+        self.home = True
 
     def _return(self) -> dict:
         self.where = "holder coming back"

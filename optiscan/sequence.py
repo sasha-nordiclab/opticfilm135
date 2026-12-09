@@ -69,6 +69,14 @@ def emergency_stop(reg02: int) -> list[Write]:
     ]
 
 
+class Cancelled(Aborted):
+    """Raised from the sink of a pass to end it early at the person's wish.
+    A pass with the chip's own return (reg 0x02 = 30) then ends as the vendor
+    driver's StopScanThread ends one: the scan bit is cleared, the motor is left
+    alone and the chip brings the holder home. Any other pass gets the motor
+    stop."""
+
+
 class Sequence:
     """One run of a sequence. Every reply is compared with what the scanner
     answered in the recordings; on the first different one the run stops and
