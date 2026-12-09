@@ -2,10 +2,11 @@
 // canvas pixels are read back and compared with what the server computes for
 // the same place of the frame and the same settings (/api/frame/<n>/pixel).
 // Run from the console: await selfCheck(), or open the page as /?check.
-import { hitSector, sectorSettings, sourceUv } from "./ring.js";
+import { cellAt, clean, framePoint, mirrored, sectorSettings, sourceUv } from "./ring.js";
 
-const EDGE = 4;        // CSS pixels kept clear of the edges of a sector, of the centre and of the rim
+const EDGE = 4;        // CSS pixels kept clear of the edges of a cell
 const MODES = ["colour", "tone"];
+const VIEWS = ["whole", "zoom"];
 
 // A small seeded generator, so that a run can be repeated.
 function mulberry32(seed) {
@@ -17,24 +18,19 @@ function mulberry32(seed) {
   };
 }
 
-// A place on the canvas: a third of the points in the centre disc, the others
-// over the sectors; null when it is too near an edge to be told apart.
-function pick(g, random) {
-  const sec = (2 * Math.PI) / g.n;
-  let rho, a;
-  if (random() < 1 / 3) {
-    rho = Math.sqrt(random()) * (g.r0 - g.gap);
-  } else {
-    rho = g.r0 + random() * (g.R - g.r0);
+// A place on the canvas: a third of the points in the centre circle, the others
+// over the wedges; null when it is too near an edge (the neighbours round it
+// must be the same cell).
+function pick(g, random, i) {
+  const want = !g.cells ? -1 : i % (g.n + 1) - 1;  // the circle, then every wedge in turn
+  for (let i = 0; i < 300; i++) {
+    const x = g.sc[0] + (random() - 0.5) * 2 * g.hw, y = g.sc[1] + (random() - 0.5) * 2 * g.hh;
+    if (cellAt(g, x, y) !== want) continue;
+    let near = true;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) if (cellAt(g, x + dx * EDGE, y + dy * EDGE) !== want) near = false;
+    if (near) return [x, y];
   }
-  a = random() * 2 * Math.PI;
-  if (rho > g.r0 - g.gap - EDGE && rho < g.r0 + EDGE) return null;  // the rim of the centre and the gap
-  if (rho > g.R - EDGE) return null;                                  // the outer rim
-  if (rho > g.r0) {
-    const off = Math.abs(((a / sec + 0.5) % 1 + 1) % 1 - 0.5) * sec;  // angle from the nearest sector centre
-    if ((sec / 2 - off) * rho < EDGE) return null;                    // too near the edge between two sectors
-  }
-  return [g.c[0] + rho * Math.cos(a), g.c[1] - rho * Math.sin(a)];
+  return null;
 }
 
 const sizes = new Map();  // "frame/level" -> [w, h] of that level of the density
@@ -48,62 +44,84 @@ async function levelSize(n, level) {
   return sizes.get(key);
 }
 
-export async function selfCheck(count = 40) {
+export async function selfCheck(count = 260) {
   const dbg = window.debug, state = dbg.state;
   const canvas = document.getElementById("gl");
-  const saved = { mode: state.mode, whole: state.whole, lod: state.lod, wheel: state.wheel, hover: state.hover };
+  const saved = { layout: state.layout, mode: state.mode, view: state.view, lod: state.lod, cells: state.cells, hover: state.hover, plain: state.plain, range: state.range, preview: state.preview, settings: state.settings[state.frame] };
+  // a state with ranges and curves set: the second set of combinations runs with it
+  const saturated = clean({ ...saved.settings, saturation: 1.6 });
+  const rich = clean({ ...saved.settings, ranges: { shadows: { cmy: [10, -5, 0], brightness: 8 }, mids: { cmy: [-6, 0, 12], brightness: 0 }, highs: { cmy: [0, 0, -10], brightness: -6 } },
+    curves: { master: [[0, 0], [0.3, 0.2], [0.7, 0.85], [1, 1]], blue: [[0, 0.05], [0.5, 0.45], [0.8, 0.95], [1, 1]] } });
+  const corner = (x, y) => clean({ ...saved.settings, patch: [x, y, 0.6] });  // dragged into a corner of the frame: clamped, and the wedges mirror
   const random = mulberry32(135);
   const details = [];
   let points = 0, worst = 0, off = 0;
   try {
-    dbg.setWheel(true);
-    const combos = [];  // mode x whole x mip level
-    for (const mode of MODES) for (const whole of [true, false]) for (const lod of [0, 1]) combos.push({ mode, whole, lod });
+    dbg.setCells(true);
+    const combos = [];  // mode x view x mip level, and the cells off in both views
+    for (const mode of MODES) for (const view of VIEWS) for (const lod of [0, 1]) combos.push({ mode, view, lod, cells: true });
+    for (const view of VIEWS) combos.push({ mode: "colour", view, lod: 0, cells: false });
+    for (const mode of MODES) for (const [view, range] of [["whole", "shadows"], ["zoom", "highs"]]) combos.push({ mode, view, lod: 0, cells: true, range, rich: true });
+    // the patch in the corners of the frame (the wedges reach past it and show it mirrored)
+    for (const [mode, cells, at] of [["colour", true, [0, 0]], ["tone", true, [1, 1]], ["colour", true, [1, 0]], ["colour", false, [0, 1]]]) combos.push({ mode, view: "zoom", lod: 0, cells, at });
+    // the tiles: both sets of sectors, the whole frame and the patch, and the patch in a corner
+    for (const mode of MODES) for (const view of VIEWS) combos.push({ mode, view, lod: 0, cells: true, layout: "tiles" });
+    combos.push({ mode: "tone", view: "zoom", lod: 0, cells: true, layout: "tiles", at: [1, 0] }, { mode: "colour", view: "zoom", lod: 1, cells: true, layout: "tiles", range: "mids", rich: true });
+    // Space: the plain look, from either view (it fits the whole frame, no cells)
+    for (const view of VIEWS) combos.push({ mode: "colour", view, lod: 0, cells: true, plain: true });
+    // saturated settings, so that colours outside sRGB are met and the gamut fit is exercised; and the sRGB proof
+    for (const [mode, view, proof] of [["colour", "whole", false], ["tone", "zoom", false], ["colour", "zoom", true], ["colour", "whole", true]]) combos.push({ mode, view, lod: 0, cells: true, sat: true, proof });
     const each = Math.ceil(count / combos.length);
-    for (const { mode, whole, lod } of combos) {
+    for (const { mode, view, lod, cells, range = "all", rich: withRich = false, sat = false, proof = false, plain = false, at = null, layout = "ring" } of combos) {
       if (points >= count) break;
+      state.settings[state.frame] = at ? corner(...at) : withRich ? rich : sat ? saturated : saved.settings;
+      const space = dbg.space === "p3" ? (proof ? "p3proof" : "p3") : "srgb";
+      state.range = range;
+      state.preview = proof ? "proof" : "display";
+      state.plain = plain;
+      state.layout = layout;
+      dbg.setCells(cells);
       dbg.setMode(mode);
-      dbg.setWhole(whole);
+      dbg.setView(view);
       dbg.setLod(lod);
       state.hover = -1;
       dbg.draw();
-      const g = dbg.geom, n = state.frame, dpr = canvas.width / canvas.clientWidth;
+      const g = dbg.geom, cellsOn = g.cells, n = state.frame, dpr = canvas.width / canvas.clientWidth;
       const settings = state.settings[n];
       const [w, h] = await levelSize(n, lod);
       let done = 0, tries = 0;
       while (done < each && points < count && tries++ < 400) {
-        const p = pick(g, random);
+        const p = pick(g, random, done);
         if (!p) continue;
         const [x, y] = p;
         const px = (Math.round(x * dpr) + 0.5) / dpr, py = (Math.round(y * dpr) + 0.5) / dpr;
-        let tx = (px - g.frame.x) / g.frame.w, ty = (py - g.frame.y) / g.frame.h;
-        const k = hitSector(g, px, py);  // -1: the centre (rho < r0 - gap), the saved settings
-        let s = settings;
-        if (k >= 0) {
-          s = sectorSettings(settings, state.scan.sectors[mode][k], state.step);
-          if (!state.whole) {
-            const a = (2 * Math.PI * k) / g.n, mid = 0.5 * (g.r0 + g.R);
-            tx -= (mid * Math.cos(a)) / g.frame.w;
-            ty -= (-mid * Math.sin(a)) / g.frame.h;
-          }
-        }
+        const k = cellAt(g, px, py);  // -1: the centre (or cells off), the saved settings
+        if (k === null) continue;
+        const [ux0, uy0] = framePoint(g, k, px, py);
+        const [tx, ty] = [mirrored(ux0), mirrored(uy0)];  // the wedges show the frame mirrored beyond its edges
+        const s = k >= 0 && cellsOn ? sectorSettings(settings, state.scan.sectors[mode][k], state.step, range) : settings;
         if (tx < 0 || tx > 1 || ty < 0 || ty > 1) continue;  // the grey of the table
         const [u, v] = sourceUv(settings.rotation, tx, ty);
         const got = window.debugPixel(x, y);
-        const url = `/api/frame/${n}/pixel?x=${u * w}&y=${v * h}&level=${lod}&settings=${encodeURIComponent(JSON.stringify(s))}`;
+        const url = `/api/frame/${n}/pixel?x=${u * w}&y=${v * h}&level=${lod}&settings=${encodeURIComponent(JSON.stringify(s))}&space=${space}`;
         const want = (await (await fetch(url)).json()).rgb;
         if (!want) continue;
         const diff = Math.max(...got.map((c, i) => Math.abs(c - want[i])));
         worst = Math.max(worst, diff);
         if (diff > 1) off++;
         points++; done++;
-        details.push({ x: +x.toFixed(1), y: +y.toFixed(1), mode, whole, lod, sector: k, got, want, diff });
+        details.push({ x: +x.toFixed(1), y: +y.toFixed(1), layout, mode, view, cells: cellsOn, plain, lod, range, rich: withRich, sat, proof, space, sector: k, got, want, diff });
       }
     }
   } finally {
+    state.settings[state.frame] = saved.settings;
+    state.plain = saved.plain;
+    state.layout = saved.layout;
+    state.range = saved.range;
+    state.preview = saved.preview;
     dbg.setMode(saved.mode);
-    dbg.setWhole(saved.whole);
-    dbg.setWheel(saved.wheel);
+    dbg.setView(saved.view);
+    dbg.setCells(saved.cells);
     dbg.setLod(saved.lod);
     state.hover = saved.hover;
     dbg.draw();

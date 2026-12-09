@@ -22,7 +22,7 @@ class Pack(unittest.TestCase):
         s = chain.clean({"cmy": [20, 20, 30], "brightness": 99, "contrast": 0.2, "saturation": 5, "rotation": 450, "patch": [2, -1, 9]})
         self.assertEqual(s["cmy"], [0, 0, 10])
         self.assertEqual((s["brightness"], s["contrast"], s["saturation"], s["rotation"]), (60, 1.0, 2.0, 90))
-        self.assertEqual(s["patch"], [1.0, 0.0, 1.0])
+        self.assertEqual(s["patch"], [1.0, 0.0, 1.5])
         self.assertEqual(chain.clean(None), chain.clean({}))
 
 
@@ -82,6 +82,88 @@ class Chain(unittest.TestCase):
         plain = chain.render(d, chain.clean(None), 10.0, 0.0, 1.0, 0.4)
         cyan = chain.render(d, chain.clean({"cmy": [20, 0, 0]}), 10.0, 0.0, 1.0, 0.4)
         self.assertGreater(cyan[0, 0, 0], plain[0, 0, 0])  # more cyan filter -> redder, as in printing
+
+
+@unittest.skipIf(np is None, "numpy is not installed")
+class RangesAndCurves(unittest.TestCase):
+    def test_new_keys_default_and_old_settings_load(self):
+        s = chain.clean({"cmy": [0, 5, 0], "rotation": 90})  # as an old edit.json
+        self.assertEqual(s["ranges"], chain.clean(None)["ranges"])
+        self.assertEqual(s["ranges"]["mids"], {"cmy": [0.0, 0.0, 0.0], "brightness": 0.0})
+        self.assertEqual(s["curves"], {c: [[0.0, 0.0], [1.0, 1.0]] for c in ("master", "red", "green", "blue")})
+        self.assertEqual(chain.clean(s), s)
+        self.assertEqual(chain.clean({"ranges": "x", "curves": 3}), chain.clean(None))
+
+    def test_ranges_are_clamped_and_not_normalised(self):
+        s = chain.clean({"ranges": {"shadows": {"cmy": [-80, 10, 70], "brightness": 99}, "highs": {"cmy": [5, 5, 5]}}})
+        self.assertEqual(s["ranges"]["shadows"], {"cmy": [-60.0, 10.0, 60.0], "brightness": 60.0})
+        self.assertEqual(s["ranges"]["highs"]["cmy"], [5.0, 5.0, 5.0])
+
+    def test_curve_points_are_cleaned(self):
+        c = chain.clean_curve([[0.9, 0.8], [0.3, 2], [0.305, 0.1], [0.1, 0.4], [1, 0.5]])
+        xs = [p[0] for p in c]
+        self.assertEqual((xs[0], xs[-1]), (0.0, 1.0))
+        self.assertTrue(all(b - a >= 0.01 for a, b in zip(xs, xs[1:])))
+        self.assertEqual(xs, sorted(xs))
+        self.assertEqual(chain.clean_curve([[0.5, 0.5]]), [[0.0, 0.0], [1.0, 1.0]])
+        self.assertEqual(chain.clean_curve([[0.2, 0.3], [0.8, 0.9]]), [[0.0, 0.3], [1.0, 0.9]])  # ends forced to x = 0 and 1, y kept
+        many = [[i / 20, (i / 20) ** 2] for i in range(21)]
+        self.assertEqual(len(chain.clean_curve(many)), 12)
+
+    def test_curve_table(self):
+        ident = chain.curve_table([[0, 0], [1, 1]])
+        self.assertLess(float(np.abs(ident - np.arange(256) / 255.0).max()), 1e-6)
+        t = chain.curve_table([[0, 0], [0.2, 0.5], [0.6, 0.55], [1, 1]])
+        self.assertTrue(np.all(np.diff(t) >= -1e-12))  # monotone points, monotone table
+        self.assertAlmostEqual(t[51], 0.5, places=2)
+        # a known case: three points on a parabola, the PCHIP slopes at 0.5 are the harmonic mean
+        t = chain.curve_table([[0, 0], [0.5, 0.7], [1, 1]])
+        self.assertAlmostEqual(float(t[0]), 0.0)
+        self.assertAlmostEqual(float(t[255]), 1.0)
+        self.assertAlmostEqual(float(t[128]), 0.7016464, places=6)
+        self.assertTrue(np.all(np.diff(t) >= 0))
+
+    def test_sector_with_a_range(self):
+        s = chain.clean({"cmy": [0, 5, 5]})
+        r = chain.sector_settings(s, "colour", 0, 10, "shadows")
+        self.assertEqual(r["cmy"], s["cmy"])
+        self.assertEqual(r["ranges"]["shadows"]["cmy"], [10.0, 0.0, 0.0])
+        self.assertEqual(r["ranges"]["mids"], s["ranges"]["mids"])
+        t = chain.sector_settings(s, "tone", 1, 10, "highs")  # lighter, more contrast
+        self.assertEqual((t["brightness"], t["ranges"]["highs"]["brightness"]), (0.0, 10.0))
+        self.assertAlmostEqual(t["contrast"], 1.8 + 0.2)
+        self.assertEqual(chain.sector_settings(s, "colour", 0, 10, "all"), chain.sector_settings(s, "colour", 0, 10))
+
+    def test_a_range_moves_its_tonal_region(self):
+        d = np.zeros((3, 1, 3), dtype=np.float32)
+        d[:, 0, :] = np.array([0.3, 0.6, 0.9], dtype=np.float32)[:, None]
+        plain = chain.render(d, chain.clean(None), 10.0, 0.0, 1.0, 0.4)
+        grey = np.clip(plain, 0, 1)
+        pushed = chain.render(d, chain.clean({"ranges": {"shadows": {"cmy": [0, 0, 0], "brightness": 40}}}), 10.0, 0.0, 1.0, 0.4)
+        moved = np.abs(pushed - plain).max(axis=-1)[:, 0]
+        lum = (plain @ chain.LUMA)[:, 0]
+        order = np.argsort(lum)  # darkest first
+        self.assertGreater(moved[order[0]], moved[order[1]])
+        self.assertGreater(moved[order[1]], moved[order[2]] - 1e-9)
+        self.assertLess(moved[order[2]], 1e-6 + 0.0)
+        weights = chain.range_weights(np.linspace(0, 1, 11).astype(np.float32))
+        self.assertLess(float(np.abs(sum(weights) - 1).max()), 1e-6)
+        self.assertGreater(float(np.asarray(weights).min()), -1e-6)
+        red = chain.range_delta({"cmy": [10, 0, 0], "brightness": 0})  # luminance stays
+        self.assertAlmostEqual(float(red @ chain.LUMA), 0.0, places=6)
+
+    def test_a_curve_is_applied(self):
+        d = np.full((1, 1, 3), 0.5, dtype=np.float32)
+        plain = chain.render(d, chain.clean(None), 10.0, 0.0, 1.0, 0.4)
+        s = chain.clean({"curves": {"master": [[0, 0], [0.5, 0.7], [1, 1]]}})
+        lifted = chain.render(d, s, 10.0, 0.0, 1.0, 0.4)
+        table = chain.curve_table(s["curves"]["master"])
+        self.assertTrue(np.all(lifted > plain))
+        for c in range(3):
+            self.assertAlmostEqual(float(lifted[0, 0, c]), float(np.interp(plain[0, 0, c] * 255, np.arange(256), table)), places=5)
+        blue = chain.render(d, chain.clean({"curves": {"blue": [[0, 0], [0.5, 0.5], [1, 0.5]]}}), 10.0, 0.0, 1.0, 0.4)
+        self.assertLess(blue[0, 0, 2], plain[0, 0, 2] + 1e-6)
+        self.assertEqual(float(blue[0, 0, 0]), float(plain[0, 0, 0]))
 
 
 if __name__ == "__main__":

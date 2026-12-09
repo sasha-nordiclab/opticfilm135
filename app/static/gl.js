@@ -1,5 +1,5 @@
-// The renderer: one fragment-shader pass draws the wheel (the centre and the
-// sectors) or the whole frame, and the background. The picture maths is the same as optiscan/picture/chain.py.
+// The renderer: one fragment-shader pass draws the centre circle and the wedges
+// round it or the whole frame, and the background. The picture maths is the same as optiscan/picture/chain.py (render_wide).
 
 const VERT = `#version 300 es
 in vec2 a;
@@ -8,15 +8,25 @@ void main() { gl_Position = vec4(a, 0.0, 1.0); }`;
 const FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D u_tex;
-uniform vec2 u_res, u_c, u_origin, u_size, u_dx, u_dy;
-uniform float u_r0, u_R, u_gap, u_lod, u_px;
-uniform int u_n, u_rot, u_ring, u_hover, u_fill;
-uniform vec3 u_cmy[9];
+uniform vec2 u_res, u_origin, u_size, u_dx, u_dy;
+uniform vec4 u_sq;  // middle of the working rectangle (x, y), its half sides
+uniform float u_r0;  // radius of the centre circle
+uniform vec2 u_off[8];
+uniform float u_lod, u_px, u_gap;
+uniform int u_rot, u_cells, u_hover, u_n, u_tiles, u_fine;
+uniform float u_tile;  // half the side of a tile
+uniform sampler2D u_fineTex;
+uniform vec4 u_fineRect;  // the part of the source picture the full-size texture holds (u0, v0, u1, v1)
+uniform vec3 u_cmy[9], u_rd[27];
+uniform sampler2D u_curves;
+uniform int u_curved, u_out;
+uniform mat3 u_p3;
+uniform vec3 u_lumaS, u_lumaP3;
 uniform float u_br[9], u_con[9];
 uniform float u_sat, u_exposure, u_black, u_white, u_pivot, u_range, u_purity;
 out vec4 o;
-const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 const float PI = 3.14159265358979;
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
 vec2 src(vec2 uv) {
   if (u_rot == 90) return vec2(uv.y, 1.0 - uv.x);
@@ -24,66 +34,144 @@ vec2 src(vec2 uv) {
   if (u_rot == 270) return vec2(1.0 - uv.y, uv.x);
   return uv;
 }
-vec3 pipeline(vec3 d, vec3 cmy, float br, float con) {
-  d = clamp(d + 3.0 * u_purity * (d - vec3((d.r + d.g + d.b) / 3.0)), 0.0, 1.0);
+// The working chain is the extended-range one of chain.render_wide: channels may go below 0 and above 1,
+// every curve continued outside by point reflections; nothing is clipped until the output conversion.
+vec3 f01(vec3 v, float con) {
+  v = clamp(v, 0.0, 1.0);
+  vec3 below = u_pivot * pow(clamp(v, 0.0, u_pivot) / u_pivot, vec3(con));
+  vec3 above = 1.0 - (1.0 - u_pivot) * pow((1.0 - clamp(v, u_pivot, 1.0)) / (1.0 - u_pivot), vec3(con));
+  return mix(above, below, lessThan(v, vec3(u_pivot)));
+}
+vec3 contrastWide(vec3 v, float con) {
+  vec3 r = mix(f01(v, con), 2.0 - f01(2.0 - v, con), greaterThan(v, vec3(1.0)));
+  r = mix(r, -f01(-v, con), lessThan(v, vec3(0.0)));
+  r = mix(r, v, greaterThan(v, vec3(2.0)));
+  return mix(r, v, lessThan(v, vec3(-1.0)));
+}
+float tab(float x, int c) { return texture(u_curves, vec2((clamp(x, 0.0, 1.0) * 255.0 + 0.5) / 256.0, 0.5))[c]; }
+float curveWide(float v, int c) {
+  float f0 = tab(0.0, c), f1 = tab(1.0, c);
+  float r = v > 1.0 ? 2.0 * f1 - tab(2.0 - v, c) : (v < 0.0 ? 2.0 * f0 - tab(-v, c) : tab(v, c));
+  if (v > 2.0) r = 2.0 * f1 - f0 + (v - 2.0);
+  if (v < -1.0) r = 2.0 * f0 - f1 + (v + 1.0);
+  return r;
+}
+vec3 pipeline(vec3 d, vec3 cmy, float br, float con, int slot) {
+  d = d + 3.0 * u_purity * (d - vec3((d.r + d.g + d.b) / 3.0));
   float fl = pow(10.0, -u_range);
   vec3 x = (pow(vec3(10.0), u_range * (d - 1.0)) - fl) / (1.0 - fl);
   vec3 g = pow(vec3(10.0), cmy / 100.0);
   x *= g / dot(g, LUMA);
   float e = u_exposure * pow(10.0, br / 100.0);
-  x *= e;
+  x = max(x * e, vec3(-0.5));
   x = x * (1.0 + x / (e * e)) / (1.0 + x);
-  x = clamp(x, 0.0, 1.0);
-  x = clamp((x - u_black) / (u_white - u_black), 0.0, 1.0);
+  x = (x - u_black) / (u_white - u_black);
   float grey = dot(x, LUMA);
-  x = clamp(grey + u_sat * (x - grey), 0.0, 1.0);
-  vec3 v = mix(1.055 * pow(max(x, vec3(1e-9)), vec3(1.0 / 2.4)) - 0.055, x * 12.92, lessThanEqual(x, vec3(0.0031308)));
-  vec3 below = u_pivot * pow(clamp(v, 0.0, u_pivot) / u_pivot, vec3(con));
-  vec3 above = 1.0 - (1.0 - u_pivot) * pow((1.0 - clamp(v, u_pivot, 1.0)) / (1.0 - u_pivot), vec3(con));
-  return mix(above, below, lessThan(v, vec3(u_pivot)));
+  x = grey + u_sat * (x - grey);
+  vec3 a = abs(x);
+  vec3 v = sign(x) * mix(1.055 * pow(max(a, vec3(1e-9)), vec3(1.0 / 2.4)) - 0.055, a * 12.92, lessThanEqual(a, vec3(0.0031308)));
+  v = contrastWide(v, con);
+  // the tonal ranges: smooth weights of the luminance, each with its own delta in this cell
+  float t = clamp(dot(v, LUMA), 0.0, 1.0);
+  float ws = 1.0 - smoothstep(0.0, 0.5, t), wh = smoothstep(0.5, 1.0, t);
+  v = v + ws * u_rd[slot * 3] + (1.0 - ws - wh) * u_rd[slot * 3 + 1] + wh * u_rd[slot * 3 + 2];
+  // the curves: the channel's own, then the master (tables of 256 in one texture, rgb and a)
+  if (u_curved == 1) {
+    vec3 c = vec3(curveWide(v.r, 0), curveWide(v.g, 1), curveWide(v.b, 2));
+    v = vec3(curveWide(c.r, 3), curveWide(c.g, 3), curveWide(c.b, 3));
+  }
+  return v;
 }
-// uv: a place in the displayed frame; outside it, the grey of the table
+// the output conversions (colour.py): extended sRGB-encoded in, display colour out
+vec3 decodeSym(vec3 v) {
+  vec3 a = abs(v);
+  return sign(v) * mix(pow((a + 0.055) / 1.055, vec3(2.4)), a / 12.92, lessThanEqual(a, vec3(0.04045)));
+}
+vec3 encodeSrgb(vec3 l) {
+  vec3 a = clamp(l, 0.0, 1.0);
+  return mix(1.055 * pow(max(a, vec3(1e-9)), vec3(1.0 / 2.4)) - 0.055, a * 12.92, lessThanEqual(a, vec3(0.0031308)));
+}
+const float TOE = 0.002, THRESHOLD = 0.9, KNEE = 0.95;
+// smooth compression into (0, 1), no hard limit (colour.py compress): shadows, chroma, highlights
+vec3 compress(vec3 rgb) {
+  rgb = clamp(rgb, vec3(-1e6), vec3(1e6));
+  float a = max(max(rgb.r, rgb.g), rgb.b);
+  if (a < TOE) rgb = (rgb - a) + max(TOE * exp((a - TOE) / TOE), 1e-20);
+  a = max(max(max(rgb.r, rgb.g), rgb.b), 1e-20);
+  vec3 d = (a - rgb) / a;
+  vec3 x = max(d - THRESHOLD, 0.0) / (1.0 - THRESHOLD);
+  rgb = mix(rgb, a * (1.0 - THRESHOLD) / (1.0 + x), greaterThan(d, vec3(THRESHOLD)));
+  float m = max(max(rgb.r, rgb.g), rgb.b);
+  if (m > KNEE) {
+    float y = (m - KNEE) / (1.0 - KNEE);
+    rgb *= (KNEE + (1.0 - KNEE) * y / (1.0 + y)) / m;
+  }
+  return clamp(rgb, 0.0, 1.0);
+}
+// u_out 0: sRGB; 1: Display P3 canvas; 2: P3 canvas showing the sRGB burn (the proof)
+vec3 output_(vec3 v) {
+  vec3 lin = decodeSym(v);
+  if (u_out == 1) return encodeSrgb(compress(u_p3 * lin));
+  vec3 s = compress(lin);
+  if (u_out == 2) return encodeSrgb(u_p3 * s);
+  return encodeSrgb(s);
+}
+// uv: a place in the displayed frame
 vec3 shade(vec2 uv, int which) {
-  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec3(0.2);
+  // beyond the frame the picture is mirrored (a wedge reaches past it), the derivatives stay those of the unmirrored coordinate
+  vec2 f = mod(uv, 2.0);
+  uv = mix(f, 2.0 - f, greaterThan(f, vec2(1.0)));
   vec2 s = src(uv);
-  vec3 d = u_lod >= 0.0 ? textureLod(u_tex, s, u_lod).rgb : textureGrad(u_tex, s, u_dx, u_dy).rgb;
-  return pipeline(d, u_cmy[which], u_br[which], u_con[which]);
+  vec3 d;
+  // a close view: the full-size part where it covers the place
+  if (u_fine == 1 && all(greaterThanEqual(s, u_fineRect.xy)) && all(lessThanEqual(s, u_fineRect.zw))) d = texture(u_fineTex, (s - u_fineRect.xy) / (u_fineRect.zw - u_fineRect.xy)).rgb;
+  else d = u_lod >= 0.0 ? textureLod(u_tex, s, u_lod).rgb : textureGrad(u_tex, s, u_dx, u_dy).rgb;
+  return output_(pipeline(d, u_cmy[which], u_br[which], u_con[which], which));
 }
 void main() {
   vec2 p = vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y);
   vec3 col = vec3(0.251);
-  // the frame as it lies under the canvas: whole, or enlarged so that the patch is under the wheel
+  // the same tests as cellOf() in ring.js; q: against the middle of the working rectangle, y up
+  vec2 q = vec2(p.x - u_sq.x, u_sq.y - p.y);
+  if (abs(q.x) > u_sq.z || abs(q.y) > u_sq.w) { o = vec4(col, 1.0); return; }
   vec2 t = (p - u_origin) / u_size;
-  if (u_ring == 0) {
-    if (all(greaterThanEqual(t, vec2(0.0))) && all(lessThanEqual(t, vec2(1.0)))) col = shade(t, 8);
+  if (u_cells == 0) { o = vec4(shade(t, 8), 1.0); return; }
+  if (u_tiles == 1) {
+    // the same tests as cellAt() in ring.js: the middle tile, then the tile of each sector
+    vec2 d = p - u_sq.xy;
+    if (max(abs(d.x), abs(d.y)) <= u_tile) { o = vec4(shade(t, 8), 1.0); return; }
+    for (int k = 0; k < 8; k++) {
+      if (k >= u_n) break;
+      vec2 e = abs(d - u_off[k]);
+      float m = max(e.x, e.y);
+      if (m <= u_tile) {
+        col = shade(t - u_off[k] / u_size, k);
+        if (k == u_hover && u_tile - m < 2.5 * u_px) col = vec3(0.929, 0.420, 0.129);
+        break;
+      }
+    }
     o = vec4(col, 1.0);
     return;
   }
-  vec2 q = p - u_c;
+  col = vec3(0.135);  // the gaps
   float rho = length(q);
-  // the body of the wheel: a dark disc that the centre and the sectors are set into
-  col = mix(col, vec3(0.135), clamp(u_R + 6.0 * u_px - rho + 0.5, 0.0, 1.0));
-  // the centre: the patch as it is now
-  float core = clamp(u_r0 - u_gap - rho + 0.5, 0.0, 1.0);
-  if (core > 0.0) col = mix(col, shade(t, 8), core);
   float sec = 2.0 * PI / float(u_n);
-  float a = atan(-q.y, q.x);
+  float a = atan(q.y, q.x);
   if (a < 0.0) a += 2.0 * PI;
   int k = int(floor(a / sec + 0.5));
   if (k >= u_n) k = 0;
   float da = a - float(k) * sec;
   if (da > PI) da -= 2.0 * PI;
-  // how far inside its sector the point is, in pixels: to the sides, the hole and the rim
-  float edge = min(rho * sin(sec * 0.5 - abs(da)) - u_gap * 0.5, min(rho - u_r0, u_R - rho));
-  float cover = clamp(edge + 0.5, 0.0, 1.0);
-  if (cover > 0.0) {
-    // u_fill 1: one picture lies across the whole wheel, each sector its own version of it;
-    // u_fill 0: every sector shows what the centre shows, moved to the middle of the sector
-    vec2 ts = t;
-    if (u_fill == 0) ts -= 0.5 * (u_r0 + u_R) * vec2(cos(float(k) * sec), -sin(float(k) * sec)) / u_size;
-    vec3 c = shade(ts, k);
-    if (k == u_hover && edge < 2.5 * u_px) c = vec3(0.929, 0.420, 0.129);
-    col = mix(col, c, cover);
+  if (rho <= u_r0 - u_gap * 0.5) {
+    col = shade(t, 8);
+  } else if (rho >= u_r0 + u_gap * 0.5) {
+    float ray = rho * sin(sec * 0.5 - abs(da)) - u_gap * 0.5;
+    if (ray >= 0.0) {
+      col = shade(t - u_off[k] / u_size, k);
+      // the orange outline of the hovered wedge, along its edges (and the arc round the circle)
+      float edge = min(ray, min(rho - u_r0 - u_gap * 0.5, min(u_sq.z - abs(q.x), u_sq.w - abs(q.y))));
+      if (k == u_hover && edge < 2.5 * u_px) col = vec3(0.929, 0.420, 0.129);
+    }
   }
   o = vec4(col, 1.0);
 }`;
@@ -91,6 +179,11 @@ void main() {
 export function createRenderer(canvas) {
   const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
   if (!gl) throw new Error("WebGL2 is not available");
+  // a wide-gamut screen gets a Display P3 buffer; anything else sRGB
+  let space = "srgb";
+  if ("drawingBufferColorSpace" in gl && window.matchMedia("(color-gamut: p3)").matches) {
+    try { gl.drawingBufferColorSpace = "display-p3"; if (gl.drawingBufferColorSpace === "display-p3") space = "p3"; } catch (e) { /* stays sRGB */ }
+  }
   const compile = (type, text) => {
     const sh = gl.createShader(type);
     gl.shaderSource(sh, text);
@@ -131,6 +224,29 @@ export function createRenderer(canvas) {
     return tex;
   }
 
+  // one level, for a part of the frame at full size
+  function makePlain(w, h, data) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16F, w, h, 0, gl.RGB, gl.FLOAT, data);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    return tex;
+  }
+
+  // the curves: tables of 256 for red, green, blue and the master (alpha), as 256 x 1 RGBA16F
+  const curveTex = gl.createTexture();
+  function setCurves(data) {
+    gl.bindTexture(gl.TEXTURE_2D, curveTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 256, 1, 0, gl.RGBA, gl.FLOAT, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+  setCurves(new Float32Array(256 * 4));
+
   // v: everything in device pixels
   function draw(v) {
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -138,22 +254,38 @@ export function createRenderer(canvas) {
     gl.bindTexture(gl.TEXTURE_2D, v.tex);
     gl.uniform1i(u.u_tex, 0);
     gl.uniform2f(u.u_res, canvas.width, canvas.height);
-    gl.uniform2f(u.u_c, ...v.c);
     gl.uniform2f(u.u_origin, v.frame.x, v.frame.y);
     gl.uniform2f(u.u_size, v.frame.w, v.frame.h);
     gl.uniform2f(u.u_dx, ...v.dx);
     gl.uniform2f(u.u_dy, ...v.dy);
-    gl.uniform1f(u.u_r0, v.r0);
-    gl.uniform1f(u.u_R, v.R);
-    gl.uniform1f(u.u_gap, v.gap);
     gl.uniform1f(u.u_lod, v.lod);
     gl.uniform1f(u.u_px, v.px);
-    gl.uniform1i(u.u_fill, v.fill);
-    gl.uniform1i(u.u_n, v.n);
     gl.uniform1i(u.u_rot, v.rot);
-    gl.uniform1i(u.u_ring, v.ring ? 1 : 0);
+    gl.uniform1i(u.u_cells, v.cells ? 1 : 0);
+    gl.uniform4f(u.u_sq, ...v.sq);
+    gl.uniform1f(u.u_r0, v.r0);
+    gl.uniform2fv(u.u_off, v.off);
+    gl.uniform1f(u.u_gap, v.gap);
+    gl.uniform1i(u.u_n, v.n);
     gl.uniform1i(u.u_hover, v.hover);
     gl.uniform3fv(u.u_cmy, v.cmy);
+    gl.uniform3fv(u.u_rd, v.rd);
+    gl.uniform1i(u.u_curved, v.curved ? 1 : 0);
+    gl.uniform1i(u.u_out, v.out);
+    gl.uniformMatrix3fv(u.u_p3, true, v.toP3);   // row-major from the server
+    gl.uniform3fv(u.u_lumaS, v.lumaS);
+    gl.uniform3fv(u.u_lumaP3, v.lumaP3);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, curveTex);
+    gl.uniform1i(u.u_curves, 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, v.fine ? v.fine.tex : curveTex);  // a sampler must have a texture even when it is not read
+    gl.uniform1i(u.u_fineTex, 2);
+    gl.uniform1i(u.u_fine, v.fine ? 1 : 0);
+    gl.uniform4f(u.u_fineRect, ...(v.fine ? v.fine.rect : [0, 0, 0, 0]));
+    gl.uniform1i(u.u_tiles, v.tiles ? 1 : 0);
+    gl.uniform1f(u.u_tile, v.tile || 0);
+    gl.activeTexture(gl.TEXTURE0);
     gl.uniform1fv(u.u_br, v.br);
     gl.uniform1fv(u.u_con, v.con);
     gl.uniform1f(u.u_sat, v.sat);
@@ -172,5 +304,5 @@ export function createRenderer(canvas) {
     gl.readPixels(x, canvas.height - 1 - y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
     return Array.from(px.slice(0, 3));
   };
-  return { gl, makeTexture, draw, free, read };
+  return { gl, makeTexture, makePlain, draw, free, read, setCurves, space };
 }

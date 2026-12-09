@@ -1,185 +1,251 @@
-"""The picture of a whole pass (frames.save_strip) and tools/cut.py, on
-made-up data."""
+"""Opening a folder from anywhere and cutting the frames by hand (app/server.py): validation, cut.json, the settings that follow
+their frame, the cache key, and a scan outside the scans folder served, edited and exported where it is."""
 
+import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
-from array import array
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
-from optiscan import frames
+import numpy as np
 
-try:
-    import numpy as np
-except ImportError:  # the project's .venv has no numpy
-    np = None
-else:
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
-    import cut
-    from optiscan.picture import stripes
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+import scanner  # noqa: E402
+import server  # noqa: E402
+from optiscan import frames, session  # noqa: E402
 
 W = frames.WIDTH
-LINES = 9000  # reaches past the first window of the holder
+LINES = session.pass_lines(300)
 
 
-def made_up():
-    """A pass with film (4000 + line + pixel, the colour added) in the first
-    window of the holder and the holder (600) everywhere else."""
-    a = np.full((LINES, W, 3), 600, dtype="<u2")
-    (x0, x1), (y0, y1) = frames.WINDOWS[0], frames.ACROSS
-    for c, lag in enumerate(frames.SHIFT):
-        lines = np.arange(x0, x1)[:, None]
-        a[x0 + lag : x1 + lag, y0:y1, c] = 4000 + lines + np.arange(y0, y1)[None, :] + c
-    return a
+def film_pass(path: Path) -> list:
+    """A 300 dpi pass: holder dark, a lit window where each frame of the holder lies. Returns the windows frames finds in it."""
+    data = np.full((LINES, W, 3), 600, "<u2")
+    data += np.random.default_rng(2).integers(0, 40, data.shape, dtype="<u2")
+    for a, b in frames._windows(300):
+        data[a:b, frames.ACROSS[0] : frames.ACROSS[1]] = 30000
+    path.write_bytes(data.tobytes())
+    return [tuple(w) for w in frames.find_windows(frames.words(data.tobytes(), W), 300, W)]
 
 
-@unittest.skipIf(np is None, "numpy is not installed")
-class Cut(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.dir = tempfile.TemporaryDirectory()
-        cls.out = Path(cls.dir.name)
-        cls.samples = frames.words(made_up().tobytes())
-        cls.strip_path = frames.save_strip(cls.samples, cls.out, report=lambda s: None)
-        frames.save(cls.samples, cls.out, report=lambda s: None)
-        cls.strip, cls.dpi = cut.load(cls.strip_path)
+class Validate(unittest.TestCase):
+    def check(self, windows, **kw):
+        return server.validate_windows(windows, kw.get("lines", 3000), kw.get("width", W), kw.get("dpi", 300))
 
-    @classmethod
-    def tearDownClass(cls):
-        del cls.strip
-        cls.dir.cleanup()
+    def test_good_windows_come_back_as_int_tuples(self):
+        self.assertEqual(self.check([[10, 300, 100, 3000], [300, 600, 100.4, 3000]]), [(10, 300, 100, 3000), (300, 600, 100, 3000)])
 
-    def test_strip_is_the_whole_pass_with_the_colours_on_one_line(self):
-        self.assertEqual(self.strip.shape, (W, LINES - max(frames.SHIFT), 3))
-        self.assertEqual(self.dpi, 3600)
-        (x0, _), (y0, _) = frames.WINDOWS[0], frames.ACROSS
-        self.assertEqual(self.strip[y0 + 5, x0 + 9].tolist(), [4000 + x0 + 9 + y0 + 5 + c for c in range(3)])
-        self.assertEqual(self.strip[10, 10].tolist(), [600] * 3)
+    def test_each_fault_is_named(self):
+        for windows, word in [([], "list"), ("x", "list"), ([[1, 2, 3]], "four"), ([[0, 300, 0, True]], "four"), ([[-1, 300, 0, 3000]], "outside"),
+                              ([[0, 3001, 0, 3000]], "outside"), ([[0, 300, 0, W + 1]], "outside"), ([[10, 20, 0, 3000]], "small"),
+                              ([[0, 300, 0, 50]], "small"), ([[0, 500, 0, 3000], [400, 900, 0, 3000]], "overlap"),
+                              ([[500, 900, 0, 3000], [0, 400, 0, 3000]], "overlap")]:
+            with self.assertRaisesRegex(ValueError, word):
+                self.check(windows)
 
-    def test_windows_are_found_as_in_the_pass(self):
-        self.assertEqual(cut.find_windows(self.strip, self.dpi), frames.find_windows(self.samples))
-
-    def test_cut_frame_is_the_frame_of_the_driver(self):
-        self.assertEqual(cut.main([str(self.strip_path), "--out", str(self.out / "cut")]), 0)
-        self.assertEqual((self.out / "cut" / "frame-1.tif").read_bytes(), (self.out / "frame-1.tif").read_bytes())
-
-    def test_mirror_margin_and_turn(self):
-        window = cut.find_windows(self.strip, self.dpi)[0]
-        plain, _, _ = cut.picture(self.strip, window, self.dpi)
-        mirrored, _, _ = cut.picture(self.strip, window, self.dpi, mirror=True)
-        self.assertTrue((mirrored == plain[::-1]).all())
-        wide, _, _ = cut.picture(self.strip, window, self.dpi, margin=10)
-        self.assertEqual(wide.shape, (plain.shape[0] + 20, plain.shape[1] + 20, 3))
-        self.assertTrue((wide[10:-10, 10:-10] == plain).all())
-        turned, _, _ = cut.picture(self.strip, window, self.dpi, rotate=90)
-        self.assertEqual(turned.shape, (plain.shape[1], plain.shape[0], 3))
-        self.assertEqual(turned[0, -1].tolist(), plain[0, 0].tolist())  # top left goes to top right
-
-    def test_two_lines_of_7200_make_one_pixel_unless_kept(self):
-        strip = np.zeros((40, 20, 3), dtype="<u2")
-        strip[:, 0::2], strip[:, 1::2] = 100, 300
-        got, across, down = cut.picture(strip, (0, 20, 0, 40), 7200)
-        self.assertEqual((got.shape, across, down), ((40, 10, 3), 3600, 3600))
-        self.assertTrue((got == 200).all())
-        got, across, down = cut.picture(strip, (0, 20, 0, 40), 7200, lines=True)
-        self.assertEqual((got.shape, across, down), ((40, 20, 3), 7200, 3600))
+    def test_at_most_forty(self):
+        self.check([[i * 50, i * 50 + 40, 0, 3000] for i in range(40)], lines=5000, dpi=300)
+        with self.assertRaisesRegex(ValueError, "at most 40"):
+            self.check([[i * 50, i * 50 + 40, 0, 3000] for i in range(41)], lines=5000)
 
 
-@unittest.skipIf(np is None, "numpy is not installed")
-class WideCut(unittest.TestCase):
-    """A pass of 10368 pixels a line made by repeating every pixel across: its
-    strip, windows and frames are those of the normal pass, twice as tall."""
+class Cutting(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.scans = self.dir / "scans"
+        self.scans.mkdir()
+        patch = mock.patch.object(server, "SCANS", self.scans)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = self.dir / "elsewhere" / "my scan"
+        self.folder.mkdir(parents=True)
+        self.found = film_pass(self.folder / "pass.raw")
 
-    @classmethod
-    def setUpClass(cls):
-        cls.dir = tempfile.TemporaryDirectory()
-        cls.out = Path(cls.dir.name)
-        data = made_up()
-        cls.normal = frames.words(data.tobytes())
-        cls.samples = frames.words(np.repeat(data, 2, axis=1).tobytes(), 2 * W)
-        cls.path = frames.save_strip(cls.samples, cls.out, report=lambda s: None, width=2 * W)
-        cls.strip, cls.dpi = cut.load(cls.path)
+    def scan(self, mirror=False):
+        s = server.Scan(self.folder, mirror)
+        s.dpi, s.windows = 300, list(self.found)
+        return s
 
-    @classmethod
-    def tearDownClass(cls):
-        del cls.strip
-        cls.dir.cleanup()
+    def test_the_test_pass_has_frames(self):
+        self.assertGreaterEqual(len(self.found), 2)
 
-    def test_strip_has_a_row_for_each_pixel_and_says_7200_down(self):
-        self.assertEqual(self.strip.shape, (2 * W, LINES - max(frames.SHIFT), 3))
-        head = self.path.read_bytes()[:200]
-        self.assertIn((7200).to_bytes(4, "little"), head)
+    def test_round_trip_and_the_cache_key(self):
+        s = self.scan()
+        self.assertEqual((s.cut, s.tag()), (None, "p"))
+        a, b = self.found[0], self.found[1]
+        s.put_cut([list(a), [b[0] + 10, b[1] - 10, b[2], b[3]]])
+        again = server.Scan(self.folder, False)
+        self.assertEqual(again.cut, [a, (b[0] + 10, b[1] - 10, b[2], b[3])])
+        self.assertTrue(again.tag().startswith("p-w"))
+        self.assertTrue(again.cut_info()["custom"])
+        s.put_cut([list(a), [b[0] + 20, b[1] - 10, b[2], b[3]]])
+        self.assertNotEqual(server.Scan(self.folder, False).tag(), again.tag())
+        s.reset_cut()
+        self.assertEqual(server.Scan(self.folder, False).tag(), "p")
+        self.assertFalse((self.folder / "cut.json").exists())
 
-    def test_windows_are_twice_as_wide_in_pixels_and_cut_equal(self):
-        (x0, x1, y0, y1), = frames.find_windows(self.normal)
-        self.assertEqual(cut.find_windows(self.strip, self.dpi), [(x0, x1, 2 * y0, 2 * y1)])
-        self.assertEqual(frames.find_windows(self.samples, width=2 * W), [(x0, x1, 2 * y0, 2 * y1)])
-        got, across, down = cut.picture(self.strip, (x0, x1, 2 * y0, 2 * y1), self.dpi)
-        want = list(frames.rows(self.normal, x0, x1, y0, y1))
-        self.assertEqual(got.tobytes(), b"".join(want))
-        self.assertEqual((across, down), (3600, 3600))
-        got, across, down = cut.picture(self.strip, (x0, x1, 2 * y0, 2 * y1), self.dpi, lines=True)
-        self.assertEqual((got.shape[0], across, down), (2 * (y1 - y0), 3600, 7200))
+    def test_the_cut_is_used_instead_of_the_found_windows(self):
+        s = self.scan()
+        a = self.found[0]
+        s.put_cut([[a[0] + 5, a[1] - 5, a[2], a[3]]])
+        t = server.Scan(self.folder, False)
+        t.cache.mkdir()
+        t.with_pass(lambda samples, data: t._build(None, {}, samples, data))
+        self.assertEqual(t.windows, [(a[0] + 5, a[1] - 5, a[2], a[3])])
 
-    def test_frames_save_equals_the_normal_frames(self):
-        normal, wide = self.out / "normal", self.out / "wide"
-        normal.mkdir(), wide.mkdir()
-        frames.save(self.normal, normal, report=lambda s: None)
-        frames.save(self.samples, wide, report=lambda s: None, width=2 * W)
-        self.assertEqual((wide / "frame-1.tif").read_bytes(), (normal / "frame-1.tif").read_bytes())
+    def test_settings_follow_their_frame(self):
+        s = self.scan()
+        (self.folder / "edit.json").write_text(json.dumps({"frames": {"1": {"brightness": 1}, "2": {"brightness": 2}, "3": {"brightness": 3}}}))
+        s = self.scan()
+        w = [list(x) for x in self.found]
+        extra = [w[1][1] + 1, w[1][1] + 200, w[1][2], w[1][3]]
+        if len(w) < 3:
+            w.append([w[1][1] + 300, w[1][1] + 600, w[1][2], w[1][3]])
+        # frame 2 moved to the front's place is not possible; delete frame 1, keep 2 (becomes 1), add a new one after
+        s.put_cut([w[1], [w[1][1] + 300, w[1][1] + 600, w[1][2], w[1][3]]], origin=[2, None])
+        kept = json.loads((self.folder / "edit.json").read_text())["frames"]
+        self.assertEqual(kept, {"1": {"brightness": 2}})
+        self.assertEqual(extra[0], w[1][1] + 1)
+        with self.assertRaises(ValueError):
+            s.put_cut([w[1]], origin=[1, 2])
 
-    def test_stripes_look_at_the_wide_pixels(self):
-        data = np.repeat(made_up(), 2, axis=1)
-        self.assertIsNone(stripes.streaks(data))  # too little film: and no error from the wider line
+    def test_without_origin_the_numbers_stay(self):
+        (self.folder / "edit.json").write_text(json.dumps({"frames": {"1": {"brightness": 1}, "2": {"brightness": 2}}}))
+        s = self.scan()
+        s.put_cut([list(self.found[0])])
+        self.assertEqual(json.loads((self.folder / "edit.json").read_text())["frames"], {"1": {"brightness": 1}})
 
-
-@unittest.skipIf(np is None, "numpy is not installed")
-class Stripes(unittest.TestCase):
-    def film(self):
-        rng = np.random.default_rng(1)
-        a = rng.normal(8000, 80, (stripes.BLOCK * 30, W, 3))
-        a[:, 2000] *= 1.02                                   # a pixel of the sensor 2 % light, all the way
-        a[: stripes.BLOCK * 5, 3000] *= 1.30                 # a line of the picture, in a few blocks only
-        return a.astype("<u2")
-
-    def test_a_streak_of_the_sensor_is_found_and_a_line_of_the_picture_is_not(self):
-        s = stripes.streaks(self.film())
-        self.assertTrue(np.allclose(s[2000], np.log(1.02), atol=0.003))
-        self.assertTrue((np.abs(s[3000]) < 0.003).all())
-        self.assertTrue((np.abs(np.delete(s, 2000, axis=0)) < 0.004).all())
-
-    def test_gains_take_it_out_and_stay_one_without_film(self):
-        g = stripes.gains(self.film())
-        self.assertTrue(np.allclose(g[2000], 1 / 1.02, atol=0.003))
-        self.assertTrue((stripes.gains(np.full((stripes.BLOCK * 30, W, 3), 600, dtype="<u2")) == 1.0).all())
-        self.assertTrue((stripes.gains(self.film()[: stripes.BLOCK * 3]) == 1.0).all())   # too few blocks
-
-    def test_a_dead_colour_of_a_pixel_is_drawn_from_its_neighbours(self):
-        a = self.film()
-        a[:, 2500, 1] = 3                                    # green of a pixel dead, red and blue alive
-        g = stripes.gains(a)
-        self.assertTrue(np.isnan(g[2500, 1]) and not np.isnan(g[2500, 0]) and not np.isnan(g[2500, 2]))
-        picture = a[:400, 2490:2510].transpose(1, 0, 2).astype(np.float32)
-        stripes.apply(picture, g[2490:2510])
-        self.assertTrue(abs(picture[10, :, 1].mean() - 8000) < 40)
-        self.assertTrue(np.allclose(picture[10, :, 1], (picture[9, :, 1] + picture[11, :, 1]) / 2))
-        self.assertTrue(abs(picture[10, :, 0].mean() - 8000) < 40)
+    def test_a_bad_cut_changes_nothing(self):
+        s = self.scan()
+        with self.assertRaises(ValueError):
+            s.put_cut([[0, 5, 0, 5]])
+        self.assertFalse((self.folder / "cut.json").exists())
 
 
-class StripWithoutNumpy(unittest.TestCase):
-    def test_strip_rows_are_the_pixels(self):
-        data = array("H", bytes(30 * W * 6))
-        for line in range(30):
-            base = (line * W + 7) * 3
-            data[base : base + 3] = array("H", [line * 100, line * 100 + 1, line * 100 + 2])
-        with tempfile.TemporaryDirectory() as d:
-            path = frames.save_strip(frames.words(data.tobytes()), Path(d), report=lambda s: None)
-            raw = path.read_bytes()
-        n = 30 - 24
-        self.assertEqual(len(raw) % (n * 6 * W) < 1000, True)
-        pixels = array("H", raw[len(raw) - n * 6 * W :])
-        row7 = pixels[7 * n * 3 : 8 * n * 3]
-        self.assertEqual(list(row7[:6]), [2400, 1201, 2, 2500, 1301, 102])
+class Served(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.scans = self.dir / "scans"
+        self.scans.mkdir()
+        for target, name in ((server, "SCANS"), (scanner, "SCANS")):
+            p = mock.patch.object(target, name, self.scans)
+            p.start()
+            self.addCleanup(p.stop)
+        (self.dir / "stored.raw").write_bytes(b"")
+        server.Handler.station = scanner.Station(lambda report: None, self.scans)
+        server.Handler.scan = None
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.addCleanup(self.http.server_close)
+        self.addCleanup(self.http.shutdown)
+        self.addCleanup(setattr, server.Handler, "scan", None)
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = self.dir / "elsewhere" / "my scan"
+        self.folder.mkdir(parents=True)
+        self.found = film_pass(self.folder / "pass.raw")
+
+    def call(self, path, body=None, method=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.http.server_address[1]}{path}", method=method or ("POST" if body is not None else "GET"),
+                                     data=None if body is None else json.dumps(body).encode())
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def j(self, *a, **k):
+        code, body = self.call(*a, **k)
+        return code, json.loads(body)
+
+    def ready(self):
+        for _ in range(300):
+            code, d = self.j("/api/scan")
+            if d.get("ready") or d.get("error"):
+                self.assertTrue(d.get("ready"), d.get("error"))
+                return d
+            time.sleep(0.1)
+        self.fail("scan did not load")
+
+    def test_a_folder_elsewhere_is_opened_edited_and_exported_there(self):
+        code, d = self.j("/api/open-folder", {"path": str(self.folder)})
+        self.assertEqual((code, d["name"]), (200, "my scan"))
+        info = self.ready()
+        self.assertTrue(info["elsewhere"])
+        self.assertEqual(info["path"], str(self.folder.resolve()))
+        self.assertGreaterEqual(len(info["frames"]), 2)
+        code, _ = self.j("/api/frame/1/settings", {"brightness": 7}, method="PUT")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads((self.folder / "edit.json").read_text())["frames"]["1"]["brightness"], 7)
+        self.assertTrue((self.folder / "app-cache").is_dir())
+        code, d = self.j("/api/export", {"format": "tiff", "frames": [1]})
+        self.assertEqual(code, 200)
+        self.assertTrue((self.folder / "export" / "frame-1.tif").is_file())
+        self.assertEqual(list(self.scans.iterdir()), [])  # nothing was written into the scans folder
+        code, d = self.j("/api/open", {"path": str(self.folder), "mirror": True})  # the film-side switch of the page
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads((self.folder / "scan.json").read_text())["mirror"])
+        self.ready()
+
+    def test_refusals(self):
+        self.assertEqual(self.j("/api/open-folder", {"path": str(self.dir / "nothing")})[0], 400)
+        empty = self.dir / "empty"
+        empty.mkdir()
+        self.assertEqual(self.j("/api/open-folder", {"path": str(empty)})[0], 404)
+        (empty / "sensor.raw").write_bytes(b"")
+        code, d = self.j("/api/open-folder", {"path": str(empty)})
+        self.assertEqual(code, 404)
+        self.assertIn("not opened yet", d["error"])
+        (empty / "sensor.raw").unlink()
+        (empty / "strip.tif").write_bytes(b"")
+        self.assertIn("strip.tif", self.j("/api/open-folder", {"path": str(empty)})[1]["error"])
+
+    def test_the_dialog_is_macos_only_and_a_cancel_is_quiet(self):
+        with mock.patch.object(server.sys, "platform", "linux"):
+            self.assertEqual(self.j("/api/open-folder", {})[0], 501)
+        with mock.patch.object(server.sys, "platform", "darwin"), mock.patch.object(server.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=1, stdout="")
+            self.assertEqual(self.j("/api/open-folder", {}), (200, {"cancelled": True}))
+            self.assertEqual(run.call_args[0][0][:2], ["osascript", "-e"])
+            run.return_value = mock.Mock(returncode=0, stdout=str(self.folder) + "/\n")
+            self.assertEqual(self.j("/api/open-folder", {})[1]["name"], "my scan")
+
+    def test_cut_through_the_api_and_back(self):
+        self.j("/api/open", {"path": str(self.folder)})
+        self.ready()
+        code, c = self.j("/api/cut")
+        self.assertEqual((code, c["custom"], len(c["windows"]), c["lines"], c["pixels"]), (200, False, len(self.found), LINES, W))
+        w = c["windows"]
+        a = w[0]
+        self.assertEqual(self.j("/api/cut", {"windows": [[0, 5, 0, 5]]})[0], 400)
+        self.assertEqual(self.j("/api/cut", {"windows": [[a[0] + 20, a[1] - 20, a[2], a[3]]], "origin": [1]})[0], 200)
+        info = self.ready()
+        self.assertEqual(len(info["frames"]), 1)
+        self.assertEqual(info["custom_cut"], True)
+        c = self.j("/api/cut")[1]
+        self.assertEqual((c["custom"], c["windows"]), (True, [[a[0] + 20, a[1] - 20, a[2], a[3]]]))
+        code, body = self.call("/api/frame/1/thumb.jpg")
+        self.assertEqual(code, 200)
+        self.assertEqual(self.j("/api/cut", method="DELETE")[0], 200)
+        info = self.ready()
+        self.assertEqual((len(info["frames"]), info["custom_cut"]), (len(self.found), False))
+        self.assertEqual(self.j("/api/cut/reset", {})[0], 200)
+        self.ready()  # let the reload end before the folder goes
+
+    def test_calibration_from_a_folder_elsewhere(self):
+        self.j("/api/open", {"path": str(self.folder)})
+        self.ready()
+        scanner.SimulatedDriver._calibration_lines(self.folder)
+        code, d = self.j("/api/calibration/from-scan", {"path": str(self.folder)})
+        self.assertEqual((code, d["source"]), (200, "my scan"))
 
 
 if __name__ == "__main__":

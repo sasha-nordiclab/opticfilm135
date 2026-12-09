@@ -8,24 +8,43 @@
 <body>
 <div id="app">
   <aside id="controls">
-    <section>
-      <h2>Open scan</h2>
-      <div class="row"><select id="scan-list"></select><button id="open-scan">Open</button></div>
+    <section id="scans">
+      <h2>Scans</h2>
+      <div class="row"><select id="scan-list" title="Newest first"></select><button id="open-scan">Open</button></div>
+      <div id="scan-folder" class="note"></div>
+      <div class="row"><button id="open-folder" title="Open a folder with a pass.raw from anywhere">Open folder…</button><button id="reveal-scans" title="Open the folder of the scans in the Finder">Show in Finder</button></div>
     </section>
     <section id="scanner">
       <h2>Scanner</h2>
       <div id="sc-status" class="text"></div>
       <div id="sc-progress" class="note"></div>
-      <div class="row"><button id="sc-connect">Connect</button><button id="sc-start">Start</button><button id="sc-load">Load</button></div>
-      <div id="sc-confirm" class="confirm" hidden>
-        <div>Is the film in the holder, and was the scanner just switched on with the holder resting in the slot?</div>
-        <div class="row"><button id="sc-yes">Yes</button><button id="sc-no">No</button></div>
-      </div>
-      <label class="field">Length resolution <select id="sc-dpi"><option value="300">300 dpi (preview)</option><option value="3600" selected>3600 dpi</option><option value="7200">7200 dpi</option></select></label>
-      <label class="field">Exposure <select id="sc-exposure"><option>1</option><option selected>2</option><option>3</option></select></label>
+      <div class="row"><button id="sc-connect" title="Connects, starts the scanner and waits for the holder to be pushed in">Connect</button></div>
+      <label class="field">Length resolution <select id="sc-dpi"><option value="1200" title="A third of the lines: about 1.5 minutes">1200 dpi (draft)</option><option value="1800" title="Half the lines: about 2 minutes">1800 dpi (fast)</option><option value="3600" selected>3600 dpi</option><option value="7200">7200 dpi</option></select></label>
+      <label class="field">Exposure level <select id="sc-exposure"><option>1</option><option selected>2</option><option>3</option></select></label>
       <label class="field">Sensor width <select id="sc-width"><option value="2" selected>5184 px (vendor)</option><option value="1">10368 px (not run yet)</option></select></label>
       <label class="field">Film side <select id="sc-side"><option value="down">Emulsion down</option><option value="up">Emulsion up</option></select></label>
-      <div class="row"><button id="sc-scan">Scan</button><button id="sc-cancel">Cancel</button><button id="sc-eject">Eject</button></div>
+      <div class="row"><button id="sc-preview" title="A quick pass at 300 dpi, about 20 seconds; the holder stays inside for the scan">Preview</button><button id="sc-scan">Scan</button><button id="sc-cancel">Cancel</button><button id="sc-eject">Eject</button></div>
+    </section>
+    <section id="quality">
+      <h2>Scan quality</h2>
+      <div id="q-sharp" class="note"></div>
+      <div id="q-bars"></div>
+      <div id="q-advice" class="text note"></div>
+      <div class="row"><button id="q-set" hidden>Set exposure</button></div>
+    </section>
+    <section id="calibration">
+      <h2>Calibration</h2>
+      <div id="cal-state" class="text note"></div>
+      <div class="row"><button id="cal-run" title="With an empty holder loaded: a quick pass with the lamp off and on, to measure the noise and find bad sensor pixels">Calibrate</button><button id="cal-scan" title="Measure the bad sensor pixels from the dark and white lines saved with the open scan">From this scan</button></div>
+    </section>
+    <section id="frames-cut">
+      <h2>Frames</h2>
+      <div class="row"><button id="cut-start" title="Move, resize, remove or add the frame boxes in the strip, then cut the pass again">Cut</button></div>
+      <div id="cut-edit" hidden>
+        <div class="row"><button id="cut-apply">Apply</button><button id="cut-cancel">Cancel</button></div>
+        <div class="row"><button id="cut-reset" title="Forget the boxes you set and let the program find the frames again">Find frames again</button></div>
+      </div>
+      <div id="cut-note" class="note"></div>
     </section>
     <section id="frame-section">
       <h2 id="frame-title">Frame</h2>
@@ -33,29 +52,85 @@
       <div class="slider"><span>Contrast</span><input id="contrast" type="range" min="1" max="3" step="0.05"><output></output></div>
       <div class="slider"><span>Saturation</span><input id="saturation" type="range" min="0" max="2" step="0.05"><output></output></div>
       <div class="pack" id="pack"></div>
-      <div class="field">Wheel step <span class="seg" id="step"></span></div>
-      <div class="field">Wheel mode <span class="seg" id="mode"><button data-v="colour">Colour</button><button data-v="tone">Tone</button></span></div>
-      <div class="field">Sectors show <span class="seg" id="fill"><button data-v="1" title="One picture across the wheel, a version of it in each sector">Picture</button><button data-v="0" title="The same patch in every sector">Patch</button></span></div>
-      <div class="field">Wheel <span class="seg" id="wheel"><button data-v="1">On</button><button data-v="0">Off</button></span></div>
       <div class="row"><button id="rot-left" title="Rotate left">&#8634; Left</button><button id="rot-right" title="Rotate right">Right &#8635;</button></div>
       <div class="row"><button id="reset">Reset frame</button><button id="copy">Copy to all frames</button></div>
     </section>
+    <section id="detail-section">
+      <h2>Detail</h2>
+      <div class="slider"><span>Sharpness</span><input id="sharpen" type="range" min="0" max="100" step="1" title="Crispness of structure that does not feed the grain"><output></output></div>
+      <div class="slider"><span>Grain</span><input id="grain" type="range" min="-100" max="100" step="1" title="Sharpness of the grain itself (negative: softer, edges kept)"><output></output></div>
+      <div class="slider"><span>Microcontrast</span><input id="microcontrast" type="range" min="0" max="100" step="1" title="Local contrast at a large radius, without halos"><output></output></div>
+      <div class="field">Detail preview <span class="seg" id="dprev"><button data-v="off" title="The wedges on the reduced picture">Off</button><button data-v="100" title="A crop at full size, as the export writes it">100 %</button><button data-v="fit" title="The whole frame rendered at full size, then reduced (seconds)">Fit</button></span></div>
+    </section>
+    <section id="steps-section">
+      <h2>Correction steps</h2>
+      <div class="field" title="Keys 1 to 4; hold a key to use that step only while it is held">Step <span class="seg" id="step"></span></div>
+      <div class="field">Mode <span class="seg" id="mode"><button data-v="colour">Colour</button><button data-v="tone">Tone</button></span></div>
+      <div class="field">Range <span class="seg" id="range"><button data-v="all" title="Steps change the whole picture">All</button><button data-v="shadows">Shadows</button><button data-v="mids">Mids</button><button data-v="highs">Highs</button></span></div>
+      <div class="row"><button id="reset-ranges" title="Zero the corrections of the three ranges">Reset ranges</button></div>
+      <details id="curves-box"><summary>Curves</summary>
+        <div class="field"><select id="curve-which"><option value="master">Master</option><option value="red">Red</option><option value="green">Green</option><option value="blue">Blue</option></select><button id="reset-curve">Reset curve</button></div>
+        <canvas id="curve-canvas" title="Click: add a point. Drag: move it. Double or right click on a point: remove it."></canvas>
+      </details>
+    </section>
+    <section id="view-section">
+      <h2>View</h2>
+      <div class="field">Preview <span class="seg" id="preview"><button data-v="display" title="The colours as the screen can show them">Display</button><button data-v="proof" title="What the sRGB file will look like: colours outside sRGB are brought in">sRGB proof</button></span></div>
+      <div class="field">View <span class="seg" id="view"><button data-v="whole" title="The whole frame across the square">Whole</button><button data-v="zoom" title="The place picked in the navigator, closer">Zoom</button></span></div>
+      <div class="field">Cells <span class="seg" id="cells"><button data-v="1">On</button><button data-v="0">Off</button></span></div>
+    </section>
     <div class="spacer"></div>
+    <div class="row" id="export-opts">
+      <select id="export-format" title="Format of the export"><option value="tiff-prophoto" selected>TIFF 16 bit, ProPhoto RGB</option><option value="tiff">TIFF 16 bit, sRGB</option><option value="jpeg">JPEG full size</option><option value="instagram">JPEG for Instagram</option></select>
+      <select id="export-border" title="A portrait frame taller than 4:5" hidden><option value="white">White border</option><option value="black">Black border</option><option value="crop">Crop to 4:5</option></select>
+    </div>
     <footer>
       <span id="saved">Saved</span>
-      <button id="export" title="Export this frame at full size; shift-click: all frames">Export</button>
+      <span class="row"><button id="settings-open" title="Settings: keys, panels, buttons of the scanner">Settings</button><button id="export" title="Export this frame at full size; shift-click: all frames">Export</button></span>
     </footer>
   </aside>
   <nav id="strip"><div id="strip-box"><img id="strip-img" alt=""></div></nav>
   <main id="editor">
     <canvas id="gl"></canvas>
-    <div id="labels"></div>
+    <img id="detail-img" alt="" hidden>
+    <div id="detail-note" hidden></div>
+    <div id="viewbar">
+      <span class="seg" id="layout"><button data-v="tiles" title="Equal squares of the same place: the picture as it is in the middle, a correction in each square round it">Tiles</button><button data-v="ring" title="One picture: as it is in the circle, the corrections in the wedges round it">Ring</button></span>
+      <span class="seg" id="zoom"><button data-z="fit" title="The whole frame (0, or a double click)">Fit</button></span>
+      <span id="zoom-now"></span>
+    </div>
     <div id="navigator"><img id="nav-img" alt=""><div id="nav-patch"></div></div>
+    <div id="status"></div>
     <div id="message">Loading…</div>
   </main>
   <div id="filmstrip"></div>
 </div>
+<dialog id="settings">
+  <header><b>Settings</b><span class="seg" id="set-tabs"><button data-v="keys">Keys</button><button data-v="panels">Panels</button><button data-v="general">General</button></span><button id="set-close">Close</button></header>
+  <div id="set-keys" class="set-page">
+    <div id="set-keys-note" class="note"></div>
+    <table><tbody id="set-keys-body"></tbody></table>
+    <div class="row"><button id="set-keys-defaults">All keys back to the defaults</button></div>
+  </div>
+  <div id="set-panels" class="set-page">
+    <div class="note">What the window shows. Tab hides and shows the side panels at once.</div>
+    <div id="set-panels-list"></div>
+    <div class="row"><button id="set-panels-all">Show everything</button></div>
+  </div>
+  <div id="set-general" class="set-page">
+    <label class="field">Correction step at start <select id="set-step"><option>2.5</option><option>5</option><option>10</option><option>20</option></select></label>
+    <h3 title="They are read while a holder is loaded and nothing runs; the Eject button always ejects.">Buttons on the scanner</h3>
+    <label class="field">Positive <select id="sc-button-positive"><option value="none">Nothing</option><option value="preview">Preview</option><option value="scan">Scan</option><option value="eject">Eject</option></select></label>
+    <label class="field">Negative <select id="sc-button-negative"><option value="none">Nothing</option><option value="preview">Preview</option><option value="scan">Scan</option><option value="eject">Eject</option></select></label>
+    <label class="field">Custom <select id="sc-button-custom"><option value="none">Nothing</option><option value="preview">Preview</option><option value="scan">Scan</option><option value="eject">Eject</option></select></label>
+    <div class="row"><button id="set-reset" title="Keys, panels, folded sections, the options of the scanner and of the export: all as at the first start">Reset all settings</button></div>
+  </div>
+</dialog>
 <script type="module" src="main.js"></script>
 <script type="module" src="scanner.js"></script>
+<script type="module" src="fold.js"></script>
+<script type="module" src="quality.js"></script>
+<script type="module" src="calibration.js"></script>
+<script type="module" src="cut.js"></script>
 </body>
 </html>

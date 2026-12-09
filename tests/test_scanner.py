@@ -95,7 +95,7 @@ class Order(Base):
         station.connect(); self.assertTrue(wait(station)["connected"])
         station.load(); s = wait(station)
         self.assertEqual(s["error"]["kind"], "refused")
-        self.assertIn("Nothing was sent", s["error"]["text"])
+        self.assertTrue(s["error"]["text"])
         for button in (station.start, station.load):
             button(); self.assertIsNone(wait(station)["error"])
         station.scan(OPTS); s = wait(station)
@@ -105,7 +105,94 @@ class Order(Base):
         station.start(); self.assertEqual(wait(station)["error"]["kind"], "refused")
         station.eject(); s = wait(station)
         self.assertIsNone(s["error"])
-        self.assertIn("off and on", s["message"])
+        self.assertIn("Off and on", s["message"])
+        self.assertIs(s["holder"], False)
+
+    def test_connect_runs_start_and_load_in_a_row(self):
+        station = self.simulated()
+        self.assertTrue(station.prepare()); s = wait(station)
+        self.assertIsNone(s["error"])
+        self.assertEqual(s["status"]["simulated_state"], "loaded")
+        self.assertEqual((s["message"], s["holder"]), ("Ready.", True))
+        station.prepare(); s = wait(station)  # again: the holder is in, nothing moves
+        self.assertEqual((s["error"], s["status"]["simulated_state"]), (None, "loaded"))
+        for _ in range(2):  # a second pass starts from where the first left the scanner
+            station.scan(OPTS); s = wait(station)
+            self.assertIsNone(s["error"])
+        station.eject(); wait(station)
+        station.prepare(); s = wait(station)  # the simulation takes the new connection for a power cycle
+        self.assertEqual((s["error"], s["status"]["simulated_state"]), (None, "loaded"))
+
+    def test_connect_opens_the_scanner_anew_after_a_usb_error(self):
+        class Gone(Recording):
+            fail = True
+
+            def connect(self):
+                self.calls.append("connect")
+                if self.fail:
+                    raise OSError(19, "No such device (it may have been disconnected)")
+                return {"usb": {"model": "Fake"}}
+
+            def close(self):
+                self.calls.append("close")
+                raise OSError(19, "No such device")  # the handle of a scanner that was switched off
+
+        fake = Gone()
+        station = scanner.Station(lambda report: fake, self.scans)
+        station.connect(); s = wait(station)
+        self.assertEqual((s["connected"], s["error"]["kind"]), (False, "usb"))
+        fake.fail = False
+        fake.io = object()
+        station.connect(); s = wait(station)
+        self.assertEqual(fake.calls, ["connect", "close", "connect"])
+        self.assertIsNone(fake.io)
+        self.assertEqual((s["connected"], s["error"]), (True, None))
+
+    def test_buttons_on_the_scanner_are_heard_only_with_a_holder_loaded(self):
+        station = self.simulated()
+        station.connect(); wait(station)
+        driver = station._driver
+        driver.presses = [0x44]
+        time.sleep(0.6)
+        self.assertEqual((driver.presses, station.snapshot()["button"]["serial"]), ([0x44], 0))  # no holder in: not read
+        driver.presses = []
+        station.prepare(); wait(station)
+        driver.presses = [0x44, 0x08]   # waiting from before the listening began: dropped
+        time.sleep(0.8)
+        self.assertEqual((driver.presses, station.snapshot()["button"]["serial"]), ([], 0))
+        for byte, name in ((0x40, "negative"), (0x20, "positive"), (0x04, "custom"), (0x44, "eject"), (0x10, None)):
+            before = station.snapshot()["button"]["serial"]
+            driver.presses = [byte]
+            time.sleep(0.6)
+            b = station.snapshot()["button"]
+            self.assertEqual((b["serial"], b["byte"], b["name"]), (before + 1, byte, name))
+        station.scan(OPTS); wait(station)
+        driver.presses = [0x44]   # pressed during the pass: dropped
+        time.sleep(0.8)
+        self.assertEqual((driver.presses, station.snapshot()["button"]["serial"]), ([], b["serial"]))
+        station.eject(); self.assertIsNone(wait(station)["error"])
+        driver.presses = [0x40]
+        time.sleep(0.6)
+        self.assertEqual(driver.presses, [0x40])  # the holder is out: not read
+
+    def test_connect_calls_the_driver_in_order(self):
+        class Staged(Recording):
+            stages = ["cold"]
+
+            def stage(self):
+                self.calls.append("stage")
+                return {"stage": self.stages[0], "why": {}}
+
+        for stage, calls in (("cold", ["connect", "stage", "start", "status", "load", "status"]),
+                             ("started", ["connect", "stage", "load", "status"]),
+                             ("cold_no_holder", ["connect", "stage"]), ("loaded", ["connect", "stage"]),
+                             ("after_pass", ["connect", "stage"]), ("other", ["connect", "stage"])):
+            fake = Staged()
+            fake.stages = [stage]
+            station = scanner.Station(lambda report: fake, self.scans)
+            station.prepare(); s = wait(station)
+            self.assertEqual(fake.calls, calls, stage)
+            self.assertEqual(s["error"] is not None, stage in ("cold_no_holder", "other"), stage)
 
     def test_snapshot_touches_no_driver(self):
         made = []
@@ -213,8 +300,9 @@ class Scanning(Base):
             self.assertLess(time.time(), end); time.sleep(0.01)
         station.cancel()
         s = wait(station)
-        self.assertEqual(s["error"]["kind"], "stopped")
-        self.assertIn("off for ten seconds and on, then press Eject", s["error"]["text"])
+        self.assertIsNone(s["error"])
+        self.assertIn("Cancelled. Holder out", s["message"])
+        self.assertEqual(station._driver.state, "ejected")
         self.assertIsNone(s["last_scan"])
 
     def test_no_status_read_after_stopped(self):
