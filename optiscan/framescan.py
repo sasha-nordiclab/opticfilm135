@@ -330,9 +330,15 @@ class FramePasses(Scan):
             raise Aborted("after a pass that stays: reg 0x101 is %02x, the loader bit is set (holder at the home sensor?)" % status)
         return {"stop_seconds": seconds, "status_after": status}
 
-    def _return(self) -> dict:
+    def _cancelled_home(self) -> None:
+        # The chip brings the holder home after a cancel as after the last line: the loader bit is then expected set
+        # (2026-12-10 21:11 a cancel in a frame's pass waited for it with `away` still set)
+        self.away = False
+        super()._cancelled_home()
+
+    def _return(self, cut: bool = False) -> dict:
         try:
-            return super()._return()
+            return super()._return(cut)
         except Aborted as e:
             if not self.read(REG_STATUS) & LOADER:
                 raise Aborted(f"{e}; the holder is not at the home sensor") from None

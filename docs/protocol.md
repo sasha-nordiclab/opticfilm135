@@ -3296,6 +3296,17 @@ on undisturbed (no byte came). Then the page's Eject: the pass stopped at once,
 the chip brought the holder home and the quit move took it out (1 s); the
 holder came out. The scanner's own button during a pass has not been pressed.
 
+2026-12-10 21:11, a scan of frames 2 and 3 at 3600 with OptiScan: the pass of
+frame 3 at 3.3 (the last of the first run, with AGOHOME) ended 27 s in the way
+a cancel ends it, with no cancel from the page; reg 0x31 read b3 at that
+moment, the reading of a held Eject. The program then failed
+(`FramePasses._return` took no `cut`, and `away` was still set, so the status
+of a holder back home would not have been accepted either; both fixed, with a
+test on the model). The motor stop it sent left the holder in frame 3; the
+cold start and six moves of an inch brought it out. A cancel in a pass that
+stays (no AGOHOME: every pass of a run but the last) still stops the motor
+where the holder is: nothing brings it home, the scanner off and on and Eject.
+
 ### A holder deeper in than the home sensor: `eject` (2026-12-07)
 
 A pass was cut short with the power button after 2912 lines at 7200 per inch

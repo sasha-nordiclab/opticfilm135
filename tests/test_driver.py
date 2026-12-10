@@ -483,6 +483,17 @@ class FrameByFrameThroughTheDriver(unittest.TestCase):
         self.assertEqual(json.loads((self.out / "passes.json").read_text())["passes"], FRAME_PASSES)
         self.assertEqual([e["event"] for e in self.events if e["event"] != "data"], ["begin", "done"])
 
+    def test_a_cancel_in_a_pass_of_frames_brings_the_holder_home(self):
+        # 2026-12-10 21:11: a cancel in a frame's pass ended in a TypeError (FramePasses._return took no `cut`) and
+        # the motor stop, with the holder left in the middle of the frame
+        model = FramesModel()
+        d = driver.Driver.over(model, sleep=model.sleep, clock=model.clock)
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(driver.Stopped) as raised:
+            d.scan_frames(Path(directory), FRAME_PASSES, on_data=lambda number, data: d.cancel())
+        e = raised.exception
+        self.assertTrue(e.cancelled and e.home, e.reason)
+        self.assertEqual(model.place, 0)
+
     def test_a_plan_outside_the_pass_sends_nothing(self):
         model = FramesModel()
         d = driver.Driver.over(model, sleep=model.sleep, clock=model.clock)
