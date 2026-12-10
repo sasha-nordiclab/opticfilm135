@@ -64,8 +64,8 @@ import time
 
 from . import moves, session, shading
 from .calibrate import PAUSE_SETTLE
-from .scan import _HALF_SCALE, DEFAULT_STEPS, EXPOSURES, FLAT, HALF, LPERIOD, Scan, divided, exposure_allowed, line_period
-from .sequence import BUFEMPTY, FEEDFSH, LAMP, LOADER, MOTORENB, PAUSE_AFTER_STOP, PWRBIT, REG_STATUS, SCANFSH, Aborted
+from .scan import _HALF_SCALE, CURRENT_FULL, DEFAULT_STEPS, EXPOSURES, FLAT, HALF, LPERIOD, REG_CURRENT, Scan, divided, exposure_allowed, line_period
+from .sequence import BUFEMPTY, FEEDFSH, LAMP, LOADER, MOTORENB, PAUSE_AFTER_STOP, PWRBIT, REG_STATUS, SCANFSH, Aborted, Cancelled, Write
 
 RAMP_STEPS = moves.VENDOR_RAMP  # at each end of a fast move, in the vendor's half steps (moves.feed scales both)
 FAST_STEPS_PER_SECOND = 4800  # half steps; the holder speed is the same in finer steps
@@ -73,6 +73,7 @@ MOVE_SPARE_SECONDS = 2.0
 STATUS_AT_FRAME = PWRBIT | BUFEMPTY | FEEDFSH | SCANFSH | LAMP  # 0xf4: as after the load's forward move, lamp on
 LEAST_FIRST_LINE = RAMP_STEPS + 1
 STOP_LIMIT_SECONDS = 3.0  # for the motor to stop after the last data of a pass that stays
+HOME_LINES = 64  # the short pass with AGOHOME that brings the holder home after a cancel in a pass that stays
 PASS_DPIS = (300, 3600)  # of the passes of a scan frame by frame
 PREVIEW_DPI = 300
 PREVIEW_MARGIN = 32  # lines of the preview before and after a frame's window (the one run on the scanner, 2026-12-10, came 13 lines late with 16)
@@ -228,6 +229,7 @@ class FramePasses(Scan):
         self.dark_exposures = {p["exposure"] for p in self.passes} - {1}
         self.frame_sink = sink
         self.away = False
+        self.after_cut = False  # the short pass home after a cancel in a pass that stays (_cancelled_away)
 
     def expect(self, reg: int, *known: int) -> int:
         if self.away:
@@ -236,6 +238,8 @@ class FramePasses(Scan):
             if reg == REG_STATUS:
                 known = tuple(k & ~LOADER for k in known)
                 known += tuple(k | FEEDFSH for k in known)
+                if self.after_cut:  # "scan finished" may stay clear after a pass ended early, as after a cancelled whole pass
+                    known += tuple(k & ~SCANFSH for k in known)
         return super().expect(reg, *known)
 
     def steps(self) -> dict:
@@ -329,6 +333,46 @@ class FramePasses(Scan):
         if status & LOADER:
             raise Aborted("after a pass that stays: reg 0x101 is %02x, the loader bit is set (holder at the home sensor?)" % status)
         return {"stop_seconds": seconds, "status_after": status}
+
+    def _cancelled_away(self) -> None:
+        """A cancel in a pass that stays (0x02 = 10: every pass of a run but the last), where the chip has no way home
+        to make: the read is ended as the end of a pass ends it, the motor stops by itself as after a pass that stays,
+        and a short pass from there with AGOHOME (HOME_LINES lines, the data dropped) lets the chip bring the holder
+        home. Each part ran on the scanner in the runs of 2026-12-10; a cancel followed by them has not. `home` is set
+        when the holder is back; anything else raises Cancelled with what went wrong, after the motor stop if needed.
+        Any other pass without AGOHOME (a pass backwards): the motor stop."""
+        if self.pass_reg02 != 0x10:
+            super()._cancelled_away()
+            return
+        self.home = False
+        try:
+            self.where = "pass that stays, cancelled"
+            self.data_end = self.clock()
+            if self.pass_current is not None:
+                self.write((REG_CURRENT, CURRENT_FULL))
+            self.send([Write(0x8D, 0, b"\x00")])
+            self.io.control_in(0x8E, 0x0018, 1)
+            self.read(REG_STATUS)
+            self.text("003=20", "001=22")
+            self._stopped()
+            self.where = "after the cancel: line period back"
+            self.text(line_period(LPERIOD))
+            self.sleep(PAUSE_SETTLE)
+            self.where = "after the cancel: a short pass home"
+            self.text("003=30")
+            self.after_cut = True
+            self.pass_lines, self.sink, self.pass_reg02 = HOME_LINES, lambda data: None, 0x30
+            try:
+                Scan._pass(self)
+            finally:
+                self.away = False
+            self._return()
+        except Aborted as e:  # still the person's cancel, with what went wrong after it
+            raise Cancelled(f"cancelled; {e}") from e
+        except BaseException:
+            self.stop()
+            raise
+        self.home = True
 
     def _cancelled_home(self) -> None:
         # The chip brings the holder home after a cancel as after the last line: the loader bit is then expected set

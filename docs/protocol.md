@@ -3312,9 +3312,16 @@ moment, the reading of a held Eject. The program then failed
 (`FramePasses._return` took no `cut`, and `away` was still set, so the status
 of a holder back home would not have been accepted either; both fixed, with a
 test on the model). The motor stop it sent left the holder in frame 3; the
-cold start and six moves of an inch brought it out. A cancel in a pass that
-stays (no AGOHOME: every pass of a run but the last) still stops the motor
-where the holder is: nothing brings it home, the scanner off and on and Eject.
+cold start and six moves of an inch brought it out.
+
+A cancel in a pass that stays (no AGOHOME: every pass of a run but the last)
+used to send the motor stop and leave the holder where it was. Now
+(`FramePasses._cancelled_away`): the read is ended as at the end of a pass,
+the motor stops by itself as after any pass that stays, the vendor's line
+period goes back, and a pass of 64 lines from there with AGOHOME lets the chip
+bring the holder home; "scan finished" may read clear before that pass, as
+after a cancelled whole pass. Each step ran on the scanner within the runs of
+2026-12-10; the cancel followed by them has run only on the model.
 
 ### A holder deeper in than the home sensor: `eject` (2026-12-07)
 

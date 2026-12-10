@@ -69,6 +69,9 @@ class Model:
                     self.data, self.returning = 0, 3    # a pass ended early with AGOHOME: the chip brings the holder home
                     self.cut = True                     # and "scan finished" stays clear, reg 0x33 reads 2e (the scanner, 2026-12-09)
                     self.regs[0x33] = self.regs.get(0x33, 0x0E) | 0x20
+                elif reg == 0x01 and self.regs[0x01] & 0x01 and not v & 0x01 and self.data:
+                    self.data, self.cut = 0, True       # ended early without AGOHOME: the motor stops where the holder is
+                                                        # (a guess: no cancel in such a pass has run on the scanner)
                 self.regs[reg] = v
 
     cut = False

@@ -494,6 +494,18 @@ class FrameByFrameThroughTheDriver(unittest.TestCase):
         self.assertTrue(e.cancelled and e.home, e.reason)
         self.assertEqual(model.place, 0)
 
+    def test_a_cancel_in_a_pass_that_stays_brings_the_holder_home_by_a_short_pass(self):
+        passes = [{**FRAME_PASSES[0], "stay": True}, {**FRAME_PASSES[1], "first_line": 3378, "here": True}]
+        model = FramesModel()
+        d = driver.Driver.over(model, sleep=model.sleep, clock=model.clock)
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(driver.Stopped) as raised:
+            d.scan_frames(Path(directory), passes, on_data=lambda number, data: d.cancel())
+        e = raised.exception
+        self.assertTrue(e.cancelled and e.home, e.reason)
+        self.assertEqual(model.place, 0)
+        stop = [("OUT", t.value, t.index, bytes(t.data)) for t in emergency_stop(0x10)]
+        self.assertFalse(any(t in model.sent for t in stop))  # no motor stop: the chip took the holder home
+
     def test_a_plan_outside_the_pass_sends_nothing(self):
         model = FramesModel()
         d = driver.Driver.over(model, sleep=model.sleep, clock=model.clock)

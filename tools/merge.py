@@ -248,7 +248,7 @@ def robust_line(x: np.ndarray, y: np.ndarray) -> tuple:
         if sd == 0:  # the line goes through the points it kept exactly (equal passes): nothing to throw out
             break
         new = np.abs(r) < 3 * sd
-        if (new == keep).all():
+        if (new == keep).all() or new.sum() < 2:  # fewer than two left: rounding error alone (equal passes), keep the fit
             break
         keep = new
     return float(a), float(b), float(sd)

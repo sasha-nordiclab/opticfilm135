@@ -526,25 +526,6 @@ class Activity(Base):
     def lines(self, values):
         return np.stack([np.full((frames.WIDTH, 3), v, dtype="<u2") for v in values]).tobytes()
 
-    def test_a_later_pass_rewrites_what_is_below_half_scale_and_keeps_the_rest(self):
-        station = self.simulated()
-        k = 3
-        station._rows = [np.full((scanner.STRIP_WIDTH, 3), 7000, dtype="<u2") for _ in range(3)]
-        station._fine = [np.full((scanner.FINE_WIDTH, 3), 7000, dtype="<u2") for _ in range(6)]
-        data = np.empty((6, frames.WIDTH, 3), dtype="<u2")
-        data[:] = 20000
-        data[3, :, 1] = 40000  # row 1 of the strip: green over half scale, red and blue below
-        station._lines = 0
-        station._on_later_data(data.tobytes(), k, 0.5)
-        self.assertEqual(station.snapshot()["pass"], None)
-        self.assertEqual(station._revision, 1)
-        self.assertTrue((station._rows[0] == 10000).all())
-        self.assertTrue((station._rows[1][:, 0] == 10000).all() and (station._rows[1][:, 2] == 10000).all())
-        self.assertTrue((station._rows[1][:, 1] == 7000).all())  # above half scale: what was shown stays
-        self.assertTrue((station._rows[2] == 7000).all())  # no line of the pass reached it
-        self.assertEqual([(a, b) for _, a, b in station._changes["coarse"]], [(0, 2)])
-        self.assertEqual(station._changes["fine"][0][1:], (0, 6))
-
     def test_strip_changes_is_one_span_after_a_revision(self):
         station = self.simulated()
         station._rows = [np.full((scanner.STRIP_WIDTH, 3), 7000, dtype="<u2") for _ in range(10)]
@@ -560,17 +541,19 @@ class Activity(Base):
         self.assertEqual((revision, len(rows)), (2, 0))
         self.assertEqual(station.strip_view(0)[2], 2)
 
-    def test_the_revision_grows_with_a_later_pass_and_a_new_job_resets_it(self):
+    def test_a_later_pass_of_a_frame_is_not_drawn_over_the_first(self):
+        # the shading table of each exposure brings a longer pass to the level of the first: drawn over it scaled by the
+        # exposures, the live picture turned red (2026-12-10)
         station = self.station()
-        station.scan_frames({"name": "preview", "frames": [{"exposure": 2.5, "colours": True}, {"exposure": 0}, {"exposure": 0}], "mirror": False})
-        s = wait(station, 60)
-        self.assertGreater(s["pass"]["revision"], 0)
-        revision, first, rows = station.strip_changes(0)
-        self.assertEqual((revision, len(rows) > 0), (s["pass"]["revision"], True))
         station.scan_frames({"name": "preview", "frames": [{"exposure": 2.5}, {"exposure": 0}, {"exposure": 0}], "mirror": False})
+        wait(station, 60)
+        alone = [r.copy() for r in station._fine]
+        station.scan_frames({"name": "preview", "frames": [{"exposure": 2.5, "colours": True}, {"exposure": 0}, {"exposure": 0}], "mirror": False})
         s = wait(station, 60)
         self.assertEqual(s["pass"]["revision"], 0)
         self.assertEqual(len(station.strip_changes(0)[2]), 0)
+        self.assertTrue(all(np.array_equal(a, b) for a, b in zip(alone, station._fine)))
+        self.assertGreaterEqual(s["pass"]["at_fine"], 0)
 
 
 class StoppedInside(Base):

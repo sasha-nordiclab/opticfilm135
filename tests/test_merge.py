@@ -4,6 +4,7 @@ with a wandering shift, another scale and offset, and clips in the bright part."
 import json
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 try:
@@ -32,6 +33,22 @@ class RobustLineTest(unittest.TestCase):
         self.assertAlmostEqual(a, 2.0, places=6)
         self.assertAlmostEqual(b, 5.0, places=3)
         self.assertLess(sd, 1e-6)
+
+    def test_equal_passes_of_a_real_frame(self):
+        # 2026-12-10: equal passes at 3600 left the rounding error alone as residuals, all of them past 3 spreads, and
+        # the next fit had no point ("expected non-empty vector for x")
+        # (green of frame 2 at 3.4 and 5.7 in the simulation). The fit's rounding is put in by hand: every residual
+        # 1e-12 off, spread over 1e-14.
+        x = 1.0 + np.arange(1000.0) / 1000.0  # small numbers, so that 1e-14 is not lost to rounding itself
+        y = x + np.where(np.arange(1000) % 2, 1e-14, -1e-14)
+        def polyfit(x, y, deg):
+            if not len(x):
+                raise TypeError("expected non-empty vector for x")  # as numpy's
+            return 1.0, 1e-12
+
+        with mock.patch.object(merge.np, "polyfit", polyfit):
+            a, b, sd = merge.robust_line(x, y)
+        self.assertEqual((a, b), (1.0, 1e-12))
 
 
 @unittest.skipIf(np is None, "numpy is not installed")

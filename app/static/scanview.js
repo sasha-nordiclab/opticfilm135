@@ -142,12 +142,12 @@ function describe() {
   const size = `${src.pixels} × ${src.total || src.lines}`;
   $("sv-name").textContent = `${src.dpi} dpi · ${size}${few ? " · preview" : ""}`;
   const less = few ? ` This pass has few lines (${src.dpi} lines per inch, a preview: one line where a scan has ${twelve}): there is no grain in it. The grain is only there in a scan at 3600 dpi.` : "";
-  $("sv-name").title = `${HEAD}Its size: ${src.pixels} pixels of the sensor across, ${src.total || src.lines} lines along the film, ${src.dpi} lines per inch.${less}`;
-  view.title = HEAD + HANDS + less;
-  delete view.dataset.tip;
+  $("sv-name").title = `${HEAD}Its size: ${src.pixels} pixels of the sensor across, ${src.total || src.lines} lines along the film, ${src.dpi} lines per inch.${less} ${HANDS}`;
   $("sv-loupe-on").title = `Loupe: a window by the pointer over the large picture shows the place under it at full size, one line of the pass to one pixel of the screen, and closer when the picture itself is that large already. Alt and the wheel change it to 200 and 400 %. A click below 100 % goes there at full size.${less}`;
 }
-view.title = HEAD + HANDS;
+// No hint over the view, its margins included: a box of text there lay over the picture (2026-12-10). What the view
+// is and how it is moved is the hint of its name (sv-name) at the top.
+view.dataset.tip = "";
 
 // ---------- where the pass lies in the view, how large ----------
 function measure() {

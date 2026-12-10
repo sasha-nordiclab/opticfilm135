@@ -39,7 +39,6 @@ EXPOSURES = (1, 2, 3)
 WIDE_DPIS = (3600, 7200)   # a pass at sensor speed 1 (lines of 10368 pixels) is made at these only
 PLAN_SCALE = frames.DPI // meter.PRESCAN_DPI  # lines of a whole pass at 3600 per line of the preview
 CUT_FILE = "cut.json"      # the frame windows beside pass.raw (app/server.py reads it)
-HALF_SCALE = 32768         # a sample of a later pass of a frame below this replaces the row shown (Station._revise)
 FRAME_MOST = 8             # the longest exposure of a frame's own pass that the page may ask for
 WAY_OUT = "Off 10 s, on, then Eject."
 MORE_OUT = "Eject again, or hold Eject on the scanner: an inch a move."
@@ -127,7 +126,7 @@ class Station:
         self._hist = fill.Histogram()
         self._hist_basis, self._hist_exposure = "film", None
         self._activity = None  # what the job under way is doing now (Station._stage); None when idle
-        self._revision = 0  # of the strip: +1 on every batch of rows a later pass of a frame rewrote (Station._revise)
+        self._revision = 0  # of the strip: +1 on every batch of rows rewritten after they were shown (none now)
         self._changes: dict = {"coarse": [], "fine": []}  # per rewrite batch: (revision, first row, end row)
 
     # ---- what the page asks ----
@@ -882,7 +881,6 @@ class Station:
             self._hist, self._hist_basis, self._hist_exposure = fill.Histogram(), "film", passes[0]["exposure"]
         at, got = [-1], [0] * len(passes)
         count = {f: sum(1 for p in passes if p["frame"] == f) for f in range(1, len(chosen) + 1)}
-        first_exposure = {p["frame"]: p["exposure"] for p in passes if p["pass_of_frame"] == 0}
 
         def where(p: dict) -> dict:
             return {"frame": chosen[p["frame"] - 1]["number"], "frame_index": p["frame"], "frames_total": len(chosen),
@@ -901,10 +899,13 @@ class Station:
                         self._hist_exposure = p["exposure"]
                     if self._pass:
                         self._pass["frame"], self._pass["exposure"] = chosen[p["frame"] - 1]["number"], p["exposure"]
-            if p["pass_of_frame"] == 0:  # the strip and the fill show the first pass of a frame
+            # The strip and the fill show the first pass of a frame. A later pass (a longer exposure) is not drawn over it:
+            # the shading table of each exposure brings it to the level of the first, so a rescale by the exposures
+            # made the live picture red (2026-12-10, OptiScan of frames 2 and 3); the join shows the passes together.
+            if p["pass_of_frame"] == 0:
                 self._on_data(data, k)
-            else:  # a later pass (longer exposure) rewrites what the strip shows of the same rows
-                self._on_later_data(data, k, first_exposure[p["frame"]] / p["exposure"])
+            else:
+                self._split(data)  # counted only, for where the sensor is
             # derived: data of pass N is pass N; all its lines in is the chip's way back, then the move to the next pass
             # (the driver says nothing of either; they are told apart only if it emits "move" and "return")
             got[number] += len(data)
@@ -1029,37 +1030,6 @@ class Station:
                 keep = film_rows(self._pass["dpi"] if self._pass else 3600, first_row, len(rows), k)
                 if keep.any():
                     self._hist.add(np.stack(rows)[keep][:, FILM_COLUMNS], self._hist_exposure, self._hist_basis)
-
-    def _on_later_data(self, data: bytes, k: int, ratio: float) -> None:
-        """The data of a later pass of a frame (a longer exposure): its rows go to the rows of the strip that the first pass
-        made, where the sample is below half the converter's scale, times `ratio` (the scale of the first pass over that
-        of this one). One batch makes one revision of the strip. The histogram is not fed."""
-        got = self._split(data)
-        if got is None:
-            return
-        fine, coarse = self._reduce(*got, k)
-        with self._lock:
-            spans = {"fine": self._revise(self._fine, *fine, ratio), "coarse": self._revise(self._rows, *coarse, ratio)}
-            if any(spans.values()):
-                self._revision += 1
-                for name, span in spans.items():
-                    if span:
-                        self._changes[name].append((self._revision, *span))
-
-    @staticmethod
-    def _revise(shown: list, numbers: list, rows: list, ratio: float) -> tuple | None:
-        """Puts `rows` (a later pass's, at `numbers`) into `shown`: per colour of a row, a sample below HALF_SCALE becomes
-        sample x ratio, any other is kept. Returns (first, end) of the rows that changed, or None."""
-        first = end = None
-        for number, row in zip(numbers, rows):
-            if number >= len(shown):  # the first pass has not made this row (it cannot come later; a short pass)
-                continue
-            new = np.where(row < HALF_SCALE, np.clip(np.rint(row * ratio), 0, 65535), shown[number]).astype("<u2")
-            if not np.array_equal(new, shown[number]):
-                shown[number] = new
-                first = number if first is None else min(first, number)
-                end = number + 1 if end is None else max(end, number + 1)
-        return None if first is None else (first, end)
 
 
 PREVIEW_JOIN = (24, 64, 24)  # for passes at 300 dpi: tools/backtest.py's SKIP_LINES, BLOCK and BLOCK_REACH (made for 3600: 100, 200, 130)

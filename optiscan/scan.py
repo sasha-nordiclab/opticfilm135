@@ -392,8 +392,8 @@ class Scan(FrontEnd):
                 self.sink(self.io.bulk_in(n))
                 left -= n
         except Cancelled:
-            if self.pass_reg02 != 0x30:  # no AGOHOME, or a pass backwards: nothing brings the holder home
-                self.stop()
+            if self.pass_reg02 != 0x30:  # no AGOHOME, or a pass backwards: the chip does not bring the holder home
+                self._cancelled_away()
                 raise
             self._cancelled_home()
             raise
@@ -414,6 +414,11 @@ class Scan(FrontEnd):
         return {"pass_seconds": seconds}
 
     home = False  # a cancelled pass ended with the holder back at the home sensor
+
+    def _cancelled_away(self) -> None:
+        """A cancel in a pass without AGOHOME or a pass backwards: the motor stop, the holder stays where it is
+        (optiscan/framescan.py brings it home after a pass that stays)."""
+        self.stop()
 
     def _cancelled_home(self) -> None:
         """A cancelled pass: the end of a whole pass sent early. The vendor
