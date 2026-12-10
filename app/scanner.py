@@ -659,7 +659,7 @@ class Station:
         no quit move: its cold start moves a holder an inch outwards (optiscan/start.py), which is the way out
         after a pass that stopped with the holder inside; one that was deeper than the home sensor may need the
         scanner off and on and Eject again."""
-        if self._stale:  # switched off and on since: the handle is opened anew
+        if self._stale or not self._connected:  # switched off and on since, or the program just opened: the handle is opened (anew)
             self._connect()
         with self._lock:
             driver, connected = self._driver, self._connected

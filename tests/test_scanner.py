@@ -612,6 +612,20 @@ class StoppedInside(Base):
         station.prepare()
         self.assertIn("load", wait(station) and fake.calls)
 
+    def test_eject_before_connect_connects(self):
+        # the program just opened, Connect not pressed: Eject opens the scanner itself and makes the cold start's move
+        class Fake(Recording):
+            def stage(self): return {"stage": "cold"}
+            def start(self): self.calls.append("start"); return {"holder": True, "beyond_home": True}
+
+        fake = Fake()
+        station = scanner.Station(lambda report: fake, self.scans)
+        station.eject()
+        s = wait(station)
+        self.assertIsNone(s["error"])
+        self.assertEqual(fake.calls.count("start"), 1)
+        self.assertIn("came out by an inch", s["message"])
+
     def test_eject_after_the_start_moves_out_again(self):
         class Fake(Recording):
             now, out = "started", [{"holder": True, "held": True, "moves": 3}, {"holder": False, "held": False, "moves": 1}]

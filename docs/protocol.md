@@ -3156,7 +3156,7 @@ motor bit to clear and then goes on whatever the result; it sends no stop.
 If the loader sensor bit is still set after the first move, it pushes the
 holder back out instead of making the second.
 
-### Frames in one go forward (written 2026-12-10, not yet run on the scanner)
+### Frames in one go forward (written 2026-12-10, run on the scanner that evening)
 
 The editor's preview frame by frame and its scan of frames used to make, for
 every pass, a fast move from the home sensor to the frame, the pass, and the
@@ -3188,9 +3188,47 @@ none at 3600); the preview's join finds it by the picture anyway.
 The preview frame by frame stopped four times on 2026-12-10 with "no data
 after 1 s" on the first pass over frame 3, after the fast move there from the
 home sensor (13:21 with no exposure 12 in the job, so not the pass after a long
-one). The cause is not known; in a run that pass has no fast move before it.
+one). The cause is in "A shorter exposure after a longer one" below.
 
-### The start-up move again: an inch at a time (written 2026-12-10, not yet run on the scanner)
+On the scanner, 2026-12-10 evening, from the editor, the film of the day
+(exposures 3.3, 3.4, 3.3, 3.2, 3.3, 3.4):
+
+- 19:57 and 20:08, the preview of all six frames in one run, before the fix
+  below: frames 1 and 2 came in (916 lines; frame 2's pass started where
+  frame 1's stopped, so a forward pass from where a forward one stopped
+  works), frame 3's pass gave no data. After it `0x101` read `f8` once and
+  `c5` once (motor bit set, as at 09:33).
+- 20:31, with the fix: all six frames in one run, 83 s, `0x101 = f8` after
+  it (`~/Pictures/OptiScan/20261210-203141`, the editor's
+  scans folder). Against the preview before, the frames lie 0, -1,
+  -3, -4, -6, -8 lines of 300 dpi off the arithmetic (`late_lines`): each
+  pass from where the one before stopped starts about 1.5 lines early, which
+  the editor puts right by the picture.
+- 20:33, frames 2 and 3 at 3600 in one run (3.4, then 3.3): 3 min 49 s, both
+  frames whole with their margins, the joint between the passes in the strip
+  between the frames, nothing missing or doubled there.
+- 20:37, frame 5 alone at 3600: laid over the scan of frames 2 and 3 (they
+  stay, `"kept"`), 2 min 14 s. The editor names the frames 2, 3, 5 in every
+  tab and after Auto crop, and the export writes `frame-5.tif`.
+
+### A shorter exposure after a longer one
+
+Every pass that gave no data on 2026-12-10 had a shorter exposure than the
+pass before it in the same run: 3.3 after 3.4 (twice, frame 3 of a run), 3.2
+after 12 (09:33), and the four stops on frame 3 (3.3 after 3.4). Every pass
+that ran had the same exposure as the one before or a longer one (09:17:
+3.3, 5.5, 12; `frametest` 2, 2, 4, 4, 6, 6, 12, 12; the scans frame by frame
+at 3 for every frame). The calibration writes the vendor's line period
+(`LPERIOD`, exposure 1) back after each block of dark lines; the passes left
+their own period in the chip, so the first pass of a run always came up to
+its period from the shortest one, and a later pass could come down to it.
+`FramePasses` now writes the vendor's line period back, motor stopped, before
+every pass but the first (`framescan.py`, then `PAUSE_SETTLE`). With it the
+run of 20:31 above went through three such steps down (3.4 to 3.3, 3.3 to
+3.2, 3.4 to 3.3 at 3600 too). What in the chip needs it is not known: a line
+counter that a shorter period comes in above is a guess.
+
+### The start-up move again: an inch at a time (written 2026-12-10, run on the scanner that evening)
 
 A pass that stops on its way (2026-12-10, three times: the pass after one at
 exposure 12 in a frame preview, "no data after 1 s") leaves the holder at the
@@ -3217,7 +3255,22 @@ move; holding Eject on the scanner keeps it going. The loader sensor sees the
 holder at the slot as well as inside, so the editor cannot tell when it is out:
 the person stops.
 
-### The Eject button during a pass (written 2026-12-10, not yet run on the scanner)
+On the scanner, 2026-12-10 evening, after a frame preview stopped with the
+holder at frame 3: the cold start (`eject`, eighth steps, 1.316 s) and then
+eight moves an inch each (1.316 s each) brought it out; every move left
+`0x101 = d8`. The step select of the moves must be the one reg 0xa0 holds: a
+one-off script of mine made ten moves with the module's default (half steps)
+after `eject` had set eighth steps, so each went a quarter of an inch in
+1.666 s. The commands and the editor set the module the same way every time
+and check reg 0xa0 against it; nothing outside them should drive the moves.
+Earlier that day four moves from the editor after a cold start left the
+holder at the slot, too shallow for the next cold start (reg 0x32 read 9b),
+and the author pulled it out by hand.
+
+Eject in the editor before Connect did nothing (no handle was open); it now
+opens the scanner first.
+
+### The Eject button during a pass (written 2026-12-10; the page's button ran on the scanner)
 
 The vendor driver drops every byte that comes during a scan. The editor does
 not: while a pass delivers its lines, the driver looks at the interrupt
@@ -3236,6 +3289,12 @@ still no move out: the scanner off and on, then Eject.
 Checked on the model of the scanner only (`tests/test_driver.py`). Whether a
 1 ms read of the interrupt endpoint between the bulk reads disturbs a pass,
 and whether a held button sends byte 44 once or again and again, is not known.
+
+On the scanner, 2026-12-10 20:42: a whole pass at 3600 and exposure 2, with
+the interrupt read on; nothing pressed on the scanner for 106 s, the pass ran
+on undisturbed (no byte came). Then the page's Eject: the pass stopped at once,
+the chip brought the holder home and the quit move took it out (1 s); the
+holder came out. The scanner's own button during a pass has not been pressed.
 
 ### A holder deeper in than the home sensor: `eject` (2026-12-07)
 
