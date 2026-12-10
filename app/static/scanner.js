@@ -164,19 +164,7 @@ function framesNote() {
   });
   $("sc-frames-note").textContent = bad ? "Exposure 1 to 8" : n ? `${n} frame${n > 1 ? "s" : ""}, about ${Math.ceil(seconds / 60)} min` : "No frame chosen";
   $("sc-frames-go").disabled = bad || !n || !!snap?.busy;
-  // the quality section shows each frame as it would be at the exposure chosen here
-  // (with OptiScan every colour at the longest of the frame's passes it can take)
-  const chosen = Object.fromEntries(plan.frames.map((f, i) => {
-    const w = picks[i];
-    if (!(w.exposure >= 1 && w.exposure <= 8)) return [f.number, null];
-    const more = w.colours ? f.sweep.slice(1).filter((e) => e >= 1.3 * w.exposure) : [];
-    const each = f.limits.map((limit) => Math.max(w.exposure, ...more.filter((e) => e <= limit + 1e-6)));
-    return [f.number, { exposure: w.exposure, each, optiscan: more.length > 0 }];
-  }));
-  const key = JSON.stringify(chosen);
-  if (key !== sentPicks) { sentPicks = key; window.dispatchEvent(new CustomEvent("optiscan:exposures", { detail: chosen })); }
 }
-let sentPicks = "";
 // What the person chose for the frames of a preview stays through the reloads of the page (a scan reloads it).
 // A new preview of the same film (as many frames) keeps the ticks and OptiScan, and an exposure set by hand; an
 // exposure left as advised follows the new preview's advice.
@@ -209,7 +197,6 @@ function emptyTable() {
   $("sc-frames").querySelector("h3").textContent = "4 · Frame by frame";
   $("sc-frames-note").textContent = "Preview finds the frames.";
   for (const id of ["sc-frames-go", "sc-frames-best", "sc-frames-colours"]) $(id).disabled = true;
-  if (sentPicks !== "{}") { sentPicks = "{}"; window.dispatchEvent(new CustomEvent("optiscan:exposures", { detail: {} })); }
 }
 async function loadPlan() {
   try { plan = (await get("/api/scanner/plan")).data; } catch (e) { plan = null; }
