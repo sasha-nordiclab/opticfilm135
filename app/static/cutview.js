@@ -116,7 +116,7 @@ async function refresh(anew) {
     soft.src = url;
     $("cut-nav-img").src = `/api/frame/${n}/thumb.jpg?v=${stamp}`;
   }
-  $("cut-view-name").textContent = `Frame ${n} · ${full[0]} × ${full[1]}`;
+  $("cut-view-name").textContent = `Frame ${window.optiscanLabel?.(n) ?? n} · ${full[0]} × ${full[1]}`;
   nav.style.aspectRatio = `${full[0]} / ${full[1]}`;
   place();
   sharpen();

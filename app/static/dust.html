@@ -172,7 +172,7 @@ function draw() {
     g.strokeStyle = erasing() ? '#fff' : a ? '#4cd964' : `rgb(${COLOUR[kind]})`; g.stroke(); }
   const n = { dust: 0, scratch: 0 }; marks.forEach(m => n[m.kind]++);
   const fresh = repairedInfo ? marks.length - repairedInfo.marks : marks.length;
-  $('badge').textContent = `Frame ${frame}` + (b ? ` · piece ${at} of ${p.length}` : '') + (mode == 'check' ? (aDown ? ' · BEFORE the repair' : ' · AFTER the repair') + (b && !marked(b) ? ' · nothing was marked here' : '') : ' · as scanned');
+  $('badge').textContent = `Frame ${lab(frame)}` + (b ? ` · piece ${at} of ${p.length}` : '') + (mode == 'check' ? (aDown ? ' · BEFORE the repair' : ' · AFTER the repair') + (b && !marked(b) ? ' · nothing was marked here' : '') : ' · as scanned');
   $('state').textContent = (note ? note + '   ' : '') + `${n.dust} dust, ${n.scratch} scratches · ${Math.round(zoom / devicePixelRatio * 100)} %` + (saving ? ' · saving…' : '');
   $('repair-note').textContent = job && job.running ? `Repairing: ${job.total ? Math.round(100 * job.done / job.total) : 0} %`
     : !marks.length ? 'Nothing is marked in this frame yet.' : !repairedInfo ? `${marks.length} marks, not repaired yet.`
@@ -195,10 +195,11 @@ async function save() { saving++; draw(); const n = frame;
   saving--; info.marked[n] = marks.length; info.checked[n] = checked.length; cards(); draw(); }
 function undo() { if (history.length) { [marks, checked, review] = history.pop(); save(); draw(); } }
 
+const lab = (n) => info?.labels?.[n - 1] ?? n;  // the number on the film of frame n of the scan
 function cards() { const f = $('cards'); f.innerHTML = '';
   for (let n = 1; n <= info.frames; n++) { const b = document.createElement('button'); b.className = 'fcard' + (n == frame ? ' on' : '');
-    b.innerHTML = `<img src="/api/frame/${n}/thumb.jpg" alt=""><span>Frame ${n}</span>` + (info.marked[n] ? `<em>${info.marked[n]}</em>` : '');
-    b.title = `Frame ${n} of the film` + (info.marked[n] ? `: ${info.marked[n]} marks` : ': nothing marked') + (info.repaired.includes(n) ? ', repaired' : '');
+    b.innerHTML = `<img src="/api/frame/${n}/thumb.jpg" alt=""><span>Frame ${lab(n)}</span>` + (info.marked[n] ? `<em>${info.marked[n]}</em>` : '');
+    b.title = `Frame ${lab(n)} of the film` + (info.marked[n] ? `: ${info.marked[n]} marks` : ': nothing marked') + (info.repaired.includes(n) ? ', repaired' : '');
     b.onclick = () => open(n); f.appendChild(b); } }
 async function load(src) { const img = new Image(); img.src = src; await img.decode(); return img; }
 async function open(n) { frame = n; picture = repaired = found = repairedInfo = null; marks = []; checked = []; review = []; history = []; mode = 'whole'; app.className = 'v-' + mode; ti = 0; note = '';

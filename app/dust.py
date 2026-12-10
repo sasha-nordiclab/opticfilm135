@@ -328,7 +328,7 @@ def route(h, method: str, parts: list, scan) -> None:
 
     if method == "GET" and parts == ["info"]:
         frames = m.data["frames"]
-        return h.json({"name": m.dir.name, "frames": m.count,
+        return h.json({"name": m.dir.name, "frames": m.count, "labels": list(scan.labels) or list(range(1, m.count + 1)),
                        "marked": {n: len(f.get("marks", [])) for n, f in frames.items()},
                        "checked": {n: len(f.get("checked", [])) for n, f in frames.items()},
                        "repaired": [n for n in range(1, m.count + 1) if (m.out / f"repaired-{n}.jpg").exists()]})

@@ -250,3 +250,23 @@ class Served(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FilmNumbers(unittest.TestCase):
+    """server.film_numbers: the number on the film of the frame in each window of a scan made frame by frame."""
+
+    W2, W3, W5 = [8914, 14026, 944, 4431], [14290, 19402, 945, 4428], [25042, 30130, 946, 4426]
+
+    def test_by_the_place_of_each_frame(self):
+        listed = [{"number": 2, "window": self.W2}, {"number": 3, "window": self.W3}, {"number": 5, "window": self.W5}]
+        self.assertEqual(server.film_numbers([self.W2, self.W3, self.W5], listed), [2, 3, 5])
+        # the windows cut again by hand or by Auto crop: a little smaller, still where the frames lie
+        tight = [[w[0] + 120, w[1] - 90, w[2] + 30, w[3] - 30] for w in (self.W2, self.W3, self.W5)]
+        self.assertEqual(server.film_numbers(tight, listed), [2, 3, 5])
+        # a frame left out and one drawn where none was scanned: the lowest number not taken
+        self.assertEqual(server.film_numbers([self.W3, [1000, 3000, 900, 4400]], listed), [3, 1])
+
+    def test_without_places(self):
+        self.assertEqual(server.film_numbers([self.W2, self.W3], [{"number": 2}, {"number": 5}]), [2, 5])  # as many: in order
+        self.assertEqual(server.film_numbers([self.W2, self.W3], [{"number": 2}]), [1, 2])  # not as many: by the windows
+        self.assertEqual(server.film_numbers([self.W2, self.W3], None), [1, 2])

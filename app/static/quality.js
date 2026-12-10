@@ -52,7 +52,7 @@ function hint(n, f) {
   const then = (will ? `\n${will.optiscan ? "With OptiScan" : `At exposure ${will.exposure}`}, worked out from this pass, the sensor is full to: ${will.channels.map((ch, i) => `${NAMES[ch.name].toLowerCase()} ${pct(ch.peak)}${will.optiscan ? ` (pass at ${will.each[i]})` : ""}`).join(", ")}.` : "")
     + (os ? `\nScanned with OptiScan, passes at ${f.passes.join(", ")}. The bars show every colour in the longest pass that did not cut it off: ${os.channels.map((ch, i) => `${NAMES[ch.name].toLowerCase()} ${pct(ch.peak)} at ${os.each[i]}`).join(", ")}. The mark is the first pass.` : "")
     + "\nThe bars show how full the sensor is: the pixel or the converter, whichever fills first.";
-  return `Frame ${n}, as scanned at exposure ${f.exposure ?? "?"}\n${lines.join("\n")}\nNoise is that of the scanner and the grain of the film together.${then}`;
+  return `Frame ${window.optiscanLabel?.(n) ?? n}, as scanned at exposure ${f.exposure ?? "?"}\n${lines.join("\n")}\nNoise is that of the scanner and the grain of the film together.${then}`;
 }
 function frameSets(on) {
   const box = $("q-sets");
@@ -76,7 +76,7 @@ function frameSets(on) {
     set.className = `q-set${+n === frameNow ? " on" : ""}`;
     set.title = hint(n, measured);
     const cut = f.channels.some((ch) => ch.clipped > SHOW_CLIPPED || (ch.zero ?? 0) > SHOW_CLIPPED) || (will && lead.peak >= 1);
-    let html = `<span class="q-set-n">${n}</span><div class="q-set-bars">`;
+    let html = `<span class="q-set-n">${window.optiscanLabel?.(n) ?? n}</span><div class="q-set-bars">`;
     f.channels.forEach((ch, i) => {
       const from = Math.min(100, 100 * (ch.floor ?? 0)), was = asScanned[i];
       html += `<div class="q-bar mini ${ch.name}"><div class="q-zone" style="left:${100 * low}%;width:${100 * (top - low)}%"></div>`

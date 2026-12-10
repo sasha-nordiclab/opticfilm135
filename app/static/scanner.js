@@ -187,7 +187,7 @@ async function loadPlan() {
       + `<span class="time"></span>`
       + `<button class="one" title="Scan frame ${f.number} alone, now, with the exposure and OptiScan of this row: added to the last scan of frames of this film, the frames scanned before stay">&#9654;</button>`;
     for (const input of row.querySelectorAll("input")) input.oninput = () => { framesNote(); keepPicks(); };
-    row.querySelector(".pick").onclick = () => document.querySelector(`#strip-box .win[data-n="${f.number}"]`)?.click();
+    row.querySelector(".pick").onclick = () => document.querySelector(`#strip-box .win[data-label="${f.number}"]`)?.click();  // the frame of that number on the film
     row.querySelector(".one").onclick = () => scanFrames(f.number);
     list.append(row);
   }

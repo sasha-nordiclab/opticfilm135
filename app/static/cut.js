@@ -186,9 +186,9 @@ async function send() {
           auto = data;
           count ??= document.querySelectorAll("#strip-box .win").length;
           if (!pending) setBoxes(data.windows);
-          const moved = data.found.map((f, i) => [i + 1, Math.max(f[0], f[1])]).filter(([, most]) => most > 30).map(([n]) => n);
+          const moved = data.found.map((f, i) => [i + 1, Math.max(f[0], f[1])]).filter(([, most]) => most > 30).map(([n]) => window.optiscanLabel?.(n) ?? n);
           summary = (moved.length ? `Clear film cut off in frame ${moved.join(", ")}.` : "No frame lay off its window.") + (data.trim ? ` ${data.trim} % trimmed off every side.` : "")
-            + (data.unsure.length ? ` Frame ${data.unsure.join(", ")}: no picture told from clear film, left whole.` : "");
+            + (data.unsure.length ? ` Frame ${data.unsure.map((n) => window.optiscanLabel?.(n) ?? n).join(", ")}: no picture told from clear film, left whole.` : "");
         }
       }
       if (!res.ok) { $("cut-note").textContent = data.error || "Could not cut"; return; }

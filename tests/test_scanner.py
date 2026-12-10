@@ -390,7 +390,8 @@ class FrameByFrame(Base):
         json = __import__("json")
         self.assertEqual(json.loads((out / "cut.json").read_text())["windows"], [self.FRAMES[0]["window"], self.FRAMES[2]["window"]])
         about = json.loads((out / "scan.json").read_text())
-        self.assertEqual((about["dpi"], about["mirror"], about["frames"]), (3600, True, [{"number": 1, "exposure": 3, "passes": [3]}, {"number": 3, "exposure": 2, "passes": [2]}]))
+        self.assertEqual((about["dpi"], about["mirror"], about["frames"]), (3600, True, [{"number": 1, "exposure": 3, "passes": [3], "window": [110, 140, 900, 4400]},
+                                                                                {"number": 3, "exposure": 2, "passes": [2], "window": [310, 330, 900, 4400]}]))
         self.assertFalse(list(out.glob("frame-*.raw")))
         k = scanner.strip_step(3600)
         first, rows = station.strip_rows(0)
@@ -432,6 +433,7 @@ class FrameByFrame(Base):
         self.assertEqual([(f["number"], f.get("kept", False), f["passes"]) for f in about["frames"]], [(1, True, [3]), (3, False, [2.5, 6, 12])])
         self.assertEqual(json.loads((out / "cut.json").read_text())["windows"], [self.FRAMES[0]["window"], self.FRAMES[2]["window"]])
         self.assertEqual(about["of"], "preview")
+        self.assertEqual([f["window"] for f in about["frames"]], [self.FRAMES[0]["window"], self.FRAMES[2]["window"]])  # film_numbers reads them
 
     def test_wrong_choices_send_nothing(self):
         station = self.station()

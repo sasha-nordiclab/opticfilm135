@@ -254,7 +254,7 @@ function refreshThumb(n) {
 // ---------- controls ----------
 function updateUi() {
   const s = cur();
-  $("frame-title").textContent = `Frame ${state.frame}`;
+  $("frame-title").textContent = `Frame ${label(state.frame)}`;
   for (const k of ["brightness", "contrast", "saturation", ...DETAIL]) {
     $(k).value = s[k];
     $(k).nextElementSibling.textContent = k === "brightness" ? String(Math.round(s[k])) : DETAIL.includes(k) ? String(Math.round(s[k])) : s[k].toFixed(2);
@@ -513,20 +513,23 @@ function buildCanvasInput() {
 }
 
 // ---------- strip and filmstrip ----------
+// The number on the film of frame n of the scan (its window): a scan of frames 2, 3 and 5 shows 2, 3, 5, not 1, 2, 3.
+const label = (n) => state.scan?.frames?.find((f) => f.number === +n)?.label ?? n;
+window.optiscanLabel = label;
 function buildStrips() {
   const { width, height } = state.scan.strip;
   $("strip-img").src = `/api/strip.jpg?v=${version}`;  // tabs.js picks the picture of the window shown; v: another scan is another picture
   for (const old of document.querySelectorAll("#strip-box .win, #filmstrip .card")) old.remove();
   for (const f of state.scan.frames) {
     const w = f.window, el = document.createElement("div");
-    el.className = "win"; el.dataset.n = f.number; el.title = `Frame ${f.number}`;
+    el.className = "win"; el.dataset.n = f.number; el.dataset.label = f.label ?? f.number; el.title = `Frame ${f.label ?? f.number}`;
     Object.assign(el.style, { left: `${(w.x / width) * 100}%`, top: `${(w.y / height) * 100}%`, width: `${(w.w / width) * 100}%`, height: `${(w.h / height) * 100}%` });
-    el.innerHTML = `<span>${f.number}</span>`;
+    el.innerHTML = `<span>${f.label ?? f.number}</span>`;
     el.onclick = () => show(f.number);
     $("strip-box").append(el);
     const card = document.createElement("div");
-    card.className = "card"; card.dataset.n = f.number; card.title = `Frame ${f.number}`;
-    card.innerHTML = `<img alt="" src="/api/frame/${f.number}/thumb.jpg?v=${version}"><span>${f.number}</span>`;
+    card.className = "card"; card.dataset.n = f.number; card.title = `Frame ${f.label ?? f.number}`;
+    card.innerHTML = `<img alt="" src="/api/frame/${f.number}/thumb.jpg?v=${version}"><span>${f.label ?? f.number}</span>`;
     card.onclick = () => show(f.number);
     $("filmstrip").append(card);
   }

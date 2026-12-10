@@ -54,7 +54,7 @@ $("turn-auto").onclick = async () => {
   $("turn-note").textContent = "Looking at the frames…";
   const a = await (await fetch("/api/upright", { method: "POST" })).json();
   if (a.error) { $("turn-note").textContent = a.error; $("turn-auto").disabled = false; return; }
-  const unsure = Object.entries(a.turns).filter(([, t]) => t === null).map(([n]) => n);
+  const unsure = Object.entries(a.turns).filter(([, t]) => t === null).map(([n]) => window.optiscanLabel?.(n) ?? n);
   sessionStorage.setItem("optiscan-turn-note", unsure.length ? `No clear top in frame ${unsure.join(", ")}: left as ${unsure.length > 1 ? "they were" : "it was"}.` : "Every frame turned by its bright side.");
   location.reload();  // the frames are read again with their new turns
 };

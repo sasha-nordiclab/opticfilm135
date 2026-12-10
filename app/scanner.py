@@ -933,7 +933,9 @@ class Station:
                 said = [{"number": f["number"], "exposure": f["exposure"], "passes": f["sweep"], **j} for f, j in zip(chosen, joined)]
                 about = {"dpi": dpi, "exposure": max(f["exposure"] for f in chosen), "mirror": mirror}
                 if kept is None:
-                    join_frames(out, chosen if preview else [{**f, "window": f.get("cut", f["window"])} for f in chosen], dpi)
+                    laid = chosen if preview else [{**f, "window": f.get("cut", f["window"])} for f in chosen]
+                    join_frames(out, laid, dpi)
+                    said = [{**f, "window": list(g["window"])} for f, g in zip(said, laid)]  # where each frame lies: app/server.py's film_numbers
                     if not preview and name:
                         about["of"] = name
                         with self._lock:
@@ -951,8 +953,8 @@ class Station:
                                else [f.get("cut", f["window"]) for f in there])
                     late = join_preview(out, chosen, base, windows, dpi)
                     new = {f["number"]: {**f, "late_lines": s} for f, s in zip(said, late)}
-                    said = [new.get(f["number"]) or {**was.get(f["number"], {"number": f["number"], "exposure": before.get("exposure", 1)}), "kept": True}
-                            for f in there]
+                    said = [{**(new.get(f["number"]) or {**was.get(f["number"], {"number": f["number"], "exposure": before.get("exposure", 1)}), "kept": True}),
+                             "window": list(w)} for f, w in zip(there, windows)]
                     about["of"] = name
                     with self._lock:
                         self._previewed[(name, dpi)] = out

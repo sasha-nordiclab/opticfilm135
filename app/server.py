@@ -120,6 +120,32 @@ def crop_window(line: int, pixel: int, lines: int, pixels: int, step: int, have:
     return lo, left, lines, pixels
 
 
+def film_numbers(windows: list, listed) -> list[int]:
+    """The number on the film of the frame in each of `windows` (x0, x1, y0, y1 of the pass), from the frames scan.json
+    lists (`listed`): a scan made frame by frame has frames 2, 3 and 5 of the holder where its windows are 1, 2, 3.
+    An entry with a "window" names the window that overlaps it along the pass by more than half; without windows, the
+    numbers in order when there are as many. A window no entry names gets the lowest number not taken."""
+    listed = [f for f in listed if isinstance(f, dict)] if isinstance(listed, list) else []
+    num = lambda f: f.get("number") if isinstance(f.get("number"), int) and not isinstance(f.get("number"), bool) and f.get("number") > 0 else None  # noqa: E731
+    placed = [(num(f), f["window"]) for f in listed if num(f) and isinstance(f.get("window"), list) and len(f["window"]) == 4]
+    if placed:
+        out = []
+        for w in windows:
+            best, most = None, 0
+            for n, k in placed:
+                o = min(w[1], k[1]) - max(w[0], k[0])
+                if o > most and o > 0.5 * min(w[1] - w[0], k[1] - k[0]) and n not in out:
+                    best, most = n, o
+            out.append(best)
+    elif len(listed) == len(windows) and all(num(f) for f in listed) and len({num(f) for f in listed}) == len(listed):
+        out = [num(f) for f in listed]
+    else:
+        out = [None] * len(windows)
+    taken = {n for n in out if n}
+    free = (n for n in range(1, 10 ** 6) if n not in taken)
+    return [n if n else next(free) for n in out]
+
+
 class Scan:
     def __init__(self, directory: Path, mirror: bool):
         self.dir, self.mirror = directory, mirror
@@ -130,6 +156,7 @@ class Scan:
         self.export_lock = threading.Lock()
         self.density, self.levels, self.stats, self.windows, self.edits = {}, {}, {}, [], {}
         self.numbers, self.gains = {}, None
+        self.labels = []  # the number on the film of the frame in each window (film_numbers): what the page and the files show
         self.strip_jpg, self.strip_size = b"", (0, 0)
         self.raw_top = None  # white of the raw table picture (Scan.raw_top_value)
         self.dpi, self.exposure = 3600, 1.0
@@ -182,18 +209,25 @@ class Scan:
             return None
         return n if isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0 else None
 
-    def _frame_passes(self, count: int) -> dict:
-        """Frame number of this scan -> (the exposure of its first pass, the exposures of all its passes), from scan.json of
-        a scan made frame by frame; empty when the file does not tell, or tells of another number of frames than `count`
-        (the frames were cut anew by hand)."""
-        ok = lambda n: isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0  # noqa: E731
+    def _listed(self) -> list:
+        """The frames scan.json lists (a scan made frame by frame), [] when it lists none."""
         try:
             listed = json.loads((self.dir / "scan.json").read_text()).get("frames")
-            if not isinstance(listed, list) or len(listed) != count:
-                return {}
-            return {i: (f["exposure"], [e for e in f.get("passes") or [] if ok(e)]) for i, f in enumerate(listed, 1) if ok(f.get("exposure"))}
-        except (OSError, ValueError, AttributeError, KeyError, TypeError):
-            return {}
+        except (OSError, ValueError, AttributeError):
+            return []
+        return listed if isinstance(listed, list) else []
+
+    def _frame_passes(self) -> dict:
+        """Frame number of this scan -> (the exposure of its first pass, the exposures of all its passes), from scan.json of
+        a scan made frame by frame, the entry of the same number on the film (self.labels); empty when the file does not tell."""
+        ok = lambda n: isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0  # noqa: E731
+        by = {f.get("number"): f for f in self._listed() if isinstance(f, dict)}
+        out = {}
+        for i, label in enumerate(self.labels, 1):
+            f = by.get(label)
+            if f and ok(f.get("exposure")):
+                out[i] = (f["exposure"], [e for e in f.get("passes") or [] if ok(e)])
+        return out
 
     def _frame_fill(self, data, n: int, passes: dict) -> dict:
         """How full the converter was in frame n alone, at the exposure of its own first pass; with the exposures of all
@@ -329,7 +363,8 @@ class Scan:
             self.density[n] = develop.density(previews[n], self.numbers)
         self.fill = self._fill(previews)
         # the same per frame, from the samples of the pass itself (as the meter of a preview reads them)
-        passes = self._frame_passes(len(previews))
+        self.labels = film_numbers(self.windows, self._listed())
+        passes = self._frame_passes()
         self.fills = self.with_pass(lambda samples, data: {n: self._frame_fill(data, n, passes) for n in sorted(previews)})
         self.strip_size = Image.open(io.BytesIO(self.strip_jpg)).size
         self.done, self.ready, self.stage = self.total, True, "ready"
@@ -552,7 +587,7 @@ class Scan:
                 colour={"to_p3": colour.SRGB_TO_P3.tolist(), "luma_srgb": colour.SRGB_LUMA.tolist(), "luma_p3": colour.P3_LUMA.tolist()},
                 sectors={m: [{"angle": a, "name": n, "cmy": list(c), "brightness": b, "contrast": k}
                              for a, n, c, b, k in table] for m, table in chain.SECTORS.items()},
-                frames=[{"number": n, "width": self.density[n].shape[1], "height": self.density[n].shape[0],
+                frames=[{"number": n, "label": self.labels[n - 1] if n <= len(self.labels) else n, "width": self.density[n].shape[1], "height": self.density[n].shape[0],
                          "black": self.stats[n][0], "white": self.stats[n][1], "pivot": self.stats[n][2],
                          "window": self.strip_window(self.windows[n - 1]),
                          "fill": self.fills.get(n),  # how full the converter was in this frame alone
@@ -723,12 +758,13 @@ class Scan:
                     s = self.look(self.settings(n))
                     grain = self.grain_level(n, s) if self.needs_grain(s) else None
                     window = self.windows[n - 1]
+                    label = self.labels[n - 1] if n <= len(self.labels) else n  # the number on the film
                     if fmt in ("tiff", "tiff-prophoto"):
-                        path = folder / f"frame-{n}.tif"
+                        path = folder / f"frame-{label}.tif"
                         develop.export_frame(data, window, self.dpi, self.mirror, self.gains, self.numbers, n, s, path, grain=grain,
                                              space="prophoto" if fmt == "tiff-prophoto" else "srgb")
                     else:
-                        path = folder / f"frame-{n}.jpg"
+                        path = folder / f"frame-{label}.jpg"
                         words = develop.developed(data, window, self.dpi, self.mirror, self.gains, self.numbers, n, s, grain)
                         if fmt == "jpeg":
                             develop.save_jpeg(develop.to_8bit(words), path, 95)
