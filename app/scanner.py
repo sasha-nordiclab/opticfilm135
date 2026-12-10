@@ -139,6 +139,10 @@ class Station:
                 # rows are not flattened by the chip. See optiscan/picture/fill.py; "whole strip, live".
                 p["fill"] = self._hist.result(p.get("exposure"), self._hist_basis, EXPOSURES)
                 p["revision"] = self._revision
+                # where the scanner reads now, in lines of a whole pass and in rows of the fine picture: in a later pass
+                # of a frame the rows are there already, and only this says where the pass is
+                p["at_line"] = self._lines
+                p["at_fine"] = round(self._lines / fine_step(p["dpi"]), 2)
             status = self._status
             model = status["usb"]["model"] if status else None
             activity = None

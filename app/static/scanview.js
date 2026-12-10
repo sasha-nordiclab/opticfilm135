@@ -64,7 +64,7 @@ let rect = { left: 0, top: 0, width: 1, height: 1 }, at = { x: 0, y: 0, w: 1, h:
 let frames = [], frameNow = 0;     // the boxes of the frames, as shares of the pass
 let loupeOn = pref("scanview-loupe", true) !== false, mag = MAGS.includes(pref("scanview-loupe-mag")) ? pref("scanview-loupe-mag") : 1;
 let kept = null;
-let pointer = null, drag = null, navDrag = null, raf = 0, clickZoomed = 0, follow = true;
+let sensor = null, pointer = null, drag = null, navDrag = null, raf = 0, clickZoomed = 0, follow = true;
 
 // Lines of the pass between two rows of the scanner's fine picture (app/scanner.py, fine_step), and of the raw
 // picture of an open scan (app/server.py, table_jpg): the same.
@@ -157,7 +157,7 @@ function place() {
   else { cx = within(cx, rect.width / 2 / w, 1 - rect.width / 2 / w); x = rect.width / 2 - cx * w; }
   if (h <= room) { cy = 0.5; y = TOP + (room - h) / 2 - (mode === "whole" ? MARGIN / 2 : 0); }
   else {
-    if (src.live && follow) cy = (rect.height / 2 - (rect.height * 0.8 - (rows / src.H) * h)) / h;  // the newest rows low in the view, what was read above them
+    if (src.live && follow) cy = (rect.height / 2 - (rect.height * 0.8 - ((sensor ? sensor.row : rows) / src.H) * h)) / h;  // the rows being read low in the view, what was read above them
     cy = within(cy, (rect.height / 2 - TOP) / h, 1 - rect.height / 2 / h);  // the first lines clear of the buttons
     y = rect.height / 2 - cy * h;
   }
@@ -256,6 +256,17 @@ function paint() {
     ctx.fillText(f.n, x + 5 * k + 1, ty + 1);
     ctx.fillStyle = f.on ? "#ed6b21" : "rgba(235, 235, 235, .8)";
     ctx.fillText(f.n, x + 5 * k, ty);
+  }
+  // where the scanner reads now: a line across the pass, grey while the holder moves
+  if (src.live && sensor) {
+    const y = Math.round(oy + (sensor.row / src.H) * at.h * k), x0 = Math.max(0, ox), x1 = Math.min(cw, ox + at.w * k), t = Math.max(2, Math.round(2 * k));
+    if (y >= -t && y <= ch + t) {
+      ctx.save();
+      if (!sensor.dim) { ctx.shadowColor = "rgba(237, 107, 33, .9)"; ctx.shadowBlur = 8 * k; }
+      ctx.fillStyle = sensor.dim ? "rgba(170, 170, 170, .5)" : "#ffb27a";
+      ctx.fillRect(x0, y - t / 2, x1 - x0, t);
+      ctx.restore();
+    }
   }
 }
 
@@ -428,6 +439,11 @@ window.addEventListener("optiscan:snapshot", (e) => {
   const c = $("live"), living = box.classList.contains("living") && !!c?.isConnected;
   if (living !== !!src?.live || (living && (c.width !== src.W || c.height !== src.H))) findSource();
   else if (src?.live) { Object.assign(src, { raw: snapPass?.raw !== false }); note(); }
+});
+window.addEventListener("optiscan:sensor", (e) => {  // scanner.js: the row of the live picture the scanner reads now
+  const d = e.detail || {}, was = sensor;
+  sensor = d.on ? { row: d.row, dim: !!d.dim } : null;
+  if (src?.live && shown() && (sensor || was)) draw();
 });
 window.addEventListener("optiscan:pass-start", () => { passes += 1; rows = 0; if (src?.live) findSource(); });
 

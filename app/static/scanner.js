@@ -473,15 +473,31 @@ function showActivity(s, before) {
   sensorStage = stage;
 }
 let sensorStage = "pass";
-// A thin line across the live strip at the newest row shown; dimmed while the holder moves.
+// The row of the live strip the scanner reads now: the newest row shown; in a later pass of a frame, whose rows are
+// there already, the row the server tells (pass.at_fine), glided from one report to the next.
+const GLIDE = 600, glide = { on: false, from: 0, to: 0, t: 0, raf: 0 };
+const glideRow = (now) => glide.from + (glide.to - glide.from) * Math.min(1, (now - glide.t) / GLIDE);
+function sensorRow() {
+  const at = snap?.pass?.at_fine;
+  if (!((snap?.activity?.pass_of_frame ?? 1) > 1) || !Number.isFinite(at)) { glide.on = false; return live.shown; }
+  const now = performance.now();
+  if (!glide.on) Object.assign(glide, { on: true, from: at, to: at, t: now });
+  else if (at !== glide.to) Object.assign(glide, { from: at < glide.to ? at : glideRow(now), to: at, t: now });  // back at once, on smoothly
+  if (now - glide.t < GLIDE && !glide.raf) glide.raf = requestAnimationFrame(() => { glide.raf = 0; placeLine(); });
+  return Math.min(live.height, glideRow(now));
+}
+// A thin line across the live strip where the scanner reads; dimmed while the holder moves. The Scan window draws
+// the same line in its large picture (the event "optiscan:sensor").
 function placeLine() {
   const el = live.line;
   if (!el) return;
   const on = !!snap?.busy && live.canvas?.isConnected && live.height > 0;
   el.hidden = !on;
-  if (!on) return;
-  el.classList.toggle("dim", sensorStage !== "pass" && sensorStage !== "calibrating");
-  el.style.top = `${Math.min(100, (100 * live.shown) / live.height)}%`;
+  if (!on) { tell("optiscan:sensor", { on: false }); return; }
+  const dim = sensorStage !== "pass" && sensorStage !== "calibrating", row = sensorRow();
+  el.classList.toggle("dim", dim);
+  el.style.top = `${Math.min(100, (100 * row) / live.height)}%`;
+  tell("optiscan:sensor", { on: true, row, dim });
 }
 
 // ---------- the live strip: the raw rows as the sensor gives them ----------
