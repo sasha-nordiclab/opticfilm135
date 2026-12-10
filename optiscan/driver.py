@@ -502,16 +502,19 @@ class Driver:
 
     def quit(self, standby: bool = True) -> dict:
         """The quit move of optiscan/quit.py: the holder out, the scanner to standby. `standby` False: the eject
-        (quit.eject), after which the next holder is loaded without the scanner being switched off and on."""
+        (quit.eject), after which the next holder is loaded without the scanner being switched off and on. From the
+        state a scan leaves or, as the vendor's eject button, the state the load leaves (quit.after_load_problem)."""
         self._enter(True)
         try:
             io, rq = self.io, start_seq.BREQUEST
             read_state = lambda: dict(zip(quit_seq.AFTER_SCAN_REGS, (io.read_reg(reg, rq) for reg in quit_seq.AFTER_SCAN_REGS)))
-            reason = quit_seq.after_scan_problem(tuple(read_state().values()))
-            if reason:
+            state = tuple(read_state().values())
+            reason = quit_seq.after_scan_problem(state)
+            after_load = bool(reason) and quit_seq.after_load_problem(state) is None  # right after the load, no pass made
+            if reason and not after_load:
                 raise Refused(reason)
             io.join()
-            run = quit_seq.Quit(io, self._sleep, self._clock, standby=standby)
+            run = quit_seq.Quit(io, self._sleep, self._clock, standby=standby, after_load=after_load)
             self._emit("quit", "begin")
             try:
                 r = run.run()

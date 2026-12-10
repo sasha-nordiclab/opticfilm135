@@ -123,6 +123,20 @@ class AfterEject(unittest.TestCase):
         self.assertIn("0x002", load.after_eject_problem(state(x02=0x30)))  # a pass, not an eject
         self.assertIsNotNone(load.after_start_problem(state()))  # and the cold start's check still refuses it
 
+    def test_the_way_back_has_longer_after_the_eject(self):
+        cold, after = load.Load(Model()), load.Load(Model(), after_eject=True)
+        self.assertEqual((cold.sensor_back_limit, cold.back_limit), (1.25, 1.6))
+        self.assertEqual((after.sensor_back_limit, after.back_limit), (2.5, 3.0))
+
+    def test_a_holder_deeper_in_comes_home_after_the_eject(self):
+        deep = (0xD1,) * 800 + (0xD9, 0xD8)  # the sensor bit back after about 1.6 s
+        model = Model(back=deep)
+        with self.assertRaises(sequence.Aborted):
+            load.load(model, sleep=model.sleep, clock=model.clock)
+        model = Model(back=deep)
+        result = load.load(model, sleep=model.sleep, clock=model.clock, after_eject=True)
+        self.assertGreater(result["sensor_back_seconds"], 1.25)
+
     def test_the_load_runs_from_there(self):
         model = Model()
         model.idle = 0xF8  # the feed-finished bit of the eject's move

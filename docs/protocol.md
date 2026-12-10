@@ -3355,6 +3355,31 @@ eject"): the same move, no standby, and the driver goes on waiting for byte
   waits for the holder and loads it. The `scan` command still ends with the
   quit and its standby.
 
+On the scanner 2026-12-10 23:04, the first time (the app; the scanner in
+the state after a pass, the holder inside): the eject ran (about 1 s), 0x31
+stayed f7; the holder was pushed in again 2 s later, byte 08 came and the
+load began by itself. Its move in ran; on the way back the home sensor bit
+was not back after 1.25 s and the load stopped the motor. Afterwards 0x01 =
+22, 0x31 = f7, 0x32 = 99, 0x101 = f0: the holder inside, deeper than the
+home sensor. Off, on, Connect (start and load) brought it back. How far the
+holder had been pushed in, and whether it had been taken out first, was not
+seen. **[hw]**
+
+What was changed after it (not run on the scanner):
+
+- The load after the eject gives the way back 2.5 s for the sensor bit and
+  3 s for the motor (1.25 and 1.6 after the cold start). The eject leaves the
+  holder half an inch (3090 steps, about 0.8 s) out of the home sensor, so a
+  holder pushed in from there may start deeper than one at the slot after
+  the start-up move; the vendor's load sets no limit of its own on the way
+  back. A guess from the one stop; the stop message now says how long the
+  move in took, and the editor's log has the last reads of reg 0x101.
+- The eject also runs right after the load, with no pass made, as the
+  vendor's eject button does (`quit.after_load_problem`: 0x02 = 1c, 0x03 =
+  00, 0x101 = d8, the rest as after a scan; the status before the move d8 for
+  f8). Before, the editor refused Eject after Connect ("not as a whole scan
+  leaves it", 2026-12-10 23:17).
+
 ### Same film or a new strip after Eject (the editor, written 2026-12-10, not run on the scanner)
 
 Until now every load made the editor forget the frames of the preview before

@@ -172,6 +172,17 @@ class Order(Base):
         self.assertTrue(any("Holder pushed in" in line for line in s["log"]))
         station.scan(OPTS); self.assertIsNone(wait(station)["error"])  # and the next pass runs from there
 
+    def test_eject_right_after_connect(self):
+        station = self.simulated(load=0.3)
+        station.prepare(); wait(station)
+        station.eject(); s = wait(station)  # no pass made: as the vendor's eject button
+        self.assertEqual((s["error"], s["holder"], s["status"]["simulated_state"]), (None, False, "out"))
+        for _ in range(100):
+            if station.snapshot()["holder"] is True:
+                break
+            time.sleep(0.05)
+        self.assertEqual(wait(station)["status"]["simulated_state"], "loaded")
+
     def test_connect_after_the_eject_waits_for_the_holder_and_loads_it(self):
         station = self.simulated(load=0.3)
         station.prepare(); wait(station)

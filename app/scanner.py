@@ -605,6 +605,10 @@ class Station:
             if e.of_lines:
                 how += f" {e.lines} of {e.of_lines} lines."
             self._fail("stopped", f"{how} {WAY_OUT}")
+            if getattr(e, "status", None):  # the last reads of reg 0x101 into the log only, for what went on in the chip
+                trail = " ".join(f"{v:02x}" for _, v in e.status[-16:])
+                with self._lock:
+                    self._log.append(f"{time.strftime('%H:%M:%S')} reg 0x101 last reads: {trail}")
             if self._busy == "scan":  # a pass stopped on its way: the holder is inside, and only Eject is to follow
                 self._stale, self._holder, self._inside = True, True, True
             else:
@@ -1428,4 +1432,6 @@ class SimulatedDriver:
             self._lock.release()
 
     def eject(self) -> dict:
+        if self.state == "loaded":  # as the vendor's eject button: right after the load too
+            self.state = "scanned"
         return self.quit(standby=False)

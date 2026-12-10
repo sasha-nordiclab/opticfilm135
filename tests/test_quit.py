@@ -72,6 +72,14 @@ class StateCheck(unittest.TestCase):
         self.assertIsNone(quit.after_scan_problem((*quit.AFTER_SCAN[:-1], 0xC8)))
         self.assertIn("motor", quit.after_scan_problem((*quit.AFTER_SCAN[:-1], 0xC9)))
 
+    def test_after_load(self):
+        # the vendor's eject button moves the holder out right after the load too; the quit's check alone refuses it
+        state = (0x22, 0x1C, 0x00, 0x00, 0xF7, 0x9D, 0x0E, 0xF0, 0xD8)  # read on the scanner 2026-12-10 23:17
+        self.assertIsNone(quit.after_load_problem(state))
+        self.assertIn("0x101", quit.after_load_problem((*state[:-1], 0xF8)))
+        self.assertIn("motor", quit.after_load_problem((*state[:-1], 0xD9)))
+        self.assertIn("0x003", quit.after_load_problem((0x22, 0x1C, 0x30, *state[3:])))  # the lamp on (calibrate): no
+
     def test_running_motor_is_refused(self):
         state = (*quit.AFTER_SCAN[:-1], 0xF9)
         self.assertIn("motor", quit.after_scan_problem(state))
@@ -107,7 +115,7 @@ class Model:
         self.now += 0.002
         if reg == 0x101:
             if not self.started:
-                return bytes([0xF8, 0x55])
+                return bytes([getattr(self, "idle", 0xF8), 0x55])
             v = self.script.pop(0) if len(self.script) > 1 else self.script[0]
             return bytes([v, 0x55])
         return bytes([self.regs[reg], 0x55])
@@ -137,6 +145,17 @@ class Faults(unittest.TestCase):
         self.assertNotIn(0x31, [d.data[0] for d in model.sent if d.value == 0x83])
         rest = [d for d in standby.sent if not (d.value == 0x83 and d.data[0] == 0x31)]
         self.assertEqual(model.sent, rest)  # the same transfers but for the two writes of 0x31
+
+    def test_the_eject_right_after_the_load(self):
+        model = Model((0xD9, 0xF9, 0xF8))
+        model.idle = 0xD8
+        model.regs.update({0x02: 0x1C, 0x03: 0x00})
+        quit.eject(model, sleep=model.sleep, clock=model.clock, after_load=True)
+        self.assertEqual((self.stops(model), model.regs[0x31]), ([], 0xF7))
+        model = Model((0xD9, 0xF9, 0xF8))
+        model.idle = 0xD8
+        with self.assertRaises(sequence.Aborted):  # the scan's eject does not take that status
+            quit.eject(model, sleep=model.sleep, clock=model.clock)
 
     def test_motor_that_never_starts(self):
         model = Model((0xF8,))

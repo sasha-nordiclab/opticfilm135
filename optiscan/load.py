@@ -49,6 +49,13 @@ FORWARD_SECONDS, BACK_SECONDS = 1.666, 1.12  # in the recordings
 FORWARD_LIMIT_SECONDS = 3.0
 SENSOR_BACK_LIMIT_SECONDS = 1.25  # the sensor bit returned after 0.99 and 1.01 s
 BACK_LIMIT_SECONDS = 1.6
+# After the eject the holder may start deeper in than at the slot after the cold start: the eject leaves it half an
+# inch out of the home sensor (3090 steps, about 0.8 s of a move) and it is pushed in from there. The vendor's load
+# has no limit of its own on the way back (it waits 1.5 s for the motor and goes on, the chip stops the move at the
+# home sensor); a load after the eject stopped 2026-12-10 23:04 with the sensor bit not back after 1.25 s. A guess
+# from that one stop, not measured: the limits below give the way back 1.25 s more.
+AFTER_EJECT_SENSOR_BACK_LIMIT_SECONDS = 2.5
+AFTER_EJECT_BACK_LIMIT_SECONDS = 3.0
 
 STATUS_IDLE = PWRBIT | BUFEMPTY | SCANFSH | LOADER  # 0xd8
 REG31, REG32, REG100 = 0xF7, 0x9F, 0xF0             # what these read with a holder in
@@ -127,6 +134,8 @@ class Load(Sequence):
         # after the eject (after_eject_problem) the status has the feed-finished bit of the eject's move; the moves of
         # the load write their own registers, so nothing else differs
         self.idle_at_start = (STATUS_IDLE, STATUS_IDLE | FEEDFSH) if after_eject else (STATUS_IDLE,)
+        if after_eject:
+            self.sensor_back_limit, self.back_limit = AFTER_EJECT_SENSOR_BACK_LIMIT_SECONDS, AFTER_EJECT_BACK_LIMIT_SECONDS
         self.forward_seconds: float | None = None
         self.back_seconds: float | None = None
         self.sensor_back_seconds: float | None = None
@@ -198,7 +207,7 @@ class Load(Sequence):
                 if self.sensor_back_seconds is None:
                     self.sensor_back_seconds = seconds
             elif seconds > self.sensor_back_limit:
-                return "the home sensor bit is not back after %.2f s" % self.sensor_back_limit
+                return "the home sensor bit is not back after %.2f s (the move in took %.2f s)" % (self.sensor_back_limit, self.forward_seconds or 0)
             return None
 
         status, self.back_seconds = self.run_motor(self.back_limit, watch)
