@@ -28,7 +28,7 @@ const tell = (name, detail) => window.dispatchEvent(new CustomEvent(name, { deta
 function askNext(s, before) {
   const box = $("sc-next");
   if (before && before.holder !== false && s.holder === false && !s.busy) {
-    fetch("/api/scan").then((r) => { if (r.status !== 503 || plan) box.hidden = false; }).catch(() => {});
+    fetch("/api/scan").then((r) => { if (r.status !== 503 || plan) { box.hidden = false; $("sc-msg").hidden = true; } }).catch(() => {});
   }
   if (s.holder === true || s.busy) box.hidden = true;
 }
@@ -50,7 +50,7 @@ $("sc-next-same").onclick = async () => {
 function showWhere(s) {
   const box = $("sc-where"), writing = !!s.busy && !!s.pass;
   const text = s.folder ? `${writing ? "Writing into" : "Last pass in"} ${s.folder_text || s.folder}` : "";
-  box.hidden = !text;
+  box.classList.toggle("empty", !text);  // its place stays: the frames below do not move
   if (box.firstElementChild.textContent !== text) {
     box.firstElementChild.textContent = text;
     box.title = s.folder ? `The raw files of the pass (pass.raw, the frames, the lines of the calibration) are in ${s.folder}` : "";
@@ -109,9 +109,7 @@ $("open-folder").onclick = async () => {
 fetch("/api/scans/folder").then((x) => x.json()).then((f) => {
   if (!$("scan-folder").textContent) $("scan-folder").textContent = `Kept in ${f.path}`;
   if (f.problem) $("scan-folder").textContent = `Cannot list the scans in ${f.path} (${f.problem}). On a Mac: System Settings, Privacy & Security, Files and Folders, allow OptiScan 135 the folder.`;
-  $("reveal-scans").hidden = !f.reveal;
 }).catch(() => {});
-$("reveal-scans").onclick = () => post("/api/reveal");
 
 // ---------- the buttons ----------
 const mirror = () => $("sc-side").value === "up";
@@ -311,7 +309,7 @@ function apply(s) {
   if (before && s.loads !== before.loads) loadPlan();  // a holder loaded again: the frames of the open preview may be of other film
   const busy = s.busy;
   const status = $("sc-status");
-  const shown = JSON.stringify([s.connected, s.holder, s.error?.text, s.message]);
+  const shown = JSON.stringify([s.connected, s.holder]);
   const redraw = shown !== status.dataset.shown;  // every half second the same answer: leave the page alone
   status.dataset.shown = shown;
   if (redraw) status.replaceChildren();
@@ -323,16 +321,15 @@ function apply(s) {
     row.innerHTML = `<span>${label}</span><b class="${cls}">${text}</b>`;
     if (redraw) status.append(row);
   }
-  const line = s.error ? s.error.text : s.message;
-  if (line) {
-    const msg = document.createElement("div");
-    msg.className = s.error ? "err" : "note";
-    msg.textContent = line;
-    if (redraw) status.append(msg);
-  }
+  // the one line of what went on (or wrong) shares a place of fixed height with the activity of a job (#sc-slot), so
+  // nothing below moves when either comes or goes
+  const line = s.error ? s.error.text : s.message || "", msg = $("sc-msg");
+  if (msg.textContent !== line) { msg.textContent = line; msg.title = line; }
+  msg.className = `text ${s.error ? "err" : "note"}`;
   const p = s.pass;
   if ($("sc-progress").textContent) $("sc-progress").textContent = "";  // what it showed is in the activity block now
   showActivity(s, before);
+  msg.hidden = !$("sc-activity").hidden || !$("sc-next").hidden;  // the question after Eject takes the message's place
   framesNote();
   if (plan) for (const s of document.querySelectorAll("#sc-frame-list input, #sc-frames-best, #sc-frames-colours")) s.disabled = !!busy || s.dataset.none === "1";
   for (const id of ["connect", "preview", "scan"]) $(`sc-${id}`).disabled = !!busy;

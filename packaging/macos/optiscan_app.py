@@ -4,9 +4,11 @@ free local port and a window of its own (pywebview) that shows it.
 Built by packaging/macos/build.sh with PyInstaller. Nothing is sent to the
 scanner until Connect is pressed in the window.
 
-Scans are kept in ~/Pictures/OptiScan, or in the folder chosen in the
-editor's settings (kept in ~/Library/Application Support/OptiScan 135/
-settings.json); OPTISCAN_SCANS names another folder over both.
+Scans are kept in ~/Documents/OptiScan, or in the folder chosen in the
+Settings menu (kept in ~/Library/Application Support/OptiScan 135/
+settings.json); OPTISCAN_SCANS names another folder over both. The Settings
+menu of the menu bar opens the pages of the editor's settings and chooses,
+resets or shows the scans folder.
 OPTISCAN_SELFTEST=<scan name> opens that scan (or the newest), runs the page's
 shader check, prints its result and quits.
 """
@@ -26,6 +28,7 @@ if not getattr(sys, "frozen", False):
     sys.path[:0] = [str(BUNDLE), str(BUNDLE / "app")]
 
 import webview  # noqa: E402
+from webview.menu import Menu, MenuAction, MenuSeparator  # noqa: E402
 
 import scanner  # noqa: E402  (app/scanner.py)
 import server  # noqa: E402  (app/server.py)
@@ -34,12 +37,12 @@ from optiscan import moves, usbio  # noqa: E402
 NAME = "OptiScan 135"
 
 
-DEFAULT_SCANS = Path.home() / "Pictures" / "OptiScan"
+DEFAULT_SCANS = Path.home() / "Documents" / "OptiScan"
 SETTINGS = Path.home() / "Library" / "Application Support" / NAME / "settings.json"
 
 
 def scans_folder() -> Path:
-    """OPTISCAN_SCANS, else the folder chosen in the settings (if it can be made), else ~/Pictures/OptiScan."""
+    """OPTISCAN_SCANS, else the folder chosen in the settings (if it can be made), else ~/Documents/OptiScan."""
     chosen = None
     try:
         chosen = json.loads(SETTINGS.read_text()).get("scans")
@@ -113,9 +116,29 @@ def selftest(window) -> None:
     window.destroy()
 
 
+def menu() -> list:
+    """The Settings menu of the menu bar: each item asks the page (settings.js, window.optiscanMenu) to do it, so the
+    page and the menu do the same thing. Menu actions run on a thread of their own, so evaluate_js may wait."""
+    items = [("Keys…", "keys"), ("Panels…", "panels"), ("General…", "general"), None,
+             ("Choose Scans Folder…", "scans-choose"), ("Scans Folder in Documents", "scans-default"), ("Show Scans Folder in Finder", "scans-show")]
+    actions = []
+    for item in items:
+        if item is None:
+            actions.append(MenuSeparator())
+            continue
+        title, what = item
+
+        def run(what=what):
+            if webview.windows:
+                webview.windows[0].evaluate_js(f"window.optiscanMenu && window.optiscanMenu({json.dumps(what)})")
+        run.__name__ = "menu_" + what.replace("-", "_")
+        actions.append(MenuAction(title, run))
+    return [Menu("Settings", actions)]
+
+
 def main() -> int:
     httpd, url = serve()
-    window = webview.create_window(NAME, url, width=1500, height=950, min_size=(1100, 700), confirm_close=False)
+    window = webview.create_window(NAME, url, width=1500, height=950, min_size=(1100, 700), confirm_close=False, menu=menu())
     storage = Path.home() / "Library" / "Application Support" / "OptiScan"
     storage.mkdir(parents=True, exist_ok=True)
     if os.environ.get("OPTISCAN_SELFTEST"):

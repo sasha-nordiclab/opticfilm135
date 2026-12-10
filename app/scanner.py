@@ -589,15 +589,16 @@ class Station:
     def _problem(self, e: Exception) -> None:
         """Turns what a driver call raised into the error of the snapshot."""
         if isinstance(e, Stopped) and e.cancelled and getattr(e, "home", False):
-            # the holder is back at the home sensor, as after a whole pass: the quit move brings it out
+            # the holder is back at the home sensor, as after a whole pass: the eject brings it out (no standby, as the
+            # page's Eject: the next holder pushed in is loaded by itself)
             try:
-                self._driver.quit()
+                self._driver.eject()
             except Exception as again:
                 self._fail("stopped", f"Cancelled; holder not out: {str(again).rstrip('.')}. {WAY_OUT}")
+                self._stale = True
             else:
-                self._say("Cancelled. Holder out. Off and on before the next start.")
-                self._holder = False
-            self._stale = True
+                self._say("Cancelled. Holder out. Push it in again, or the next strip: it is loaded by itself.")
+                self._holder, self._inside, self._ejected = False, False, True
             return
         if isinstance(e, Stopped):
             why = str(e.reason).removeprefix("cancelled").lstrip("; ").rstrip(".")

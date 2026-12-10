@@ -384,7 +384,8 @@ class Scanning(Base):
         s = wait(station)
         self.assertIsNone(s["error"])
         self.assertIn("Cancelled. Holder out", s["message"])
-        self.assertEqual(station._driver.state, "ejected")
+        self.assertEqual(station._driver.state, "out")  # the eject, not the quit's standby: the next holder is loaded by itself
+        self.assertTrue(station._ejected)
         self.assertIsNone(s["last_scan"])
 
     def test_no_status_read_after_stopped(self):

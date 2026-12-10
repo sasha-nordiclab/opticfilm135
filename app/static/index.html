@@ -19,10 +19,8 @@
       <h2>Scanner</h2>
       <h3 class="step" title="1. The scanner on, the holder in">1 · Connect</h3>
       <div id="sc-status" class="text" title="What the scanner reports now"></div>
-      <div id="sc-progress" class="note" title="Lines read of the pass"></div>
-      <div id="sc-activity" title="What the scanner is doing now"></div>
       <div class="row"><button id="sc-connect" title="Connect: starts the scanner and waits for the holder to be pushed in">Connect</button><button id="sc-eject" title="Eject the holder. While a pass runs: stops it, and the holder comes out. The Eject button on the scanner does the same">Eject</button><button id="sc-new-strip" title="Another strip of film: forget the frames, the preview and the open scan of this one, so that every window starts empty and the next preview finds the new frames. The files stay on the disk">New strip</button></div>
-      <div id="sc-next" hidden><div class="note">The holder is out. What goes in next?</div><div class="row"><button id="sc-next-new" title="Another strip of film: every window starts empty, the next preview finds its frames. The files of this one stay on the disk">New strip</button><button id="sc-next-same" title="The same film, as it lay in the holder: the frames of the preview stay, Scan these frames works after Connect without a new preview">Same film</button></div></div>
+      <div id="sc-slot"><div id="sc-msg" class="text"></div><div id="sc-progress" class="note" title="Lines read of the pass"></div><div id="sc-activity" title="What the scanner is doing now" hidden></div><div id="sc-next" hidden><div class="note">The holder is out. What goes in next?</div><div class="row"><button id="sc-next-new" title="Another strip of film: every window starts empty, the next preview finds its frames. The files of this one stay on the disk">New strip</button><button id="sc-next-same" title="The same film, as it lay in the holder: the frames of the preview stay, Scan these frames works after Connect without a new preview">Same film</button></div></div></div>
       <h3 class="step" title="2. How the next pass is made">2 · Settings</h3>
       <label class="field" title="Lines per inch along the film. 1200: a third of the lines, about 1.5 minutes. 1800: half, about 2 minutes. Below 3600 the exposure is 1 and the width 5184.">Resolution <select id="sc-dpi"><option value="1200">1200 dpi</option><option value="1800">1800 dpi</option><option value="3600" selected>3600 dpi</option><option value="7200">7200 dpi</option></select></label>
       <label class="field" title="How long each line gathers light, in units of the vendor's exposure: longer is less noise and a slower pass">Exposure <select id="sc-exposure"><option>1</option><option selected>2</option><option>3</option></select></label>
@@ -31,7 +29,7 @@
       <div class="field" title="Black and white film: the pictures are shown without colour and the colour corrections are put away">Film <span class="seg" id="film"><button data-v="colour" data-act="bw" title="Colour film">Colour</button><button data-v="bw" data-act="bw" title="Black and white film: no colour in the pictures, no colour correction">B&amp;W</button></span></div>
       <h3 class="step" title="3. A quick preview finds the frames; then the scan">3 · Preview and scan</h3>
       <div class="row"><button id="sc-preview" title="Preview: a quick pass at 300 dpi, about 20 seconds; the holder stays inside for the scan. Once the frames are found, Preview passes over each ticked frame at its exposure and OptiScan (Alt+click: the first pass again, frames found anew)">Preview</button><button id="sc-scan" title="Scan with the options above">Scan</button><button id="sc-cancel" title="Cancel what is running: a pass stops, the holder goes home and comes out (switch the scanner off and on before the next start)">Cancel</button></div>
-      <div id="sc-where" class="note" hidden><span></span> <a href="#" title="Show this folder in the Finder">Show</a></div>
+      <div id="sc-where" class="note empty"><span></span> <a href="#" title="Show this folder in the Finder">Show</a></div>
       <div id="sc-frames">
         <h3 class="step" title="4. The frames the preview found. Each is scanned at 3600 dpi with the exposure set here; frames next to each other go in one run forward, each pass starting where the one before stopped">4 · Frame by frame</h3>
         <div class="row"><button id="sc-frames-best" title="Put back the exposure the preview advises for every frame: the longest its film takes without cutting any colour off">Optimal</button><button id="sc-frames-colours" title="OptiScan for every frame, or for none">OptiScan all</button></div>
@@ -47,7 +45,7 @@
     </section>
     <section id="scans">
       <h2>Scans</h2>
-      <div class="row tools"><select id="scan-list" title="The scans in the folder, newest first"></select><button id="open-scan" data-icon="open" title="Open the chosen scan">Open</button><button id="open-folder" data-icon="folder" title="Open a folder with a pass.raw from anywhere">Open folder</button><button id="reveal-scans" data-icon="reveal" title="Show the folder of the scans in the Finder">Show in Finder</button></div>
+      <div class="row tools"><select id="scan-list" title="The scans in the folder, newest first"></select><button id="open-scan" data-icon="open" title="Open the chosen scan">Open</button><button id="open-folder" data-icon="folder" title="Open a folder with a pass.raw from anywhere">Open folder</button></div>
       <div id="scan-folder" class="note" title="Where the scans are kept"></div>
     </section>
     <section id="calibration">
@@ -110,7 +108,7 @@
     <div class="spacer"></div>
     <footer>
       <span id="saved" title="Corrections are saved as you make them">Saved</span>
-      <span class="row"><button id="settings-open" data-icon="settings" data-act="settings" title="Settings: keys, panels, the scans folder, buttons of the scanner">Settings</button><button id="export" data-icon="export" data-act="export" title="Export this frame in the formats and folders of the Export window; shift-click: all frames">Export</button></span>
+      <span class="row"><button id="export" data-icon="export" data-act="export" title="Export this frame in the formats and folders of the Export window; shift-click: all frames">Export</button></span>
     </footer>
   </aside>
   <nav id="strip"><div id="strip-box" title="The whole pass. Click a frame to open it."><img id="strip-img" alt=""></div></nav>
@@ -139,7 +137,7 @@
   <div id="filmstrip"></div>
 </div>
 <dialog id="settings">
-  <header><b>Settings</b><span class="seg" id="set-tabs"><button data-v="keys" title="Which key does what">Keys</button><button data-v="panels" title="What the window shows">Panels</button><button data-v="general" title="The scans folder, the step at start, the buttons of the scanner, reset">General</button></span><button id="set-close" data-icon="close" title="Close">Close</button></header>
+  <header><b>Settings</b><span class="seg" id="set-tabs"><button data-v="keys" title="Which key does what">Keys</button><button data-v="panels" title="What the window shows">Panels</button><button data-v="general" title="The step at start, the buttons of the scanner, reset">General</button></span><button id="set-close" data-icon="close" title="Close">Close</button></header>
   <div id="set-keys" class="set-page">
     <div id="set-keys-note" class="note"></div>
     <table><tbody id="set-keys-body"></tbody></table>
@@ -150,9 +148,6 @@
     <div class="row"><button id="set-panels-all" title="Tick every panel">Show all</button></div>
   </div>
   <div id="set-general" class="set-page">
-    <h3 title="Where the scanner's passes are written and where the list of scans comes from. The scans already made stay where they are">Scans folder</h3>
-    <div id="set-scans-path" class="note"></div>
-    <div class="row"><button id="set-scans-choose" title="Choose another folder for the scans">Choose…</button><button id="set-scans-default" title="Back to the folder the program starts with" hidden>Default</button><button id="set-scans-show" title="Show the scans folder in the Finder">Show</button></div>
     <label class="field" title="The correction step the program starts with">Start step <select id="set-step"><option>2.5</option><option>5</option><option>10</option><option>20</option></select></label>
     <h3 title="They are read while a holder is loaded and nothing runs; the Eject button always ejects.">Scanner buttons</h3>
     <label class="field" title="What the Positive button of the scanner does">Positive <select id="sc-button-positive"><option value="none">Nothing</option><option value="preview">Preview</option><option value="scan">Scan</option><option value="eject">Eject</option></select></label>

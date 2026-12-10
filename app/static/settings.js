@@ -149,38 +149,32 @@ function showPage(name) {
 }
 document.querySelectorAll("#set-tabs button").forEach((b) => (b.onclick = () => showPage(b.dataset.v)));
 
-// The scans folder: where the passes are written and the list of scans comes from (server.py scans_folder).
-async function drawScans(text = "") {
-  try {
-    const f = await (await fetch("/api/scans/folder")).json();
-    $("set-scans-path").textContent = text || `${f.path}${f.kept ? "" : " (for this run only)"}`;
-    $("set-scans-path").title = f.full || f.path;
-    $("set-scans-default").hidden = !f.default || f.default === f.path;
-    $("set-scans-show").hidden = !f.reveal;
-  } catch (e) { $("set-scans-path").textContent = "No answer from the program."; }
-}
+// The scans folder: where the passes are written and the list of scans comes from (server.py scans_folder). The Mac
+// app's Settings menu asks for it through window.optiscanMenu.
 async function chooseScans(body) {
   const r = await fetch("/api/scans/folder", { method: "POST", body: JSON.stringify(body) }), out = await r.json();
   if (out.cancelled) return;
-  if (!r.ok) { drawScans(out.error || String(r.status)); return; }
+  if (!r.ok) { alert(out.error || String(r.status)); return; }
   sessionStorage.setItem("optiscan-tab", "scan");
   location.reload();  // the list of scans and the page's choices come from the new folder
 }
-$("set-scans-choose").onclick = () => chooseScans({});
-$("set-scans-default").onclick = () => chooseScans({ default: true });
-$("set-scans-show").onclick = () => fetch("/api/reveal", { method: "POST", body: "{}" });
+// What the items of the Mac app's Settings menu do (packaging/macos/optiscan_app.py).
+window.optiscanMenu = (what) => {
+  if (["keys", "panels", "general"].includes(what)) { if (!dialog.open) openSettings(); showPage(what); }
+  else if (what === "scans-choose") chooseScans({});
+  else if (what === "scans-default") chooseScans({ default: true });
+  else if (what === "scans-show") fetch("/api/reveal", { method: "POST", body: "{}" });
+};
 
 export function openSettings() {
   if (dialog.open) return dialog.close();
   note = "";
   drawKeys();
   drawPanels();
-  drawScans();
   $("set-step").value = String(pref("step", 10));
   $("set-reset").textContent = "Reset all settings";
   dialog.showModal();
 }
-$("settings-open").onclick = openSettings;
 $("set-close").onclick = () => dialog.close();
 $("set-keys-defaults").onclick = () => { recording = null; note = ""; setPref("keys", {}); drawKeys(); };
 $("set-panels-all").onclick = () => { setPref("hidden", []); applyPanels(); drawPanels(); };
