@@ -23,7 +23,7 @@ from __future__ import annotations
 import time
 
 from . import moves
-from .scan import STATUS_BACK, STATUS_BACK_CUT
+from .scan import STATUS_BACK, STATUS_BACK_ANY_CUT, STATUS_BACK_AT_ONCE, STATUS_BACK_CUT
 from .sequence import (
     FEEDFSH, HOME_SENSOR, LOADER, MOTORENB, PAUSE_AFTER_STOP, REG_STATUS, STANDBY,
     TABLE_ADDRESSES, Aborted, Sequence,
@@ -43,7 +43,7 @@ AFTER_SCAN = (0x22, 0x30, 0x20, 0x00, REG31, REG32, 0x0E, 0xF0, STATUS_BACK)
 # What a pass ended early may leave once the chip has brought the holder home (seen once on the scanner, 2026-12-09,
 # read before the registers that follow a holder return were written): reg 0x33 = 2e for 0e, and the status without
 # its "scan finished" bit. Either is taken, alone or together.
-AFTER_CUT_SCAN = {0x33: 0x2E, 0x101: STATUS_BACK_CUT}
+AFTER_CUT_SCAN = {0x33: (0x2E,), 0x101: (STATUS_BACK_CUT, STATUS_BACK_AT_ONCE)}
 
 
 def after_scan_problem(state: tuple) -> str | None:
@@ -54,7 +54,7 @@ def after_scan_problem(state: tuple) -> str | None:
     differ = ", ".join(
         f"{reg:#05x} = {got:02x} (want {want:02x})"
         for reg, got, want in zip(AFTER_SCAN_REGS, state, AFTER_SCAN)
-        if got != want and AFTER_CUT_SCAN.get(reg) != got
+        if got != want and got not in AFTER_CUT_SCAN.get(reg, ())
     )
     return "the scanner is not as a whole scan leaves it: " + differ if differ else None
 
@@ -65,7 +65,7 @@ class Quit(Sequence):
         self.move_seconds: float | None = None
 
     def steps(self) -> dict:
-        back = (STATUS_BACK, STATUS_BACK_CUT)  # the second after a pass ended early
+        back = STATUS_BACK_ANY_CUT  # the others after a pass ended early
         self.where = "lamp off"
         self.write((0x03, 0x00))
         self.write((0x03, 0x00))

@@ -851,6 +851,58 @@ the chip's own return.
   ticks, a quarter step every 8.4 and 11.2 ms): by the arithmetic of 2 to 4;
   run only by `frametest` (6, with gain codes 0, 0, 0), 8 never.
 
+### A preview frame by frame
+
+Written 2026-12-10, not the vendor's; run once on the scanner (below). `FramePasses(..., dpi=300)` makes every pass of a
+scan frame by frame the quick pass of a preview (half steps, the line count and the motor table of `scan --dpi 300`)
+over one frame, with the frame's exposure; the fast move before it, the chip's return after it, the one calibration
+and the dark lines per exposure are those of the scan frame by frame at 3600 dpi. The editor's Preview uses it once a
+first preview has found the frames: each ticked frame at the exposure of its row, with the OptiScan passes where
+ticked, joined as in a scan.
+
+`framescan.preview_start` places a pass so that its first line is a given line of the first preview: a pass loses
+`scan.ramp_lag` lines to its ramp (8.3 at 300 dpi and exposure 1, 1.15 at 3.3, 0.15 at 12; 1.8 at 3600 dpi), so the
+move of a longer exposure ends up to 98 lines of 3600 dpi earlier. Arithmetic only: where the lines really fall is
+to be read from the first run. Each pass takes 32 lines of the preview around the frame's window (16 in the first run).
+
+What the run on the scanner has to show: that a pass at 300 dpi starts after a fast move from the middle of the
+holder, that the chip returns the holder from there, that 300 dpi works at an exposure above 1, and whether the
+frames lie on the lines of the first preview.
+
+Run once on the scanner, 2026-12-10 09:17, from the editor (`local/scans/20261210-091754` on the preview
+`20261210-091702`): frame 1 at 3.3, 5.5 and 12, 458 lines each, the passes 8.6, 14.2 and 30.9 s, each move 1.55 s,
+the returns 4.1 to 4.8 s, `0x101 = f8` after it; 92 s in all. The pass starts after the move, the chip returns the
+holder, 300 dpi works at these exposures. The picture of the pass at 3.3 lies 13 lines of 300 dpi later than the
+first preview has it (correlation 0.98; the levels 1.03 to 1.04 of the first preview's, the shading table being
+made for each exposure): `preview_start` is off by that much at 3.3, and its arithmetic is not corrected, one
+exposure being all that is known (the passes at 5.5 and 12 were not kept). Since then each pass takes 32 lines
+around the window, the editor puts a frame where its picture matches the preview before it
+(`app/scanner.py`, `late_lines`, 24 lines either way) and writes the lines found to `scan.json` as `late_lines`,
+which is where the lag at other exposures can be read. The three passes were not joined in that run: the join
+(`tools/merge.py`) looks for the shift in blocks of 200 lines after 100 skipped, and a pass of 458 lines has one
+such block where three are asked. For passes at 300 dpi the editor now sets blocks of 64 lines, 24 skipped, a
+search of 24 lines (`PREVIEW_JOIN`); on the stored pass of the simulation three passes join, on the scanner this
+has not run.
+
+A second run, 2026-12-10 09:33 (`local/scans/20261210-093347` on the preview `20261210-093306`), several frames:
+the three passes of frame 1 (3.3, 5.5, 12; 490 lines each) came in, then the first pass of frame 2 (exposure 3.2 or
+3.4) stopped with "pass: no data after 1 s" (`wait_data`, the vendor's limit for the first data). The move before
+it had ended as every move (`0x101 = f4`). Five minutes later, before the scanner was switched off, `0x101` read
+`c5`: motor bit set, buffer empty, neither "feed finished" nor "scan finished", the loader sensor clear; the stop
+sent on the abort had not cleared the motor bit. The cause is not known. What this pass had that no pass run before
+it had: a shorter exposure after a longer one in the same run (3.2 after 12), and a pass at 300 dpi over a frame
+other than the first. The cold start after off and on brought the holder an inch outwards and not out of the
+scanner (it had stopped at frame 2).
+
+The three files of frame 1 were left on the disk. Against the first preview their pictures lie 12, 13 and 14 lines
+late (3.3, 5.5, 12), the moves having gone 7.0, 7.7 and 8.0 lines short of 12 x row by the arithmetic of the ramp
+lag: sent to 12 x row a pass would be 5.3, 5.6 and 6.3 lines late. `preview_start` now adds 4.9 + 0.115 x exposure
+lines instead (`PREVIEW_LATE`); not run on the scanner.
+
+A preview frame by frame is laid over the preview before it (the first one, or the last made frame by frame from
+the same frames, `scan.json` names it as `of`): the frames left out stay as they were, and the cut has every frame
+of the holder.
+
 ### Prescan and the scan frame by frame on the scanner (2026-12-07 20:23)
 
 One load, a strip of colour negative in the holder (not the strip of the
@@ -2666,6 +2718,51 @@ things were tried: a finer step and less motor current. **[hw]**
   pass at sensor speed 2. The fast moves (start, load, quit, the move to a
   frame, the chip's return) are still the vendor's half steps.
 
+#### Faster idle moves: the trial (written and run 2026-12-10)
+
+Every fast move runs the vendor's curve at `MotorBackRatio = 80` %: 2400 full steps a second, 17 mm/s. In a scan
+frame by frame the moves to the frames and the returns take about 1.5 of 12 minutes, with three passes a frame
+more than 4. `movetest --speed PERCENT` (`optiscan/movetest.py`), after `load` with the lamp off: the first load
+move again with the table of the curve at PERCENT of its top (the whole curve scaled: the ramp as many steps,
+steeper), then the second load move unchanged. `sensor back after` of the second move tells how far the first
+went: sooner than at 80 means steps lost. Planned forward times in eighth steps: 1.64 s at 80, 1.31 at 100, 1.05
+at 125, 0.87 at 150, 0.65 at 200, 0.52 at 250. To run: 80 first for the figure to compare with, then upwards,
+stopping at the first run that comes short or hums; the speed to use lies well below that. Nothing else uses
+another speed yet.
+
+**On the scanner, 2026-12-10** (empty holder, eighth steps, `movetest` after `load`; the way back at the usual
+speed, its time until the home sensor bit returns says how far the move forward went): **[hw]**
+
+| top speed, % of the curve | forward, s (planned) | sensor back after, s |
+|---|---|---|
+| 80 (the vendor's) | 1.648 (1.639) | 1.563, 1.562, 1.564, 1.561 |
+| 100 | 1.316 (1.308) | 1.561, 1.562 |
+| 110 | 1.197 (1.190) | 1.565 |
+| 115 | 1.149 (1.135) | 1.562, 1.564 |
+| 120 | 1.094 (1.088) | 1.563 |
+| 125 | 1.054 (1.048) | 0.699: steps lost |
+
+The motor follows the curve up to 120 % and loses steps at 125 % (the holder went less than half the way; the
+whole ramp is scaled with the top, so this is the limit of that steeper ramp too, not of the top speed alone).
+150 and 200 % were not run. After the trial the commands and the editor make every fast move in eighth steps at
+100 % (`moves.percent`, `moves.FAST_PERCENT`; the global `--vendor-speed-moves` gives 80 %, and half-step moves stay the
+vendor's recorded tables). Written 2026-12-10, not run on the scanner: only the load's move forward has run above
+80 %, the moves backwards, the long move to a frame and the chip's return after a pass have not.
+
+Two things the first runs showed. The way back from the trial is 1.56 s, not the load's 1.0 s (the trial starts at
+the home sensor, further in), so the trial has its own limits. And the first table upload of a second trial in a
+row answered 0a to the read of wValue 0x8E, wIndex 0x0018: the vendor's `CIOUSB::EndWriteTransaction` (ScanApi
+0xc38c0) reads that byte again while bit 2 or 3 is set, at most 256 times, and so does `Sequence.upload` now; with
+that, nine trials ran in a row. The recordings have 02 at the first read every time.
+
+**A whole step (2026-12-10, at the owner's wish, for more torque).** `steptest full`: step select 0 of the fast moves
+(reg 0xa0 = 01), never written by the vendor: 900 steps (390 in the feed length) at 5.6 ms, the same 6.35 mm in the
+same time as the other step sizes. Run once after `load`, right after a run in half steps: forward 5.081 s (half:
+5.082), the home sensor back after 0.330 s (half: 0.351 s; the way back at 100 % of the curve in eighth steps). So
+the chip takes 0 as a whole step and the holder goes about as far (6 % less time back; one run each, not looked
+into). To the owner's ear the motor crunches badly in whole steps. Not used for any move; a fast move in whole steps
+(at the top of the curve) has not been run. **[hw]**
+
 #### Every move in eighth steps (2026-12-08)
 
 At the owner's wish every fast holder move is in eighth steps too
@@ -3459,3 +3556,9 @@ pass takes e8 as well as f8 (`STATUS_BACK_CUT`), and `quit` starts from
 0x33 = 2e and 0x101 = e8 too, so that the editor brings the holder out after
 a cancel. Whether the registers written after the return put 0x33 back to 0e
 is not known.
+
+A second cancel, in the first lines of a pass (2026-12-10 00:04, once; 16 of 36219 lines taken): the motor was off and
+reg `0x101` read `c8`: the home sensor on, "scan finished" and "feed finished" both clear. The holder had not left the
+sensor, so the chip had no way back to make and no feed to finish. The driver of that day took only `f8` and `e8`,
+stopped there and the editor refused Eject. `scan.STATUS_BACK_AT_ONCE` (`c8`) is now taken as a holder at home after a
+cancel, by the wait for the holder and by `quit`. The quit move from `c8` has not been run on the scanner.

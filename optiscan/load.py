@@ -149,6 +149,8 @@ class Load(Sequence):
         self.sleep(PAUSE_AFTER_STOP)
         self.expect(REG_STATUS, left_sensor)
 
+    sensor_back_limit, back_limit = SENSOR_BACK_LIMIT_SECONDS, BACK_LIMIT_SECONDS  # the trial of optiscan/movetest.py has its own
+
     def _back(self) -> None:
         self.where = "load, back to the home sensor"
         lamp = LAMP if self.lamp_on else 0
@@ -164,11 +166,11 @@ class Load(Sequence):
             if status & LOADER:
                 if self.sensor_back_seconds is None:
                     self.sensor_back_seconds = seconds
-            elif seconds > SENSOR_BACK_LIMIT_SECONDS:
-                return "the home sensor bit is not back after %.2f s" % SENSOR_BACK_LIMIT_SECONDS
+            elif seconds > self.sensor_back_limit:
+                return "the home sensor bit is not back after %.2f s" % self.sensor_back_limit
             return None
 
-        status, self.back_seconds = self.run_motor(BACK_LIMIT_SECONDS, watch)
+        status, self.back_seconds = self.run_motor(self.back_limit, watch)
         self.idle_status = STATUS_IDLE | lamp
         if status != self.idle_status:
             self.stop()

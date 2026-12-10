@@ -220,6 +220,47 @@ class FrameByFrame(unittest.TestCase):
                 framescan.FramePasses(None, None, [bad])
 
 
+class Preview(unittest.TestCase):
+    """The frames by quick passes at 300 dpi: not the vendor's; run once on the scanner (docs/protocol.md)."""
+
+    FRAMES = [{"window": [3648, 8760, 939, 4430], "pixels": [919, 4450], "sweep": [3, 8]},
+              {"window": [9012, 14124, 944, 4431], "pixels": [924, 4451], "sweep": [3]}]
+
+    def test_the_passes_of_a_preview(self):
+        passes = framescan.preview_sweeps(self.FRAMES)
+        self.assertEqual([(p["frame"], p["pass_of_frame"], p["exposure"]) for p in passes], [(1, 0, 3), (1, 1, 8), (2, 0, 3)])
+        # the window's lines at 300 dpi and 32 around them, from the same line of the preview for every pass of a frame
+        self.assertEqual([(p["at_line"], p["lines"]) for p in passes], [(272, 490), (272, 490), (719, 490)])
+        # the move goes 5 to 6 lines of the preview further than 12 x row, a little more for a longer exposure (measured)
+        self.assertEqual(passes[0]["first_line"], framescan.preview_start(272, 3))
+        self.assertGreater(passes[1]["first_line"], passes[0]["first_line"])
+        self.assertEqual([framescan.preview_start(272, e) - 272 * 12 for e in (3.3, 5.5, 12)], [63, 66, 75])
+        self.assertEqual(passes[0]["window_pixels"], [919, 4450])
+
+    def test_every_pass_is_a_quick_one_over_its_frame(self):
+        passes = framescan.preview_sweeps(self.FRAMES)
+        io = Model()
+        got = {}
+
+        def sink(number, data):
+            got[number] = got.get(number, 0) + len(data)
+
+        result = framescan.scan_frames(io, sink, passes, sleep=io.sleep, clock=io.clock, dpi=300)
+        self.assertEqual(io.moves, [p["first_line"] * 2 - 510 for p in passes])
+        self.assertEqual([p["lines"] for p in io.passes], [490, 490, 490])
+        self.assertEqual([p["lperiod"] for p in io.passes], [42000, 112000, 42000])
+        self.assertEqual(got, {n: 490 * session.LINE_BYTES for n in range(3)})
+        self.assertEqual(len(result["passes"]), 3)
+        self.assertEqual((io.place, io.status()), (0, 0xF8))  # quit can follow
+        self.assertEqual(io.regs[0xA0] & 0x07, 0x01)  # the pass in half steps, as every pass below 3600 dpi
+
+    def test_only_300_and_3600(self):
+        with self.assertRaises(ValueError):
+            framescan.FramePasses(None, None, [{"first_line": 3338, "lines": 40, "exposure": 1}], dpi=600)
+        with self.assertRaises(ValueError):  # a pass of 3600-dpi length does not fit the holder at 300 dpi
+            framescan.FramePasses(None, None, [{"first_line": 3338, "lines": 5549, "exposure": 1}], dpi=300)
+
+
 class Starts(Model):
     """The model noting reg 0x02 of every pass and the moves in between."""
 

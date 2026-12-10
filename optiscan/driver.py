@@ -342,6 +342,8 @@ class Driver:
                     nonlocal got
                     f.write(data)
                     got += len(data)
+                    if got >= total:
+                        f.flush()  # every line is on the disk before the holder is back: the caller may read the file now
                     if on_data:
                         on_data(data)
                     self._emit("scan", "data", got=got, total=total)
@@ -371,8 +373,9 @@ class Driver:
         finally:
             self._lock.release()
 
-    def scan_frames(self, out: Path, passes: list, after_pass: bool = False, on_data=None) -> dict:
-        """The scan frame by frame of optiscan/framescan.py: one calibration, then every pass of `passes` (dicts
+    def scan_frames(self, out: Path, passes: list, after_pass: bool = False, on_data=None, dpi: int = 3600) -> dict:
+        """The scan frame by frame of optiscan/framescan.py (`dpi` 300: every pass a quick one, the "lines" of
+        `passes` at 300 dpi): one calibration, then every pass of `passes` (dicts
         with "first_line", "lines", "exposure") into frame-N.raw in `out`, with the calibration .bin files and
         passes.json as `python -m optiscan scan --plan` writes them. `on_data(number, data)` gets the image data of
         pass `number` (from 0) as it arrives. Lines of 5184 pixels only. The result is the run's, with "frames"
@@ -389,7 +392,7 @@ class Driver:
             if reason:
                 raise Refused(reason)
             try:
-                run = self._frames_class(io, None, passes, sleep=self._sleep, clock=self._clock, lamp_on=reg03 == 0x30, after_pass=after_pass)
+                run = self._frames_class(io, None, passes, sleep=self._sleep, clock=self._clock, lamp_on=reg03 == 0x30, after_pass=after_pass, **({"dpi": dpi} if dpi != 3600 else {}))
             except ValueError as e:
                 raise Refused(str(e)) from e
             io.join()
@@ -403,6 +406,7 @@ class Driver:
             def sink(number: int, data: bytes) -> None:
                 nonlocal got
                 files[number].write(data)
+                files[number].flush()  # what on_data tells of is in the file: the application reads the passes while they come
                 got += len(data)
                 if on_data:
                     on_data(number, data)
@@ -427,7 +431,7 @@ class Driver:
                 self._emit("scan", "stopped")
                 raise Stopped(str(stopped), run.status, after, isinstance(stopped, Cancelled), paths[0], lines, of_lines,
                               home=isinstance(stopped, Cancelled) and getattr(run, "home", False)) from stopped
-            (out / "passes.json").write_text(json.dumps({"passes": passes, "done": r["passes"], "gains": list(r["gains"]),
+            (out / "passes.json").write_text(json.dumps({"dpi": dpi, "passes": passes, "done": r["passes"], "gains": list(r["gains"]),
                                                          "table_level": list(scan_seq.FLAT[1])}, indent=1) + "\n")
             self._emit("scan", "done")
             return {**r, "frames": paths, "line_bytes": line_bytes, "lines": lines, "of_lines": of_lines, "after": after}

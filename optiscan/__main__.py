@@ -49,7 +49,7 @@ from . import __version__
 from . import init as init_seq
 from pathlib import Path
 
-from . import backtest, calibrate, frames, framescan, frametest, load, meter, models, moves, preview, quit, scan, session, speedtest, start, steptest, sweep, tiff, widescan
+from . import backtest, calibrate, frames, framescan, frametest, load, meter, models, moves, movetest, preview, quit, scan, session, speedtest, start, steptest, sweep, tiff, widescan
 from .driver import STATUS_BITS, STATUS_REGS, Busy, Driver, Refused, ScanOptions, Stopped, collect, vendor_app_running
 from .sequence import Aborted
 from .tables import BASE_REGS, EXT_REGS
@@ -679,6 +679,36 @@ def run_quit(io: UsbIo) -> int:
     return 0
 
 
+def run_movetest(io: UsbIo, percent: int) -> int:
+    """The speed trial of optiscan/movetest.py; not a vendor sequence."""
+    rq = start.BREQUEST
+    read_state = lambda: tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
+    reason = movetest.after_load_problem(read_state(), io.read_reg(0x03, rq), io.read_reg(0x101, rq))
+    if reason is None and io.read_reg(0xA0, rq) not in (0x09, moves.reg_a0()):
+        reason = "reg 0x0a0 is not 09"
+    if reason:
+        print(f"nothing sent: {reason}", file=sys.stderr)
+        return 7
+    io.join()
+    try:
+        run = movetest.MoveTest(io, percent)
+    except ValueError as e:
+        print(f"nothing sent: {e}", file=sys.stderr)
+        return 7
+    try:
+        r = run.run()
+    except Aborted as e:
+        print(f"stopped: {e}", file=sys.stderr)
+        print(_status_trail(run.status), file=sys.stderr)
+        print("switch the scanner off and on before the next try", file=sys.stderr)
+        return 5
+    print("%d %% of the curve (the vendor's moves: %d): forward %.3f s (planned %.3f), back %.3f s, sensor back after %.3f s"
+          % (percent, movetest.VENDOR_PERCENT, r["forward_seconds"], r["planned_seconds"], r["back_seconds"], r["sensor_back_seconds"]))
+    print("the sensor back sooner than at %d %% means steps lost on the way forward" % movetest.VENDOR_PERCENT)
+    print(_status_trail(r["status"]))
+    return 0
+
+
 def run_steptest(io: UsbIo, step_select: int, current: int | None = None) -> int:
     """The trial move of optiscan/steptest.py; not a vendor sequence."""
     rq = start.BREQUEST
@@ -768,6 +798,7 @@ def main(argv: list[str] | None = None) -> int:
         return _main(argv)
     finally:
         moves.select = moves.HALF  # the module's own value, for whoever imported it
+        moves.percent = moves.VENDOR_PERCENT
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -776,6 +807,10 @@ def _main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--half-step-moves", action="store_true",
         help="fast holder moves (start, load, quit, to a frame, the return after a pass) in the vendor's half steps; default: eighth steps, not the vendor's, a quieter motor. Goes before the command",
+    )
+    parser.add_argument(
+        "--vendor-speed-moves", action="store_true",
+        help="fast holder moves at the vendor's top speed, 80 %% of the motor curve; default: 100 %% (the motor kept its steps up to 120 %% in the trial of 2026-12-10). Goes before the command",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
     st = sub.add_parser("status", help="read scanner state (read-only)")
@@ -835,8 +870,10 @@ def _main(argv: list[str] | None = None) -> int:
     se.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="resolution of the pictures (default 3600); below it the pass is made in half steps, faster")
     sub.add_parser("quit", help="the vendor's quit after a scan (one holder move, standby)")
     stp = sub.add_parser("steptest", help="trial, not a vendor move: 6 mm at the speed of the pass and back, after load")
-    stp.add_argument("steps", choices=("half", "quarter", "eighth", "code4"), help="eighth is the finest the scanner does; code4 is step select 4, which only made the motor hum (2026-12-08)")
+    stp.add_argument("steps", choices=("full", "half", "quarter", "eighth", "code4"), help="full is step select 0, never written by the vendor and not run; eighth is the finest the scanner does; code4 is step select 4, which only made the motor hum (2026-12-08)")
     stp.add_argument("--current", type=int, choices=(0, 1, 2, 3), help="reference voltage of the forward move (reg 0x3b bits 2-3; the vendor's is 3, which end is less current is not known; not run)")
+    mv = sub.add_parser("movetest", help="trial, not a vendor move and not run on the scanner: the load's forward move at another top speed and back, after load")
+    mv.add_argument("--speed", type=int, default=movetest.VENDOR_PERCENT, metavar="PERCENT", help="top speed in per cent of the motor curve, 50 to 250 (default 80, the vendor's: the figure to compare with)")
     sw = sub.add_parser("sweep", help="trial, not a vendor sequence, run on the scanner once: open light at several gain codes and line periods, 128 lines dark and 128 lit each, after load (no motion, no film needed)")
     sw.add_argument("--gains", type=_triple, action="append", metavar="R,G,B", help="gain codes of a round, 0 to 63; may be given several times (default 0,0,0 and 27,12,22)")
     sw.add_argument("--periods", type=_numbers, default=sweep.PERIODS, help="line periods in per cent of the vendor's (default 100,125,150,175,200,250)")
@@ -872,6 +909,7 @@ def _main(argv: list[str] | None = None) -> int:
     fr.add_argument("--dpi", type=int, choices=session.PASS_DPIS, help="resolution of the pass along the holder (default: told from the number of lines)")
     args = parser.parse_args(argv)
     moves.select = moves.HALF if args.half_step_moves else moves.DEFAULT
+    moves.percent = moves.VENDOR_PERCENT if args.half_step_moves or args.vendor_speed_moves else moves.FAST_PERCENT
     if args.cmd == "backtest" and args.pause and args.sweeps is None:
         parser.error("--pause goes with --sweeps")
     if args.cmd == "scan":
@@ -1002,8 +1040,10 @@ def _main(argv: list[str] | None = None) -> int:
                                levels=None if args.vendor_levels else scan.FLAT, exposure=args.exposure, dpi=args.dpi, mirror=mirror)
         if args.cmd == "quit":
             return run_quit(io)
+        if args.cmd == "movetest":
+            return run_movetest(io, args.speed)
         if args.cmd == "steptest":
-            select = {"half": steptest.HALF, "quarter": steptest.QUARTER, "eighth": steptest.EIGHTH, "code4": steptest.CODE4}[args.steps]
+            select = {"full": steptest.FULL, "half": steptest.HALF, "quarter": steptest.QUARTER, "eighth": steptest.EIGHTH, "code4": steptest.CODE4}[args.steps]
             return run_steptest(io, select, *(() if args.current is None else (args.current,)))
         if args.cmd == "init":
             reason = why_not_writable(io.read_gpio(), io.read_reg(0x01), io.read_reg(0x101))

@@ -170,6 +170,10 @@ STATUS_BACK = STATUS_IDLE | FEEDFSH  # 0xf8
 # After a pass ended early the holder is back at the home sensor with the "scan finished" bit clear: 0xe8, and reg 0x33
 # reads 2e for 0e (seen once on the scanner, 2026-12-09, a pass cancelled after 336 lines).
 STATUS_BACK_CUT = STATUS_BACK & ~SCANFSH
+# 0xc8: a pass cancelled in its first lines (16 of them, 2026-12-10 00:04, once): the holder had not left the home
+# sensor, the chip had no way back to make, and "feed finished" stays clear as well. Motor off, sensor on.
+STATUS_BACK_AT_ONCE = STATUS_BACK_CUT & ~FEEDFSH
+STATUS_BACK_ANY_CUT = (STATUS_BACK, STATUS_BACK_CUT, STATUS_BACK_AT_ONCE)
 
 
 def samples(data: bytes) -> list:
@@ -440,8 +444,8 @@ class Scan(FrontEnd):
 
     def _return(self, cut: bool = False) -> dict:
         """Waits for the chip to bring the holder home. `cut`: the pass was ended early, and the status may read
-        STATUS_BACK_CUT."""
-        back = (STATUS_BACK, STATUS_BACK_CUT) if cut else (STATUS_BACK,)
+        STATUS_BACK_CUT, or STATUS_BACK_AT_ONCE when it was ended before the holder had moved off the sensor."""
+        back = STATUS_BACK_ANY_CUT if cut else (STATUS_BACK,)
         self.where = "holder coming back"
         t0 = self.data_end  # the chip turns the holder round when the last line is taken
         limit = RETURN_LIMIT_SECONDS if self.step_select == HALF else RETURN_LIMIT_QUARTER_SECONDS

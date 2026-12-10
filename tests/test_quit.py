@@ -67,6 +67,11 @@ class StateCheck(unittest.TestCase):
             self.assertIsNone(quit.after_scan_problem(tuple(cut[reg] if r == reg else v for r, v in zip(quit.AFTER_SCAN_REGS, quit.AFTER_SCAN))))
         self.assertIn("0x101", quit.after_scan_problem((*quit.AFTER_SCAN[:-1], 0xD8)))  # anything else is still refused
 
+    def test_a_pass_cancelled_in_its_first_lines_is_taken(self):
+        # the scanner, 2026-12-10 00:04: cancelled after 16 lines, the holder still on the home sensor, no feed made
+        self.assertIsNone(quit.after_scan_problem((*quit.AFTER_SCAN[:-1], 0xC8)))
+        self.assertIn("motor", quit.after_scan_problem((*quit.AFTER_SCAN[:-1], 0xC9)))
+
     def test_running_motor_is_refused(self):
         state = (*quit.AFTER_SCAN[:-1], 0xF9)
         self.assertIn("motor", quit.after_scan_problem(state))

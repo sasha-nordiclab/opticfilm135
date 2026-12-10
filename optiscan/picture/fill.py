@@ -94,6 +94,10 @@ def describe(peak, typical, clipped, exposure: int | None, basis: str, allowed=N
         out["note"] = ("exposure not known: plain sample level / 65535, no recommendation" if exposure is None else
                        "levels not the default ones: plain sample level / 65535, no recommendation")
         return out
+    out["line_gain"] = [scan.FLAT[0][0], scan._HALF_SCALE[0]]  # meter.line_gain up to exposure 2 and above it, for the page's own scaling
+    # How full the pixel is against how full the converter is, per colour, at each of those two gain levels: above 1
+    # the pixel's well ends first (meter.channel_limits), and the share of the converter says too little.
+    out["well"] = [[round(meter.OPEN_UNIT[c] * meter.FULL_SCALE / (meter.WELL * g), 4) for c in range(3)] for g in out["line_gain"]]
     out["at"] = {n: round(max(_scaled(ch["peak"], 0, exposure, n, basis) for ch in out["channels"]), 4) for n in allowed}
     fit = [n for n in allowed if out["at"][n] <= HEADROOM]
     out["recommended"] = max(fit) if fit else min(allowed)
@@ -111,6 +115,31 @@ def measure(pictures, exposure: int | None, basis: str = "film", allowed=None) -
     if not parts:
         return describe((0, 0, 0), (0, 0, 0), (0, 0, 0), exposure, basis, allowed)
     s = np.concatenate(parts)
+    peak, typical, floor = np.percentile(s, [PEAK, TYPICAL, FLOOR], axis=0)
+    shown = basis if exposure is not None else "level"
+    clipped = [float((s[:, c] >= _clip_sample(c, exposure, shown)).mean()) for c in range(3)]
+    return describe(peak, typical, clipped, exposure, basis, allowed, floor, [float((s[:, c] <= 0).mean()) for c in range(3)])
+
+
+RAW_MARGIN = 40      # sensor pixels left out at each side of a frame's window
+RAW_LINES = 400      # about this many lines of a window are read, every RAW_STEP-th pixel of them, as the meter does
+RAW_STEP = 6
+
+
+def window_samples(data: np.ndarray, window) -> np.ndarray:
+    """Samples of the pass itself inside a frame's window (first line, line after the last, first pixel, pixel after
+    the last), nothing averaged: (n, 3). The meter (optiscan/meter.py) reads a preview the same way, so the numbers
+    of the two agree; a picture made of means (a preview of the app) loses the small thin places of a frame."""
+    x0, x1, y0, y1 = (int(v) for v in window)
+    inset = int((x1 - x0) * meter.INSET)
+    step = max(1, (x1 - x0 - 2 * inset) // RAW_LINES)
+    return np.asarray(data[x0 + inset : x1 - inset : step, y0 + RAW_MARGIN : y1 - RAW_MARGIN : RAW_STEP]).reshape(-1, 3)
+
+
+def measure_samples(s: np.ndarray, exposure: int | None, basis: str = "film", allowed=None) -> dict:
+    """The result for samples (n, 3) of the pass, as `measure` gives it for pictures."""
+    if not len(s):
+        return describe((0, 0, 0), (0, 0, 0), (0, 0, 0), exposure, basis, allowed)
     peak, typical, floor = np.percentile(s, [PEAK, TYPICAL, FLOOR], axis=0)
     shown = basis if exposure is not None else "level"
     clipped = [float((s[:, c] >= _clip_sample(c, exposure, shown)).mean()) for c in range(3)]

@@ -55,6 +55,13 @@ with nothing more sent. A second try the same day: the same hum, reg 0x101
 d9, d1, d9, f9, f8 (the holder shook off the sensor and back), no movement.
 Eighth steps are the finest the scanner does. The
 value stays in the command as `code4`; 5 to 7 are not offered.
+
+`full` (written 2026-12-10 at the owner's wish, for more torque in fast
+moves): step select 0, reg 0xa0 = 01, computed as a whole step: half the
+steps (900, of them 390 in the feed length) at twice the period. The vendor
+never writes it; whether the chip takes 0 as a whole step is not known. If it
+does not, the move is shorter than 6.35 mm, which the time of the move home
+shows.
 """
 
 from __future__ import annotations
@@ -69,8 +76,8 @@ from .sequence import (
     Aborted,
 )
 
-HALF, QUARTER, EIGHTH, CODE4 = 1, 2, 3, 4  # step select values (reg 0xa0 bits 3-5 for fast moves)
-REG_A0 = {HALF: 0x09, QUARTER: 0x11, EIGHTH: 0x19, CODE4: 0x21}
+FULL, HALF, QUARTER, EIGHTH, CODE4 = 0, 1, 2, 3, 4  # step select values (reg 0xa0 bits 3-5 for fast moves)
+REG_A0 = {FULL: 0x01, HALF: 0x09, QUARTER: 0x11, EIGHTH: 0x19, CODE4: 0x21}
 REG_CURRENT, CURRENT_FULL = 0x3B, 0xFF  # bits 2-3: VRMOVE
 HALF_STEPS = 1800                # 6.35 mm at 7200 half steps per inch
 RAMP_STEPS = 255                 # at each end, off the feed length (reg 0xae/0xaf = 00ff, whatever the step select)
@@ -81,14 +88,16 @@ TIME_LIMIT_SECONDS = 7.0
 
 
 def table(step_select: int) -> tuple:
-    return motor_tables.curve_table(
+    """Periods held to 16 bits: the first of the whole-step table alone is longer (121212 ticks)."""
+    periods = motor_tables.curve_table(
         TICK_NS, fast=True, step_select=step_select,
-        slowest_period=HALF_STEP_TICKS >> (step_select - HALF),
+        slowest_period=HALF_STEP_TICKS * 2 >> step_select,
     )
+    return tuple(min(period, 0xFFFF) for period in periods)
 
 
 def feed_steps(step_select: int) -> int:
-    return (HALF_STEPS << (step_select - HALF)) - 2 * RAMP_STEPS
+    return (HALF_STEPS << step_select >> 1) - 2 * RAMP_STEPS
 
 
 def after_load_problem(state: tuple, reg03: int, status: int) -> str | None:
@@ -109,7 +118,7 @@ def after_load_problem(state: tuple, reg03: int, status: int) -> str | None:
 class StepTest(Load):
     def __init__(self, io, step_select: int, sleep=time.sleep, clock=time.monotonic, current: int | None = None):
         if step_select not in REG_A0:
-            raise ValueError("step select must be 1 (half), 2 (quarter), 3 (eighth) or 4")
+            raise ValueError("step select must be 0 (full), 1 (half), 2 (quarter), 3 (eighth) or 4")
         if current is not None and current not in (0, 1, 2, 3):
             raise ValueError("current is 0 to 3")
         super().__init__(io, sleep, clock)

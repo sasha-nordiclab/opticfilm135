@@ -63,7 +63,7 @@ from __future__ import annotations
 import time
 
 from . import moves, session, shading
-from .scan import _HALF_SCALE, DEFAULT_STEPS, EXPOSURES, FLAT, Scan, divided, exposure_allowed
+from .scan import _HALF_SCALE, DEFAULT_STEPS, EXPOSURES, FLAT, HALF, Scan, divided, exposure_allowed
 from .sequence import BUFEMPTY, FEEDFSH, LAMP, LOADER, MOTORENB, PAUSE_AFTER_STOP, PWRBIT, REG_STATUS, SCANFSH, Aborted
 
 RAMP_STEPS = moves.VENDOR_RAMP  # at each end of a fast move, in the vendor's half steps (moves.feed scales both)
@@ -72,6 +72,44 @@ MOVE_SPARE_SECONDS = 2.0
 STATUS_AT_FRAME = PWRBIT | BUFEMPTY | FEEDFSH | SCANFSH | LAMP  # 0xf4: as after the load's forward move, lamp on
 LEAST_FIRST_LINE = RAMP_STEPS + 1
 STOP_LIMIT_SECONDS = 3.0  # for the motor to stop after the last data of a pass that stays
+PASS_DPIS = (300, 3600)  # of the passes of a scan frame by frame
+PREVIEW_DPI = 300
+PREVIEW_MARGIN = 32  # lines of the preview before and after a frame's window (the one run on the scanner, 2026-12-10, came 13 lines late with 16)
+
+
+PREVIEW_LATE = (4.9, 0.115)  # lines of 300 dpi: measured, see preview_start
+
+
+def preview_start(row: int, exposure: float) -> int:
+    """Where the fast move goes ("first_line", of a whole pass at 3600 dpi) for a pass at 300 dpi and `exposure`
+    whose first line is to be line `row` of a whole pass at 300 dpi and exposure 1 (the preview that found the
+    frames). Measured, not worked out: a pass sent to 12 x row shows the picture 5.3, 5.6 and 6.3 lines late at
+    exposures 3.3, 5.5 and 12 (two runs on the scanner over one frame, 2026-12-10; the arithmetic of scan.ramp_lag
+    said 7 to 8 lines early, which made it 12 to 14 late). The move goes that much further; this formula itself
+    has not run on the scanner."""
+    late = PREVIEW_LATE[0] + PREVIEW_LATE[1] * exposure
+    return round(3600 // PREVIEW_DPI * (row + late))
+
+
+def preview_sweeps(frames) -> list:
+    """The passes of `frame_sweeps(frames, forward=True)` as passes at 300 dpi: `frames` have "window" (lines
+    of a whole pass at 3600 dpi, as app/scanner.py's plan gives it) and "sweep". Each pass covers the window
+    and PREVIEW_MARGIN lines around it; "at_line" is its first line in a whole pass at 300 dpi."""
+    per_line, out = 3600 // PREVIEW_DPI, []
+    for number, f in enumerate(frames, 1):
+        if not f["sweep"]:
+            raise ValueError("frame %d has no exposure" % number)
+        row = max(LEAST_PREVIEW_ROW, f["window"][0] // per_line - PREVIEW_MARGIN)
+        lines = min(session.pass_lines(PREVIEW_DPI), -(-f["window"][1] // per_line) + PREVIEW_MARGIN) - row
+        for i, e in enumerate(f["sweep"]):
+            p = {"first_line": preview_start(row, e), "lines": lines, "exposure": e, "frame": number, "pass_of_frame": i, "at_line": row}
+            if "pixels" in f:
+                p["window_pixels"] = list(f["pixels"])
+            out.append(p)
+    return out
+
+
+LEAST_PREVIEW_ROW = -(-(LEAST_FIRST_LINE + 3600 // PREVIEW_DPI * 9) // (3600 // PREVIEW_DPI))  # the move to it is still a move
 
 
 def feed_steps(first_line: int) -> int:
@@ -88,22 +126,31 @@ class FramePasses(Scan):
     pause_seconds = 0.0  # wait with the motor stopped before a "here" pass; nothing is written
 
     def __init__(self, io, sink, passes, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
-                 after_pass: bool = False):
-        """`passes`: one dict per pass with "first_line" and "lines" (of a
-        whole pass at 3600 dpi) and "exposure". `sink(number, data)` takes the
-        image data of pass `number` (from 0) as it arrives."""
-        super().__init__(io, None, sleep, clock, lamp_on, DEFAULT_STEPS, FLAT, 1, 3600, after_pass)
+                 after_pass: bool = False, dpi: int = 3600):
+        """`passes`: one dict per pass with "first_line" (of a whole pass at
+        3600 dpi: where the fast move goes), "lines" (of the pass itself, at
+        `dpi`) and "exposure". `sink(number, data)` takes the image data of
+        pass `number` (from 0) as it arrives.
+
+        `dpi` 300 makes every pass the quick pass of a preview (half steps,
+        optiscan/scan.py) over the frame alone: the frames at their exposures
+        in a fraction of the time. Not the vendor's; run once on the scanner, 2026-12-10 (one frame, exposures 3.3, 5.5, 12)."""
+        if dpi not in PASS_DPIS:
+            raise ValueError("a scan frame by frame is made at %s dpi" % " or ".join(map(str, PASS_DPIS)))
+        super().__init__(io, None, sleep, clock, lamp_on, DEFAULT_STEPS if dpi == 3600 else HALF, FLAT, 1, dpi, after_pass)
         self.line_gain = _HALF_SCALE
         self.passes = list(passes)
-        end = session.pass_lines(3600)
+        end, per_line = session.pass_lines(3600), 3600 // dpi
         for p in self.passes:
             if not p.get("here", False):
                 feed_steps(p["first_line"])
             if p.get("reverse", False):
+                if dpi != 3600:
+                    raise ValueError("a backward pass is made at 3600 dpi")
                 # a backward pass covers the lines first_line - lines .. first_line
                 if p["lines"] < 1 or p["first_line"] > end or p["first_line"] - p["lines"] < LEAST_FIRST_LINE:
                     raise ValueError("a backward pass must lie within lines %d to %d of the whole pass" % (LEAST_FIRST_LINE, end))
-            elif p["lines"] < 1 or p["first_line"] + p["lines"] > end:
+            elif p["lines"] < 1 or p["first_line"] + p["lines"] * per_line > end:
                 raise ValueError("a frame's pass must lie within the whole pass of %d lines" % end)
             if not exposure_allowed(p["exposure"], self.exposures):
                 raise ValueError(f"exposure must be between 1 and {max(self.exposures)}")
@@ -263,5 +310,5 @@ def sweep_seconds(passes) -> float:
 
 
 def scan_frames(io, sink, passes, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
-                after_pass: bool = False) -> dict:
-    return FramePasses(io, sink, passes, sleep, clock, lamp_on, after_pass).run()
+                after_pass: bool = False, dpi: int = 3600) -> dict:
+    return FramePasses(io, sink, passes, sleep, clock, lamp_on, after_pass, dpi).run()

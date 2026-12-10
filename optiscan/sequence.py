@@ -155,7 +155,13 @@ class Sequence:
         setup = address.to_bytes(4, "little") + len(data).to_bytes(4, "little")
         self.io.control_out(0x82, 0x0001, setup)
         self.io.bulk_out(data)
-        reply = self.io.control_in(0x8E, 0x0018, 1, BREQUEST)
+        # The vendor's CIOUSB::EndWriteTransaction reads this byte again while bit 2 or 3 is set (the chip still busy
+        # with the write), up to 256 times; 02 is the chip ready. The recordings have 02 at the first read every
+        # time; the scanner answered 0a at the first upload of a second trial in a row (2026-12-10, movetest).
+        for _ in range(256):
+            reply = self.io.control_in(0x8E, 0x0018, 1, BREQUEST)
+            if not reply[0] & 0x0C:
+                break
         if reply != b"\x02":
             raise Aborted(f"{self.where}: table upload answered {reply.hex()}")
 

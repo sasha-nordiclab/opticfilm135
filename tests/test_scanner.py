@@ -2,6 +2,7 @@
 driver and a recording one. No scanner and no USB; passes are written under a
 temporary directory."""
 
+import itertools
 import sys
 import tempfile
 import threading
@@ -421,3 +422,152 @@ class FrameByFrame(Base):
             got = np.frombuffer(f.read(50 * size), dtype="<u2").astype(int)
         self.assertLessEqual(np.abs(got - self.data[100:150].reshape(-1)).max(), 1)
         self.assertFalse(list(out.glob("frame-*.raw")) + list(out.glob("part-*.raw")))
+
+
+class Activity(Base):
+    """What the page shows of the job under way (snapshot "activity") and the rows a later pass of a frame rewrites."""
+
+    FRAMES, station = FrameByFrame.FRAMES, FrameByFrame.station
+
+    def recorded(self, station):
+        seen = []
+        original = station._stage
+        station._stage = lambda stage, text, **more: (seen.append((stage, text, more)), original(stage, text, **more))[1]
+        return seen
+
+    def test_the_stages_of_a_frames_job_and_null_when_done(self):
+        station = self.station()
+        self.assertIsNone(station.snapshot()["activity"])
+        seen = self.recorded(station)
+        station.scan_frames({"name": "preview", "frames": [{"exposure": 2.5, "colours": True}, {"exposure": 0}, {"exposure": 3.3}], "mirror": False})
+        polled = set()
+        end = time.time() + 60
+        while station.snapshot()["busy"] and time.time() < end:
+            a = station.snapshot()["activity"]
+            if a:
+                polled.add(a["stage"])
+                self.assertEqual(set(a), {"stage", "text", "frame", "frame_index", "frames_total", "pass_of_frame", "passes_of_frame",
+                                          "exposure", "seconds"})
+            time.sleep(0.005)
+        s = wait(station)
+        self.assertIsNone(s["error"])
+        self.assertIsNone(s["activity"])
+        stages = [x[0] for x in seen]
+        self.assertEqual(stages[0], "calibrating")
+        self.assertEqual(stages[-1], "joining")
+        passes = [(m["frame"], m["frame_index"], m["frames_total"], m["pass_of_frame"], m["passes_of_frame"], m["exposure"])
+                  for st, _, m in seen if st == "pass"]
+        self.assertEqual(sorted(set(passes)), [(1, 1, 2, 1, 2, 2.5), (1, 1, 2, 2, 2, 6), (3, 2, 2, 1, 1, 3.3)])
+        self.assertIn("Frame 1 of 2: pass 2 of 2 at exposure 6", [t for st, t, _ in seen if st == "pass"])
+        self.assertIn("returning", stages)
+        self.assertLess(stages.index("calibrating"), stages.index("pass"))
+        self.assertIn("pass", polled)
+
+    def test_the_stages_of_the_other_jobs(self):
+        station = self.simulated()
+        seen = self.recorded(station)
+        station.prepare()
+        wait(station)
+        station.scan(OPTS)
+        s = wait(station)
+        self.assertIsNone(s["activity"])
+        stages = [k for k, _ in itertools.groupby(x[0] for x in seen)]
+        self.assertEqual(stages, ["connecting", "starting", "loading", "calibrating", "pass"])  # the stored pass is short of a whole one: no "returning"
+        station.eject()
+        wait(station)
+        self.assertEqual(seen[-1][0], "ejecting")
+
+    def test_a_driver_that_says_move_and_return_is_believed(self):
+        station = self.simulated()
+        seen = self.recorded(station)
+        station._report({"step": "scan", "event": "move"})
+        self.assertEqual(station.snapshot()["activity"]["stage"], "moving")
+        station._report({"step": "scan", "event": "return"})
+        self.assertEqual([x[0] for x in seen], ["moving", "returning"])
+
+    def lines(self, values):
+        return np.stack([np.full((frames.WIDTH, 3), v, dtype="<u2") for v in values]).tobytes()
+
+    def test_a_later_pass_rewrites_what_is_below_half_scale_and_keeps_the_rest(self):
+        station = self.simulated()
+        k = 3
+        station._rows = [np.full((scanner.STRIP_WIDTH, 3), 7000, dtype="<u2") for _ in range(3)]
+        station._fine = [np.full((scanner.FINE_WIDTH, 3), 7000, dtype="<u2") for _ in range(6)]
+        data = np.empty((6, frames.WIDTH, 3), dtype="<u2")
+        data[:] = 20000
+        data[3, :, 1] = 40000  # row 1 of the strip: green over half scale, red and blue below
+        station._lines = 0
+        station._on_later_data(data.tobytes(), k, 0.5)
+        self.assertEqual(station.snapshot()["pass"], None)
+        self.assertEqual(station._revision, 1)
+        self.assertTrue((station._rows[0] == 10000).all())
+        self.assertTrue((station._rows[1][:, 0] == 10000).all() and (station._rows[1][:, 2] == 10000).all())
+        self.assertTrue((station._rows[1][:, 1] == 7000).all())  # above half scale: what was shown stays
+        self.assertTrue((station._rows[2] == 7000).all())  # no line of the pass reached it
+        self.assertEqual([(a, b) for _, a, b in station._changes["coarse"]], [(0, 2)])
+        self.assertEqual(station._changes["fine"][0][1:], (0, 6))
+
+    def test_strip_changes_is_one_span_after_a_revision(self):
+        station = self.simulated()
+        station._rows = [np.full((scanner.STRIP_WIDTH, 3), 7000, dtype="<u2") for _ in range(10)]
+        station._fine = [np.full((scanner.FINE_WIDTH, 3), 7000, dtype="<u2") for _ in range(40)]
+        station._revision, station._changes = 2, {"coarse": [(1, 2, 4), (2, 6, 8)], "fine": [(1, 8, 16), (2, 24, 32)]}
+        revision, first, rows = station.strip_changes(0)
+        self.assertEqual((revision, first, rows.shape), (2, 2, (6, scanner.STRIP_WIDTH, 3)))
+        revision, first, rows = station.strip_changes(1)
+        self.assertEqual((revision, first, rows.shape), (2, 6, (2, scanner.STRIP_WIDTH, 3)))
+        revision, first, rows = station.strip_changes(1, True)
+        self.assertEqual((revision, first, rows.shape), (2, 24, (8, scanner.FINE_WIDTH, 3)))
+        revision, _, rows = station.strip_changes(2)
+        self.assertEqual((revision, len(rows)), (2, 0))
+        self.assertEqual(station.strip_view(0)[2], 2)
+
+    def test_the_revision_grows_with_a_later_pass_and_a_new_job_resets_it(self):
+        station = self.station()
+        station.scan_frames({"name": "preview", "frames": [{"exposure": 2.5, "colours": True}, {"exposure": 0}, {"exposure": 0}], "mirror": False})
+        s = wait(station, 60)
+        self.assertGreater(s["pass"]["revision"], 0)
+        revision, first, rows = station.strip_changes(0)
+        self.assertEqual((revision, len(rows) > 0), (s["pass"]["revision"], True))
+        station.scan_frames({"name": "preview", "frames": [{"exposure": 2.5}, {"exposure": 0}, {"exposure": 0}], "mirror": False})
+        s = wait(station, 60)
+        self.assertEqual(s["pass"]["revision"], 0)
+        self.assertEqual(len(station.strip_changes(0)[2]), 0)
+
+
+class StoppedInside(Base):
+    """After a pass that stopped with the holder inside: Connect starts nothing, Eject on a scanner switched off and on
+    is the cold start (an inch outwards), again while the holder was deeper than the home sensor."""
+
+    def test_eject_by_the_cold_start(self):
+        class Fake(Recording):
+            now, deep = "after_pass", [True, False]
+
+            def stage(self): return {"stage": self.now}
+            def start(self): self.calls.append("start"); return {"holder": True, "beyond_home": self.deep.pop(0)}
+
+            def scan(self, out, options, on_data=None):
+                raise driver.Stopped("pass: no data after 1 s")
+
+        fake = Fake()
+        station = scanner.Station(lambda report: fake, self.scans)
+        station.connect(); wait(station)
+        station.scan(OPTS)
+        s = wait(station)
+        self.assertEqual((s["error"]["kind"], s["holder"]), ("stopped", True))
+        fake.now = "cold"  # switched off and on
+        station.prepare()
+        s = wait(station)
+        self.assertIn("Press Eject", s["error"]["text"])
+        self.assertNotIn("start", fake.calls)
+        station.eject()
+        s = wait(station)
+        self.assertIn("came out by an inch", s["error"]["text"])
+        self.assertEqual(s["holder"], True)
+        station.eject()
+        s = wait(station)
+        self.assertEqual((s["error"], s["holder"], fake.calls.count("start")), (None, False, 2))
+        self.assertNotIn("quit", fake.calls)
+        fake.now = "started"
+        station.prepare()
+        self.assertIn("load", wait(station) and fake.calls)

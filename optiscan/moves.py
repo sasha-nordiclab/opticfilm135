@@ -31,6 +31,15 @@ HALF, QUARTER, EIGHTH = 1, 2, 3
 DEFAULT = EIGHTH  # what the commands use
 select = HALF
 
+# The top speed of the fast moves in per cent of the motor curve. The vendor's is 80 (config MotorBackRatio). On the
+# scanner the motor kept its steps up to 120 and lost them at 125 (2026-12-10, optiscan/movetest.py: the load's move
+# forward in eighth steps, an empty holder); FAST leaves a fifth of margin. It was measured on that one move only:
+# the moves backwards, the long move to a frame and the return after a pass have not run above 80. Half-step moves
+# are the vendor's recorded tables whatever `percent` is. Set by the commands and the editor's server, as `select`.
+VENDOR_PERCENT = motor_tables.BACK_RATIO
+FAST_PERCENT = 100
+percent = VENDOR_PERCENT
+
 VENDOR_RAMP = 255  # steps at each end of a half-step move, not counted in its feed length
 _CAPTURED = {250: motor_tables.STARTUP_MOVE, 400: motor_tables.FAST_AT_SCAN}
 
@@ -52,7 +61,7 @@ def table(tick_ns: int) -> bytes:
     """The fast table, packed: the captured one for half steps."""
     if select == HALF:
         return motor_tables.pack(_CAPTURED[tick_ns])
-    return motor_tables.pack(motor_tables.curve_table(tick_ns, fast=True, step_select=select, entries=entries()))
+    return motor_tables.pack(motor_tables.curve_table(tick_ns, fast=True, back_ratio=percent, step_select=select, entries=entries()))
 
 
 def feed_steps(half_feed: int) -> int:
