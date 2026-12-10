@@ -397,6 +397,17 @@ class FrameByFrame(Base):
         self.assertTrue((rows[: -(-100 // k)] == 0).all())
         self.assertTrue((rows[-(-100 // k)] == self.data[-(-100 // k) * k, :: scanner.STRIP_PIXELS]).all())
 
+    def test_frames_next_to_each_other_go_in_one_run_without_a_gap(self):
+        station = self.station()
+        self.assertTrue(station.scan_frames({"name": "preview", "exposures": [3, 2, 3], "mirror": False}))
+        s = wait(station)
+        self.assertIsNone(s["error"])
+        out, size = Path(s["last_scan"]), session.LINE_BYTES
+        with open(out / "pass.raw", "rb") as f:  # from the first frame to the last, the bars between them too
+            f.seek(100 * size)
+            self.assertEqual(f.read(240 * size), self.data[100:340].tobytes())
+        self.assertEqual(s["pass"]["total"], 240)
+
     def test_wrong_choices_send_nothing(self):
         station = self.station()
         for exposures in ([3, 3], [3, 3, 9], [0, 0, 0], "3", [3, 0.5, 3], [3, True, 3]):

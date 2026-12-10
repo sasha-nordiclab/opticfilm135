@@ -383,3 +383,58 @@ class ExposureInBetween(unittest.TestCase):
         io, result, got = run(passes)
         self.assertEqual(got, {0: 400 * session.LINE_BYTES, 1: 400 * session.LINE_BYTES})
         self.assertEqual(sorted(result["dark_by_exposure"]), [1, 2.5, 3])
+
+
+class ChainForward(unittest.TestCase):
+    """framescan.chain_sweeps: frames next to each other in one go forward, no return between them."""
+
+    FRAMES = [{"number": 1, "first_line": 3338, "lines": 5549, "sweep": [3]},
+              {"number": 2, "first_line": 8714, "lines": 5537, "sweep": [3, 8]},
+              {"number": 3, "first_line": 14090, "lines": 5525, "sweep": [2]},
+              {"number": 5, "first_line": 24842, "lines": 5500, "sweep": [3]}]
+
+    def test_the_shape(self):
+        passes = framescan.chain_sweeps(self.FRAMES)
+        chain = [p for p in passes if p["pass_of_frame"] == 0]
+        self.assertEqual([(p.get("here", False), p.get("stay", False)) for p in chain],
+                         [(False, True), (True, True), (True, False), (False, False)])  # frame 4 left out: a run of its own
+        for a, b in zip(chain[:2], chain[1:3]):  # no gap and no overlap within the run
+            self.assertEqual(a["at_line"] + a["lines"], b["at_line"])
+        self.assertEqual(chain[0]["at_line"], 3338)
+        self.assertEqual(chain[2]["at_line"] + chain[2]["lines"], 14090 + 5525)
+        self.assertEqual((chain[3]["at_line"], chain[3]["lines"]), (24842, 5500))
+        extra = passes[len(chain):]
+        self.assertEqual([(p["frame"], p["pass_of_frame"], p["exposure"], p["at_line"], p["lines"]) for p in extra],
+                         [(2, 1, 8, chain[1]["at_line"], chain[1]["lines"])])
+        self.assertNotIn("here", extra[0])
+        self.assertNotIn("stay", extra[0])
+
+    def test_the_second_exposures_of_frames_next_to_each_other_go_in_one_run_too(self):
+        frames = [{**f, "sweep": [3, 6]} for f in self.FRAMES[:3]]
+        passes = framescan.chain_sweeps(frames)
+        second = [p for p in passes if p["pass_of_frame"] == 1]
+        self.assertEqual([(p.get("here", False), p.get("stay", False)) for p in second], [(False, True), (True, True), (True, False)])
+        first = [p for p in passes if p["pass_of_frame"] == 0]
+        self.assertEqual([(p["at_line"], p["lines"]) for p in second], [(p["at_line"], p["lines"]) for p in first])
+
+    def test_on_the_model_one_move_for_the_run_and_home_at_the_end(self):
+        passes = framescan.chain_sweeps(self.FRAMES[:3])
+        io, result, got = run(passes)
+        self.assertEqual(len(io.moves), 2)  # to the first frame, and for the extra pass of frame 2
+        self.assertEqual([p["lines"] for p in io.passes], [p["lines"] for p in passes])
+        self.assertEqual([p["place"] for p in io.passes[1:3]], [io.passes[0]["place"] + 2 * passes[0]["lines"],
+                                                                io.passes[0]["place"] + 2 * (passes[0]["lines"] + passes[1]["lines"])])
+        self.assertEqual((io.place, io.status() & 0xF8), (0, 0xF8))
+        self.assertEqual(got, {n: p["lines"] * session.LINE_BYTES for n, p in enumerate(passes)})
+
+    def test_a_preview_in_one_go(self):
+        frames = [{"number": n, "window": [w, w + 5112, 940, 4430], "sweep": [3.3]} for n, w in enumerate((3648, 9012, 14388), 1)]
+        passes = framescan.chain_sweeps(frames, framescan.PREVIEW_DPI)
+        self.assertEqual([p.get("here", False) for p in passes], [False, True, True])
+        self.assertEqual(passes[0]["first_line"], framescan.preview_start(passes[0]["at_line"], 3.3))
+        io = Model()
+        bulk_in = io.bulk_in
+        io.bulk_in = lambda length, timeout_ms=None: bulk_in(length, timeout_ms) if io.image_data and len(io.image_data[0]) == length else (io.image_data.clear(), bulk_in(length, timeout_ms))[1]
+        framescan.scan_frames(io, lambda n, d: None, passes, sleep=io.sleep, clock=io.clock, dpi=300)
+        self.assertEqual(len(io.moves), 1)
+        self.assertEqual((io.place, io.status() & 0xF8), (0, 0xF8))

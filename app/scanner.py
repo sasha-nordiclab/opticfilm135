@@ -818,12 +818,15 @@ class Station:
         k = strip_step(dpi)
         whole = session.pass_lines(dpi)
         # "frame": from 1 among the chosen; "at_line": the first line of the pass in a whole pass at `dpi`
-        passes = framescan.preview_sweeps(chosen) if preview else [{**p, "at_line": p["first_line"]} for p in framescan.frame_sweeps(chosen, forward=True)]
+        # the frames in one go forward, each at its own exposure, no return between them (framescan.chain_sweeps)
+        passes = framescan.chain_sweeps(chosen, framescan.PREVIEW_DPI if preview else frames.DPI)
+        first = {p["frame"]: p for p in passes if p["pass_of_frame"] == 0}
         if preview:  # where each frame lies in the scan's own lines
             per_line = frames.DPI // dpi
-            first = {p["frame"]: p for p in passes if p["pass_of_frame"] == 0}
             chosen = [{**f, "first_line": first[n]["at_line"], "window": [f["window"][0] // per_line, -(-f["window"][1] // per_line), *f["window"][2:]]}
                       for n, f in enumerate(chosen, 1)]
+        else:  # each frame's part of the chain begins half way from the frame before
+            chosen = [{**f, "first_line": first[n]["at_line"]} for n, f in enumerate(chosen, 1)]
         base, kept = None, None  # of a preview: the preview before it, and its lines for the rows between the frames
         if preview:
             base = self._preview_base(name)
@@ -887,6 +890,8 @@ class Station:
             label = f"Frame {f} of {len(chosen)}" + (f": pass {n} of {count[f]}" if count[f] > 1 else "")
             if got[number] < p["lines"] * session.LINE_BYTES:
                 self._stage("pass", f"{label} at exposure {p['exposure']:g}", **where(p))
+            elif p.get("stay"):  # the next frame's pass starts from here
+                self._stage("pass", f"{label} done: on to the next frame", **where(p))
             elif number + 1 < len(passes):
                 self._stage("returning", f"{label} done: holder returning, then on to the next pass", **where(p))
             else:

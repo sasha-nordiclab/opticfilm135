@@ -109,6 +109,66 @@ def preview_sweeps(frames) -> list:
     return out
 
 
+def chain_sweeps(frames, dpi: int = 3600) -> list:
+    """Frames next to each other in one go forward: the holder moves once to the first of them, then one pass per
+    frame at the first exposure of its "sweep", each starting where the one before stopped (no fast move, no return
+    between them), and the chip brings the holder home after the last. The passes of such a run cover the strip
+    without a gap: each ends half way between its frame and the next. Where a frame is left out (the "number"s of
+    two frames are not next to each other) the run ends and the next one begins with the fast move, as before: the
+    frame left out is not scanned. Then the second exposures of the sweeps (OptiScan) the same way, over the same
+    lines as each frame's first pass, frames next to each other that both have one in one run; then the third.
+
+    `frames` as for preview_sweeps at 300 dpi ("window", lines of a whole pass at 3600 dpi) and as for frame_sweeps
+    at 3600 ("first_line", "lines"); "sweep", "pixels" and "number" as there. Every pass has "frame",
+    "pass_of_frame" and "at_line" (its first line in a whole pass at `dpi`); within a run all passes but the last
+    "stay" and all but the first are "here". Not the vendor's; a forward pass that starts where a forward pass
+    stopped has not run on the scanner (a forward one after a backward one has: docs/protocol.md, "There and back on
+    the scanner")."""
+    per_line = 3600 // dpi
+    spans = []
+    for number, f in enumerate(frames, 1):
+        if not f["sweep"]:
+            raise ValueError("frame %d has no exposure" % number)
+        if dpi == PREVIEW_DPI:
+            lo = max(LEAST_PREVIEW_ROW, f["window"][0] // per_line - PREVIEW_MARGIN)
+            hi = min(session.pass_lines(dpi), -(-f["window"][1] // per_line) + PREVIEW_MARGIN)
+        else:
+            lo, hi = f["first_line"], f["first_line"] + f["lines"]
+        spans.append((lo, hi))
+    if any(b[0] < a[0] for a, b in zip(spans, spans[1:])):
+        raise ValueError("the frames must be in their order along the holder")
+    late = (lambda e: PREVIEW_LATE[0] + PREVIEW_LATE[1] * e) if dpi == PREVIEW_DPI else (lambda e: 0.0)
+    first = (lambda row, e: preview_start(row, e)) if dpi == PREVIEW_DPI else (lambda row, e: row)
+    nexts = [k + 1 < len(frames) and frames[k].get("number") is not None and frames[k + 1].get("number") == frames[k]["number"] + 1
+             for k in range(len(frames))]  # frame k runs on into frame k + 1
+    bounds = []
+    for k in range(len(frames)):
+        lo = (spans[k - 1][1] + spans[k][0]) // 2 if k > 0 and nexts[k - 1] else spans[k][0]
+        hi = (spans[k][1] + spans[k + 1][0]) // 2 if nexts[k] else spans[k][1]
+        bounds.append((lo, hi))
+    out = []
+    for i in range(max(len(f["sweep"]) for f in frames)):  # the first passes of every frame, then the second ones, ...
+        have = [len(f["sweep"]) > i for f in frames]
+        for k, f in enumerate(frames):
+            if not have[k]:
+                continue
+            lo, hi = bounds[k]
+            e = f["sweep"][i]
+            on_from = k > 0 and nexts[k - 1] and have[k - 1]  # starts where the pass of frame k - 1 stopped
+            p = {"first_line": lo * per_line if on_from else first(lo, e), "lines": hi - lo, "exposure": e,
+                 "frame": k + 1, "pass_of_frame": i, "at_line": lo}
+            if on_from:
+                # a pass started from a stop comes late by the same ramp as one after a move, the pass before as well
+                p["here"], p["at_line"] = True, lo + round(late(e) - late(frames[k - 1]["sweep"][i]))
+            if nexts[k] and have[k + 1]:
+                p["stay"] = True
+            out.append(p)
+    for p in out:
+        if "pixels" in frames[p["frame"] - 1]:
+            p["window_pixels"] = list(frames[p["frame"] - 1]["pixels"])
+    return out
+
+
 LEAST_PREVIEW_ROW = -(-(LEAST_FIRST_LINE + 3600 // PREVIEW_DPI * 9) // (3600 // PREVIEW_DPI))  # the move to it is still a move
 
 
@@ -161,8 +221,6 @@ class FramePasses(Scan):
                 raise ValueError("pass %d starts where the pass before stopped, which must be a 'stay' pass" % n)
             if previous is not None and previous.get("stay", False) and not here:
                 raise ValueError("pass %d follows a 'stay' pass and must be a 'here' pass" % n)
-            if here and p.get("reverse", False) == previous.get("reverse", False):
-                raise ValueError("pass %d must run the other way than the pass before it" % n)
             previous = p
         if previous is not None and previous.get("stay", False):
             raise ValueError("the last pass must not 'stay': the holder must end at the home sensor")

@@ -3156,6 +3156,40 @@ motor bit to clear and then goes on whatever the result; it sends no stop.
 If the loader sensor bit is still set after the first move, it pushes the
 holder back out instead of making the second.
 
+### Frames in one go forward (written 2026-12-10, not yet run on the scanner)
+
+The editor's preview frame by frame and its scan of frames used to make, for
+every pass, a fast move from the home sensor to the frame, the pass, and the
+chip's return home. With six frames that is six trips there and back, and the
+three passes of a frame with OptiScan three more each. The author asked for
+fewer moves back and forth.
+
+`framescan.chain_sweeps` (the editor uses it for both): frames next to each
+other (their numbers follow) go in one run. One fast move to the first of
+them; its pass without AGOHOME (`02 = 10`, "stay"); the next frame's pass
+starts where that one stopped, with only `003=30` written first and the
+shading table of its exposure ("here"); and so on; the last pass of the run
+has AGOHOME and the chip brings the holder home. The passes of a run cover
+the strip without a gap: each ends half way between its frame and the next.
+A frame left out ends the run: the next run begins with a fast move, and the
+frame left out is not scanned. The second exposures of OptiScan go the same
+way after the first ones, over the same lines as each frame's first pass,
+frames next to each other in one run; then the third.
+
+What ran on the scanner of this: passes without AGOHOME stop at once after the
+last line and a pass can start from there, forward after backward and the
+other way (`backtest --sweeps`, 2026-12-07); a forward pass that started
+where a backward one stopped lay on a pass after a fast move to 1-2 lines. A
+forward pass that starts where a forward one stopped has not run; nor has a
+run at 300 dpi in half steps. Where the picture of such a pass begins is
+reckoned as after a fast move (the ramp lag of `preview_start` at 300 dpi,
+none at 3600); the preview's join finds it by the picture anyway.
+
+The preview frame by frame stopped four times on 2026-12-10 with "no data
+after 1 s" on the first pass over frame 3, after the fast move there from the
+home sensor (13:21 with no exposure 12 in the job, so not the pass after a long
+one). The cause is not known; in a run that pass has no fast move before it.
+
 ### The start-up move again: an inch at a time (written 2026-12-10, not yet run on the scanner)
 
 A pass that stops on its way (2026-12-10, three times: the pass after one at
