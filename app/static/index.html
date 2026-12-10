@@ -110,7 +110,7 @@
     <div class="spacer"></div>
     <footer>
       <span id="saved" title="Corrections are saved as you make them">Saved</span>
-      <span class="row"><button id="settings-open" data-icon="settings" data-act="settings" title="Settings: keys, panels, buttons of the scanner">Settings</button><button id="export" data-icon="export" data-act="export" title="Export this frame in the formats and folders of the Export window; shift-click: all frames">Export</button></span>
+      <span class="row"><button id="settings-open" data-icon="settings" data-act="settings" title="Settings: keys, panels, the scans folder, buttons of the scanner">Settings</button><button id="export" data-icon="export" data-act="export" title="Export this frame in the formats and folders of the Export window; shift-click: all frames">Export</button></span>
     </footer>
   </aside>
   <nav id="strip"><div id="strip-box" title="The whole pass. Click a frame to open it."><img id="strip-img" alt=""></div></nav>
@@ -139,7 +139,7 @@
   <div id="filmstrip"></div>
 </div>
 <dialog id="settings">
-  <header><b>Settings</b><span class="seg" id="set-tabs"><button data-v="keys" title="Which key does what">Keys</button><button data-v="panels" title="What the window shows">Panels</button><button data-v="general" title="The step at start, the buttons of the scanner, reset">General</button></span><button id="set-close" data-icon="close" title="Close">Close</button></header>
+  <header><b>Settings</b><span class="seg" id="set-tabs"><button data-v="keys" title="Which key does what">Keys</button><button data-v="panels" title="What the window shows">Panels</button><button data-v="general" title="The scans folder, the step at start, the buttons of the scanner, reset">General</button></span><button id="set-close" data-icon="close" title="Close">Close</button></header>
   <div id="set-keys" class="set-page">
     <div id="set-keys-note" class="note"></div>
     <table><tbody id="set-keys-body"></tbody></table>
@@ -150,6 +150,9 @@
     <div class="row"><button id="set-panels-all" title="Tick every panel">Show all</button></div>
   </div>
   <div id="set-general" class="set-page">
+    <h3 title="Where the scanner's passes are written and where the list of scans comes from. The scans already made stay where they are">Scans folder</h3>
+    <div id="set-scans-path" class="note"></div>
+    <div class="row"><button id="set-scans-choose" title="Choose another folder for the scans">Choose…</button><button id="set-scans-default" title="Back to the folder the program starts with" hidden>Default</button><button id="set-scans-show" title="Show the scans folder in the Finder">Show</button></div>
     <label class="field" title="The correction step the program starts with">Start step <select id="set-step"><option>2.5</option><option>5</option><option>10</option><option>20</option></select></label>
     <h3 title="They are read while a holder is loaded and nothing runs; the Eject button always ejects.">Scanner buttons</h3>
     <label class="field" title="What the Positive button of the scanner does">Positive <select id="sc-button-positive"><option value="none">Nothing</option><option value="preview">Preview</option><option value="scan">Scan</option><option value="eject">Eject</option></select></label>

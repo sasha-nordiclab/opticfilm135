@@ -21,6 +21,7 @@ import mmap
 import os
 import sys
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -57,6 +58,8 @@ def jpeg(rgb: np.ndarray, quality: int = 85) -> bytes:
 
 
 PREFS_FILE = "editor.json"  # in SCANS: the person's choices in the page
+SETTINGS_FILE: Path | None = None  # where the scans folder the person chose is kept (the Mac app sets it); None: not kept
+DEFAULT_SCANS: Path | None = None  # the scans folder when none was chosen (the Mac app's), for "Default"
 PREFS_LIMIT = 65536
 CUT_FILE = "cut.json"   # the frame windows the person set, beside pass.raw: {"windows": [[x0, x1, y0, y1], ...]} (frames.find_windows' tuples)
 MAX_FRAMES = 40
@@ -933,7 +936,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(scan_list())
         if parts[1:] == ["scans", "folder"] and method == "GET":
             scan_list()
-            return self.json({"path": folder_text(SCANS), "reveal": sys.platform == "darwin", "problem": LIST_PROBLEM})
+            return self.json({"path": folder_text(SCANS), "full": str(SCANS), "reveal": sys.platform == "darwin", "problem": LIST_PROBLEM,
+                              "default": folder_text(DEFAULT_SCANS) if DEFAULT_SCANS else None, "kept": SETTINGS_FILE is not None})
+        if parts[1:] == ["scans", "folder"] and method == "POST":
+            return self.scans_folder(self.body())
         if parts[1:] == ["reveal"] and method == "POST":
             return self.reveal(self.body())
         if parts[1:] == ["calibration"] and method == "GET":
@@ -1145,6 +1151,60 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             doc = {}
         return self.json(doc if isinstance(doc, dict) else {})
+
+    def scans_folder(self, body: dict):
+        """Another folder for the scans: body["path"], or "default" (DEFAULT_SCANS), or the folder the person picks in
+        the dialog of macOS. The editor's choices and the scanner's calibration go along when the new folder has none
+        of its own; the scans stay where they are. Kept in SETTINGS_FILE for the next start. Not while the scanner works."""
+        global SCANS
+        station = Handler.station
+        if station is not None and station.snapshot()["busy"]:
+            return self.json({"error": "The scanner is busy: choose the folder when it is done."}, 409)
+        if body.get("default"):
+            if DEFAULT_SCANS is None:
+                return self.json({"error": "no default folder here"}, 400)
+            folder = DEFAULT_SCANS
+        elif body.get("path"):
+            folder = Path(str(body["path"])).expanduser()
+        else:
+            if sys.platform != "darwin":
+                return self.json({"error": "Choosing a folder works on macOS only"}, 501)
+            done = subprocess.run(["osascript", "-e", 'POSIX path of (choose folder with prompt "Folder for the scans")'],
+                                  capture_output=True, text=True)
+            if done.returncode != 0 or not done.stdout.strip():
+                return self.json({"cancelled": True})
+            folder = Path(done.stdout.strip().rstrip("/") or "/")
+        if not folder.is_absolute():
+            return self.json({"error": "not a folder: " + str(folder)}, 400)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            probe = folder / ".optiscan-write-test"
+            probe.write_bytes(b"")
+            probe.unlink()
+        except OSError as e:
+            return self.json({"error": f"Cannot write into {folder_text(folder)}: {e.strerror or e}"}, 400)
+        folder = folder.resolve()
+        for name in (PREFS_FILE, scanner.CALIBRATION_FILE):  # the page's choices and the calibration go along
+            if (SCANS / name).is_file() and not (folder / name).exists():
+                try:
+                    shutil.copy2(SCANS / name, folder / name)
+                except OSError:
+                    pass
+        SCANS = scanner.SCANS = folder
+        if station is not None:
+            station.scans = folder
+        kept = False
+        if SETTINGS_FILE is not None:
+            try:
+                SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+                doc = json.loads(SETTINGS_FILE.read_text()) if SETTINGS_FILE.is_file() else {}
+                doc = doc if isinstance(doc, dict) else {}
+                doc["scans"] = str(folder)
+                SETTINGS_FILE.write_text(json.dumps(doc, indent=1))
+                kept = True
+            except (OSError, ValueError):
+                pass
+        return self.json({"path": folder_text(folder), "full": str(folder), "kept": kept})
 
     def reveal(self, body: dict | None = None):
         """Shows a folder in the Finder (macOS only): body["path"] (a scan, a folder of the export), else the scans folder."""

@@ -253,6 +253,34 @@ class Served(unittest.TestCase):
             self.assertEqual(self.j("/api/reveal", {"path": str(self.folder)})[0], 200)
             self.assertEqual(run.call_args[0][0], ["open", str(self.folder)])
 
+    def test_the_scans_folder_chosen_in_the_settings(self):
+        settings, default = self.dir / "support" / "settings.json", self.dir / "default"
+        for name, value in (("SETTINGS_FILE", settings), ("DEFAULT_SCANS", default)):
+            p = mock.patch.object(server, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        (self.scans / server.PREFS_FILE).write_text('{"step": 5}')
+        (self.scans / scanner.CALIBRATION_FILE).write_text("{}")
+        other = self.dir / "other disk" / "scans"
+        code, d = self.j("/api/scans/folder", {"path": str(other)})
+        self.assertEqual((code, d["full"], d["kept"]), (200, str(other.resolve()), True))
+        self.assertEqual((server.SCANS, scanner.SCANS, server.Handler.station.scans), (other.resolve(),) * 3)
+        self.assertEqual(json.loads((other / server.PREFS_FILE).read_text()), {"step": 5})  # the choices go along
+        self.assertTrue((other / scanner.CALIBRATION_FILE).is_file())
+        self.assertEqual(json.loads(settings.read_text()), {"scans": str(other.resolve())})  # kept for the next start
+        self.assertEqual(self.j("/api/scans/folder")[1]["full"], str(other.resolve()))
+        (other / server.PREFS_FILE).write_text('{"step": 20}')
+        self.j("/api/scans/folder", {"path": str(self.scans)})  # back: its own choices stay as they were
+        self.assertEqual(json.loads((self.scans / server.PREFS_FILE).read_text()), {"step": 5})
+        self.assertEqual(self.j("/api/scans/folder", {"default": True})[1]["full"], str(default.resolve()))
+        self.assertEqual(self.j("/api/scans/folder", {"path": "relative"})[0], 400)
+        with mock.patch.object(server.sys, "platform", "darwin"), mock.patch.object(server.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=1, stdout="")
+            self.assertEqual(self.j("/api/scans/folder", {}), (200, {"cancelled": True}))
+        with mock.patch.object(server.Handler.station, "snapshot", return_value={"busy": "scan"}):
+            self.assertEqual(self.j("/api/scans/folder", {"path": str(other)})[0], 409)
+        self.assertEqual(server.SCANS, default.resolve())
+
     def test_cut_through_the_api_and_back(self):
         self.j("/api/open", {"path": str(self.folder)})
         self.ready()

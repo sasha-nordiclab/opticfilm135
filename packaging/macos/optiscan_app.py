@@ -4,7 +4,9 @@ free local port and a window of its own (pywebview) that shows it.
 Built by packaging/macos/build.sh with PyInstaller. Nothing is sent to the
 scanner until Connect is pressed in the window.
 
-Scans are kept in ~/Pictures/OptiScan (OPTISCAN_SCANS names another folder).
+Scans are kept in ~/Pictures/OptiScan, or in the folder chosen in the
+editor's settings (kept in ~/Library/Application Support/OptiScan 135/
+settings.json); OPTISCAN_SCANS names another folder over both.
 OPTISCAN_SELFTEST=<scan name> opens that scan (or the newest), runs the page's
 shader check, prints its result and quits.
 """
@@ -32,10 +34,26 @@ from optiscan import moves, usbio  # noqa: E402
 NAME = "OptiScan 135"
 
 
+DEFAULT_SCANS = Path.home() / "Pictures" / "OptiScan"
+SETTINGS = Path.home() / "Library" / "Application Support" / NAME / "settings.json"
+
+
 def scans_folder() -> Path:
-    folder = Path(os.environ.get("OPTISCAN_SCANS") or Path.home() / "Pictures" / "OptiScan")
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder
+    """OPTISCAN_SCANS, else the folder chosen in the settings (if it can be made), else ~/Pictures/OptiScan."""
+    chosen = None
+    try:
+        chosen = json.loads(SETTINGS.read_text()).get("scans")
+    except (OSError, ValueError, AttributeError):
+        pass
+    for folder in (os.environ.get("OPTISCAN_SCANS"), chosen, DEFAULT_SCANS):
+        if not folder:
+            continue
+        try:
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            return Path(folder)
+        except OSError:  # a disk that is not there now: the next one
+            continue
+    return DEFAULT_SCANS
 
 
 def free_port() -> int:
@@ -53,6 +71,7 @@ def serve() -> tuple[ThreadingHTTPServer, str]:
             usbio._LIBUSB_CANDIDATES = (str(bundled), *usbio._LIBUSB_CANDIDATES)
     scans = scans_folder()
     server.SCANS = scanner.SCANS = scans
+    server.SETTINGS_FILE, server.DEFAULT_SCANS = SETTINGS, DEFAULT_SCANS
     moves.select = moves.DEFAULT  # fast holder moves in eighth steps, as the commands make them
     server.Handler.station = scanner.Station(scans=scans)
     httpd = ThreadingHTTPServer(("127.0.0.1", free_port()), server.Handler)
