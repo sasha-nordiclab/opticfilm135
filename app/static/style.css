@@ -240,12 +240,12 @@ body:has(#tabs) #app.bare { height: 100vh; }
 .field select { min-width: 96px; }
 .row button { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* The Scan tab's panel: the scanner step by step, or "More" (the quality of the scan, the calibration) */
+/* The Scan tab's panel: the scanner step by step with the quality of the scan (the sensor's fill per frame), or "More" (the calibration) */
 #side-tabs { display: none; margin: 8px 10px 0; }
 #app.tab-scan #side-tabs { display: flex; }
 #side-tabs button { flex: 1; }
-#app.tab-scan:not(.side-more) :is(#quality, #calibration) { display: none !important; }
-#app.tab-scan.side-more :is(#scanner, #scans) { display: none !important; }
+#app.tab-scan:not(.side-more) #calibration { display: none !important; }
+#app.tab-scan.side-more :is(#scanner, #scans, #quality) { display: none !important; }
 #scanner h3.step { margin-top: 12px; color: #cfcfcf; }
 #sc-where a { color: #ed6b21; text-decoration: none; }
 #sc-next { margin: 6px 0; padding: 2px 8px; border: 1px solid #ed6b21; border-radius: 5px; background: #33291f; }

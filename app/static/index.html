@@ -14,7 +14,7 @@
 <iframe id="dust-tab" title="Dust and scratches" hidden></iframe>
 <div id="app" class="tab-scan">
   <aside id="controls">
-    <div id="side-tabs" class="seg" title="The scanner step by step, or the rest: the quality of the scan, the calibration"><button data-v="scanner" title="The scanner, from top to bottom in the order of the work">Scanner</button><button data-v="more" title="The quality of the scan and the calibration">More</button></div>
+    <div id="side-tabs" class="seg" title="The scanner step by step with the quality of the scan, or the calibration"><button data-v="scanner" title="The scanner, from top to bottom in the order of the work, and how full the sensor is in every frame">Scanner</button><button data-v="more" title="The calibration of the sensor">More</button></div>
     <section id="scanner">
       <h2>Scanner</h2>
       <h3 class="step" title="1. The scanner on, the holder in">1 · Connect</h3>
@@ -40,15 +40,15 @@
         <div class="row"><button id="sc-frames-go" title="Scan the chosen frames, each with its exposure: one calibration, then frames next to each other in one run forward. They are added to the last scan of frames of this film; the frames scanned before stay. The holder stays inside after the preview; this starts from there">Scan these frames</button></div>
       </div>
     </section>
-    <section id="scans">
-      <h2>Scans</h2>
-      <div class="row tools"><select id="scan-list" title="The scans in the folder, newest first"></select><button id="open-scan" data-icon="open" title="Open the chosen scan">Open</button><button id="open-folder" data-icon="folder" title="Open a folder with a pass.raw from anywhere">Open folder</button><button id="reveal-scans" data-icon="reveal" title="Show the folder of the scans in the Finder">Show in Finder</button></div>
-      <div id="scan-folder" class="note" title="Where the scans are kept"></div>
-    </section>
     <section id="quality">
       <h2>Scan quality</h2>
       <div id="q-sharp" class="note" title="How sharp this frame is, measured from the grain"></div>
       <div id="q-sets" title="Every frame of the scan on the scale of the sensor: red, green and blue, from the densest to the thinnest film of the frame. Click a set to choose its frame; hold the pointer over it for its figures"></div>
+    </section>
+    <section id="scans">
+      <h2>Scans</h2>
+      <div class="row tools"><select id="scan-list" title="The scans in the folder, newest first"></select><button id="open-scan" data-icon="open" title="Open the chosen scan">Open</button><button id="open-folder" data-icon="folder" title="Open a folder with a pass.raw from anywhere">Open folder</button><button id="reveal-scans" data-icon="reveal" title="Show the folder of the scans in the Finder">Show in Finder</button></div>
+      <div id="scan-folder" class="note" title="Where the scans are kept"></div>
     </section>
     <section id="calibration">
       <h2>Calibration</h2>
