@@ -3228,6 +3228,15 @@ run of 20:31 above went through three such steps down (3.4 to 3.3, 3.3 to
 3.2, 3.4 to 3.3 at 3600 too). What in the chip needs it is not known: a line
 counter that a shorter period comes in above is a guess.
 
+2026-12-10 21:22, frames 2 and 3 at 3600 with OptiScan from the editor
+(`~/Pictures/OptiScan/20261210-212223`): three runs of two passes, 3.4 and
+3.3, then 5.7 and 5.5, then 12 and 11.9, each run from a fast move and home by
+the chip; 22 min 35 s from the start of the calibration to the last line. All
+six passes gave their lines: three steps down within a run and two steps up
+from the run before. The editor joined the three passes of each frame; its
+noise against the first pass alone, red, green, blue: frame 2 0.75, 0.76,
+0.73; frame 3 0.84, 0.88, 0.93.
+
 ### The start-up move again: an inch at a time (written 2026-12-10, run on the scanner that evening)
 
 A pass that stops on its way (2026-12-10, three times: the pass after one at
