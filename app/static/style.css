@@ -219,3 +219,11 @@ body:has(#tabs) #app.bare { height: 100vh; }
 #sc-frames-go { flex: 1; }
 .field select { min-width: 96px; }
 .row button { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* The Scan tab's panel: the scanner step by step, or "More" (the quality of the scan, the calibration) */
+#side-tabs { display: none; margin: 8px 10px 0; }
+#app.tab-scan #side-tabs { display: flex; }
+#side-tabs button { flex: 1; }
+#app.tab-scan:not(.side-more) :is(#quality, #calibration) { display: none !important; }
+#app.tab-scan.side-more :is(#scanner, #scans) { display: none !important; }
+#scanner h3.step { margin-top: 12px; color: #cfcfcf; }

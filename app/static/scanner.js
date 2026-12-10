@@ -163,7 +163,7 @@ function emptyTable() {
   const list = $("sc-frame-list");
   list.innerHTML = HEAD + Array.from({ length: 6 }, (_, i) => `<div class="frame-row out empty"><input type="checkbox" class="on" disabled><button class="pick" disabled>${i + 1}</button>`
     + `<input type="number" class="exp" disabled placeholder="–"><label class="os"><input type="checkbox" class="colours" disabled data-none="1"></label><span class="time">–</span><button class="one" disabled>&#9654;</button></div>`).join("");
-  $("sc-frames").querySelector("h3").textContent = "Frame by frame";
+  $("sc-frames").querySelector("h3").textContent = "4 · Frame by frame";
   $("sc-frames-note").textContent = "Preview finds the frames.";
   for (const id of ["sc-frames-go", "sc-frames-best", "sc-frames-colours"]) $(id).disabled = true;
   if (sentPicks !== "{}") { sentPicks = "{}"; window.dispatchEvent(new CustomEvent("optiscan:exposures", { detail: {} })); }
@@ -194,7 +194,7 @@ async function loadPlan() {
   restorePicks();
   job.done = new Set();  // a new plan: the marks of the job before do not belong to it
   markFrames(null);
-  $("sc-frames").querySelector("h3").textContent = plan.kept ? `Frames (preview ${plan.name.slice(9, 11)}:${plan.name.slice(11, 13)})` : "Frame by frame";
+  $("sc-frames").querySelector("h3").textContent = plan.kept ? `4 · Frames (preview ${plan.name.slice(9, 11)}:${plan.name.slice(11, 13)})` : "4 · Frame by frame";
   framesNote();
 }
 emptyTable();
@@ -660,3 +660,17 @@ function redrawLive() {
 // ---------- start: one look at what the server stored; no scanner access ----------
 loadList().catch(() => {});
 get("/api/scanner").then(({ data }) => { apply(data); schedule(false); }).catch(() => {});
+
+// The panel of the Scan tab: the scanner step by step, or the rest ("More"); kept between starts.
+{
+  const SIDE = "optiscan-side", seg = document.getElementById("side-tabs");
+  const set = (v) => {
+    document.getElementById("app").classList.toggle("side-more", v === "more");
+    for (const b of seg.querySelectorAll("button")) b.classList.toggle("on", b.dataset.v === v);
+    try { localStorage.setItem(SIDE, v); } catch (e) {}
+  };
+  seg.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) set(b.dataset.v); });
+  let v = "scanner";
+  try { v = localStorage.getItem(SIDE) || v; } catch (e) {}
+  set(v);
+}

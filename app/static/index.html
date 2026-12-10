@@ -12,29 +12,34 @@
 <iframe id="dust-tab" title="Dust and scratches" hidden></iframe>
 <div id="app" class="tab-scan">
   <aside id="controls">
-    <section id="scans">
-      <h2>Scans</h2>
-      <div class="row tools"><select id="scan-list" title="The scans in the folder, newest first"></select><button id="open-scan" data-icon="open" title="Open the chosen scan">Open</button><button id="open-folder" data-icon="folder" title="Open a folder with a pass.raw from anywhere">Open folder</button><button id="reveal-scans" data-icon="reveal" title="Show the folder of the scans in the Finder">Show in Finder</button></div>
-      <div id="scan-folder" class="note" title="Where the scans are kept"></div>
-    </section>
+    <div id="side-tabs" class="seg" title="The scanner step by step, or the rest: the quality of the scan, the calibration"><button data-v="scanner" title="The scanner, from top to bottom in the order of the work">Scanner</button><button data-v="more" title="The quality of the scan and the calibration">More</button></div>
     <section id="scanner">
       <h2>Scanner</h2>
+      <h3 class="step" title="1. The scanner on, the holder in">1 · Connect</h3>
       <div id="sc-status" class="text" title="What the scanner reports now"></div>
       <div id="sc-progress" class="note" title="Lines read of the pass"></div>
       <div id="sc-activity" title="What the scanner is doing now"></div>
+      <div class="row"><button id="sc-connect" title="Connect: starts the scanner and waits for the holder to be pushed in">Connect</button><button id="sc-eject" title="Eject the holder. While a pass runs: stops it, and the holder comes out. The Eject button on the scanner does the same">Eject</button></div>
+      <h3 class="step" title="2. How the next pass is made">2 · Settings</h3>
       <label class="field" title="Lines per inch along the film. 1200: a third of the lines, about 1.5 minutes. 1800: half, about 2 minutes. Below 3600 the exposure is 1 and the width 5184.">Resolution <select id="sc-dpi"><option value="1200">1200 dpi</option><option value="1800">1800 dpi</option><option value="3600" selected>3600 dpi</option><option value="7200">7200 dpi</option></select></label>
       <label class="field" title="How long each line gathers light, in units of the vendor's exposure: longer is less noise and a slower pass">Exposure <select id="sc-exposure"><option>1</option><option selected>2</option><option>3</option></select></label>
       <label class="field" title="Pixels across the film: 5184 is the vendor's width, 10368 reads both rows of the sensor">Sensor <select id="sc-width"><option value="2" selected>5184 px</option><option value="1">10368 px</option></select></label>
       <label class="field" title="Which side of the film faces down in the holder; the other side turns the picture over">Emulsion <select id="sc-side"><option value="down">Down</option><option value="up" selected>Up</option></select></label>
       <div class="field" title="Black and white film: the pictures are shown without colour and the colour corrections are put away">Film <span class="seg" id="film"><button data-v="colour" data-act="bw" title="Colour film">Colour</button><button data-v="bw" data-act="bw" title="Black and white film: no colour in the pictures, no colour correction">B&amp;W</button></span></div>
-      <div class="row"><button id="sc-connect" data-icon="connect" title="Connect: starts the scanner and waits for the holder to be pushed in">Connect</button><button id="sc-preview" data-icon="preview" title="Preview: a quick pass at 300 dpi, about 20 seconds; the holder stays inside for the scan. Once the frames are found, Preview passes over each ticked frame at its exposure and OptiScan (Alt+click: the first pass again, frames found anew)">Preview</button><button id="sc-scan" data-icon="scan" title="Scan with the options above">Scan</button><button id="sc-cancel" data-icon="stop" title="Cancel what is running; the holder goes home">Cancel</button><button id="sc-eject" data-icon="eject" title="Eject the holder. While a pass runs: stops it, and the holder comes out. The Eject button on the scanner does the same">Eject</button></div>
+      <h3 class="step" title="3. A quick preview finds the frames; then the scan">3 · Preview and scan</h3>
+      <div class="row"><button id="sc-preview" title="Preview: a quick pass at 300 dpi, about 20 seconds; the holder stays inside for the scan. Once the frames are found, Preview passes over each ticked frame at its exposure and OptiScan (Alt+click: the first pass again, frames found anew)">Preview</button><button id="sc-scan" title="Scan with the options above">Scan</button><button id="sc-cancel" title="Cancel what is running; the holder goes home">Cancel</button></div>
       <div id="sc-frames">
-        <h3 title="The frames the preview found. Each is scanned by a pass of its own at 3600 dpi and 5184 pixels, with the exposure set here">Frame by frame</h3>
+        <h3 class="step" title="4. The frames the preview found. Each is scanned by a pass of its own at 3600 dpi and 5184 pixels, with the exposure set here">4 · Frame by frame</h3>
         <div class="row"><button id="sc-frames-best" title="Put back the exposure the preview advises for every frame: the longest its film takes without cutting any colour off">Optimal</button><button id="sc-frames-colours" title="OptiScan for every frame, or for none">OptiScan all</button></div>
         <div id="sc-frame-list"></div>
         <div id="sc-frames-note" class="note"></div>
         <div class="row"><button id="sc-frames-go" title="Scan the chosen frames one by one, each with its exposure: one calibration, then a pass over each frame alone. The holder stays inside after the preview; this starts from there">Scan these frames</button></div>
       </div>
+    </section>
+    <section id="scans">
+      <h2>Scans</h2>
+      <div class="row tools"><select id="scan-list" title="The scans in the folder, newest first"></select><button id="open-scan" data-icon="open" title="Open the chosen scan">Open</button><button id="open-folder" data-icon="folder" title="Open a folder with a pass.raw from anywhere">Open folder</button><button id="reveal-scans" data-icon="reveal" title="Show the folder of the scans in the Finder">Show in Finder</button></div>
+      <div id="scan-folder" class="note" title="Where the scans are kept"></div>
     </section>
     <section id="quality">
       <h2>Scan quality</h2>
