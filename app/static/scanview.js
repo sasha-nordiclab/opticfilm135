@@ -64,6 +64,9 @@ let rect = { left: 0, top: 0, width: 1, height: 1 }, at = { x: 0, y: 0, w: 1, h:
 let frames = [], frameNow = 0;     // the boxes of the frames, as shares of the pass
 let loupeOn = pref("scanview-loupe", true) !== false, mag = MAGS.includes(pref("scanview-loupe-mag")) ? pref("scanview-loupe-mag") : 1;
 let kept = null;
+// jobAt: a scan of frames, where along the pass its first frame starts (a share of the pass, from the first row the
+// scanner reads); goAt: that place, to bring into view once the scan opens.
+let jobAt = null, goAt = null;
 let sensor = null, pointer = null, drag = null, navDrag = null, raf = 0, clickZoomed = 0, follow = true;
 
 // Lines of the pass between two rows of the scanner's fine picture (app/scanner.py, fine_step), and of the raw
@@ -85,6 +88,8 @@ function findSource() {
   if (next?.key !== src?.key) {
     dropTiles();
     let was = src;
+    if (src?.live && next && !next.live && jobAt !== null) goAt = jobAt;  // a scan of frames done: its first frame comes into view
+    if (next?.live && !src?.live) jobAt = null;
     if (!was) try { was = JSON.parse(sessionStorage.getItem(VIEW_KEY)); } catch (e) {}  // the page opened again (another scan opened)
     if (src) kept = { key: src.key, mode, cx, cy };  // the same pass back (the window was another for a while): the view as it was left
     src = next;
@@ -150,7 +155,13 @@ function measure() {
   rect = { left: r.left, top: r.top, width: Math.max(1, r.width), height: Math.max(1, r.height) };
   const bw = box.clientWidth, bh = box.clientHeight;
   frames = src && !src.live && bw && bh ? wins().filter((w) => w.offsetWidth).map((w) => ({ n: +w.dataset.n, on: w.classList.contains("on"), x: w.offsetLeft / bw, y: w.offsetTop / bh, w: w.offsetWidth / bw, h: w.offsetHeight / bh })) : [];
+  if (goAt !== null && frames.length) {
+    const f = frames.find((q) => goAt >= q.y - 0.01 && goAt <= q.y + q.h) || frames.find((q) => q.y >= goAt) || frames[frames.length - 1];
+    goAt = null;
+    cx = f.x + f.w / 2; cy = f.y + f.h / 2;
+  }
 }
+
 const widthZoom = () => rect.width / span().P * (src.kp / src.kl);  // square pixels of the base picture: a line as large as kp / kl pixels
 const wholeZoom = () => Math.max(1e-4, Math.min(widthZoom(), (rect.height - TOP - MARGIN) / span().L));
 const scale = () => (mode === "width" ? widthZoom() : mode === "whole" ? wholeZoom() : mode);
@@ -441,6 +452,7 @@ window.addEventListener("optiscan:snapshot", (e) => {
 window.addEventListener("optiscan:sensor", (e) => {  // scanner.js: the row of the live picture the scanner reads now
   const d = e.detail || {}, was = sensor;
   sensor = d.on ? { row: d.row, dim: !!d.dim } : null;
+  if (src?.live && sensor && !sensor.dim && sensor.row > 0 && snapPass?.frames_total && jobAt === null) jobAt = sensor.row / src.H;
   if (src?.live && shown() && (sensor || was)) draw();
 });
 window.addEventListener("optiscan:pass-start", () => { passes += 1; rows = 0; if (src?.live) findSource(); });

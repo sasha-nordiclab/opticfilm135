@@ -24,6 +24,17 @@ def dy_true(j):
 
 
 @unittest.skipIf(np is None, "numpy is not installed")
+class RobustLineTest(unittest.TestCase):
+    def test_points_on_the_line_exactly(self):
+        # two equal passes (the simulation replays one pass for all): every block lies on the line, the spread is 0
+        x = np.linspace(100.0, 40000.0, 200)
+        a, b, sd = merge.robust_line(x, 2.0 * x + 5.0)
+        self.assertAlmostEqual(a, 2.0, places=6)
+        self.assertAlmostEqual(b, 5.0, places=3)
+        self.assertLess(sd, 1e-6)
+
+
+@unittest.skipIf(np is None, "numpy is not installed")
 class MergeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -27,13 +27,13 @@
       <label class="field" title="Which side of the film faces down in the holder; the other side turns the picture over">Emulsion <select id="sc-side"><option value="down">Down</option><option value="up" selected>Up</option></select></label>
       <div class="field" title="Black and white film: the pictures are shown without colour and the colour corrections are put away">Film <span class="seg" id="film"><button data-v="colour" data-act="bw" title="Colour film">Colour</button><button data-v="bw" data-act="bw" title="Black and white film: no colour in the pictures, no colour correction">B&amp;W</button></span></div>
       <h3 class="step" title="3. A quick preview finds the frames; then the scan">3 · Preview and scan</h3>
-      <div class="row"><button id="sc-preview" title="Preview: a quick pass at 300 dpi, about 20 seconds; the holder stays inside for the scan. Once the frames are found, Preview passes over each ticked frame at its exposure and OptiScan (Alt+click: the first pass again, frames found anew)">Preview</button><button id="sc-scan" title="Scan with the options above">Scan</button><button id="sc-cancel" title="Cancel what is running; the holder goes home">Cancel</button></div>
+      <div class="row"><button id="sc-preview" title="Preview: a quick pass at 300 dpi, about 20 seconds; the holder stays inside for the scan. Once the frames are found, Preview passes over each ticked frame at its exposure and OptiScan (Alt+click: the first pass again, frames found anew)">Preview</button><button id="sc-scan" title="Scan with the options above">Scan</button><button id="sc-cancel" title="Cancel what is running: a pass stops, the holder goes home and comes out (switch the scanner off and on before the next start)">Cancel</button></div>
       <div id="sc-frames">
-        <h3 class="step" title="4. The frames the preview found. Each is scanned by a pass of its own at 3600 dpi and 5184 pixels, with the exposure set here">4 · Frame by frame</h3>
+        <h3 class="step" title="4. The frames the preview found. Each is scanned at 3600 dpi with the exposure set here; frames next to each other go in one run forward, each pass starting where the one before stopped">4 · Frame by frame</h3>
         <div class="row"><button id="sc-frames-best" title="Put back the exposure the preview advises for every frame: the longest its film takes without cutting any colour off">Optimal</button><button id="sc-frames-colours" title="OptiScan for every frame, or for none">OptiScan all</button></div>
         <div id="sc-frame-list"></div>
         <div id="sc-frames-note" class="note"></div>
-        <div class="row"><button id="sc-frames-go" title="Scan the chosen frames one by one, each with its exposure: one calibration, then a pass over each frame alone. The holder stays inside after the preview; this starts from there">Scan these frames</button></div>
+        <div class="row"><button id="sc-frames-go" title="Scan the chosen frames, each with its exposure: one calibration, then frames next to each other in one run forward. They are added to the last scan of frames of this film; the frames scanned before stay. The holder stays inside after the preview; this starts from there">Scan these frames</button></div>
       </div>
     </section>
     <section id="scans">

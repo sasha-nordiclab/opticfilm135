@@ -185,7 +185,7 @@ async function loadPlan() {
       + `<input type="number" class="exp" min="1" max="8" step="0.1" value="${f.advised}" title="Exposure of frame ${f.number}, 1 to 8, tenths allowed. The preview advises ${f.advised}: the longest its film takes in all three colours (red ${f.limits[0]}, green ${f.limits[1]}, blue ${f.limits[2]})">`
       + `<label class="os" title="OptiScan: after the pass at this exposure, ${more.length ? `pass the frame again at ${more.join(" and ")} for green and blue` : "nothing more: no colour of this frame takes a longer pass"}, and join the passes"><input type="checkbox" class="colours"${more.length ? "" : ' disabled data-none="1"'}></label>`
       + `<span class="time"></span>`
-      + `<button class="one" title="Scan frame ${f.number} alone, now, with the exposure and OptiScan of this row: a new scan with this frame only">&#9654;</button>`;
+      + `<button class="one" title="Scan frame ${f.number} alone, now, with the exposure and OptiScan of this row: added to the last scan of frames of this film, the frames scanned before stay">&#9654;</button>`;
     for (const input of row.querySelectorAll("input")) input.oninput = () => { framesNote(); keepPicks(); };
     row.querySelector(".pick").onclick = () => document.querySelector(`#strip-box .win[data-n="${f.number}"]`)?.click();
     row.querySelector(".one").onclick = () => scanFrames(f.number);

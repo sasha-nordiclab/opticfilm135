@@ -245,6 +245,8 @@ def robust_line(x: np.ndarray, y: np.ndarray) -> tuple:
         a, b = np.polyfit(x[keep], y[keep], 1)
         r = y - (a * x + b)
         sd = 1.4826 * np.median(np.abs(r[keep] - np.median(r[keep])))
+        if sd == 0:  # the line goes through the points it kept exactly (equal passes): nothing to throw out
+            break
         new = np.abs(r) < 3 * sd
         if (new == keep).all():
             break
