@@ -6,8 +6,9 @@
 // to one pixel of the screen; in a scan at 3600 dpi that is one pixel of the sensor). Moved by dragging (the hand),
 // the wheel, the arrow keys and the rectangle in the column; choosing a frame goes to its place in the pass.
 // The two base pictures hold one line and pixel in ten of a scan at 3600 dpi; over them lie tiles of the pass at
-// full resolution (/api/raw/crop.jpg), asked for when the view has rested, kept while they are near. Below 100 % a
-// loupe by the pointer (over the large picture or over the column) shows the place under it at 100 %, from the
+// full resolution (/api/raw/crop.jpg), asked for when the view has rested, kept while they are near. A loupe by
+// the pointer over the large picture shows the place under it at 100 % (closer where the picture is that large
+// already), from the
 // same tiles. Where the server has no such crops everything works on the base picture, soft.
 // Its contacts with the rest of the page: the boxes of the frames in #strip-box (where the frames are, which is
 // chosen; a frame is chosen by clicking its box, as everywhere), the class of #app (which window is shown, black
@@ -63,7 +64,7 @@ let rect = { left: 0, top: 0, width: 1, height: 1 }, at = { x: 0, y: 0, w: 1, h:
 let frames = [], frameNow = 0;     // the boxes of the frames, as shares of the pass
 let loupeOn = pref("scanview-loupe", true) !== false, mag = MAGS.includes(pref("scanview-loupe-mag")) ? pref("scanview-loupe-mag") : 1;
 let kept = null;
-let pointer = null, column = null, drag = null, navDrag = null, raf = 0, clickZoomed = 0, follow = true;
+let pointer = null, drag = null, navDrag = null, raf = 0, clickZoomed = 0, follow = true;
 
 // Lines of the pass between two rows of the scanner's fine picture (app/scanner.py, fine_step), and of the raw
 // picture of an open scan (app/server.py, table_jpg): the same.
@@ -125,7 +126,7 @@ function describe() {
   $("sv-name").title = `${HEAD}Its size: ${src.pixels} pixels of the sensor across, ${src.total || src.lines} lines along the film, ${src.dpi} lines per inch.${less}`;
   view.title = HEAD + HANDS + less;
   delete view.dataset.tip;
-  $("sv-loupe-on").title = `Loupe: below 100 % a window by the pointer shows the place under it at full size, one line of the pass to one pixel of the screen; it works over the narrow pass on the left too. Alt and the wheel change it to 200 and 400 %. A click goes there in the large picture.${less}`;
+  $("sv-loupe-on").title = `Loupe: a window by the pointer over the large picture shows the place under it at full size, one line of the pass to one pixel of the screen, and closer when the picture itself is that large already. Alt and the wheel change it to 200 and 400 %. A click below 100 % goes there at full size.${less}`;
 }
 view.title = HEAD + HANDS;
 
@@ -290,7 +291,7 @@ function tilesOver(step, p0, l0, p1, l1, first) {
 function loupeTiles() {
   const p = loupePlace();
   if (!p || !sharper()) return [];
-  const d = (LOUPE * dpr()) / mag, dp = d * (src.kp / src.kl);
+  const d = (LOUPE * dpr()) / loupeMag(), dp = d * (src.kp / src.kl);
   return tilesOver(1, p.P - dp / 2, p.L - d / 2, p.P + dp / 2, p.L + d / 2, true);
 }
 // What the view and the loupe need now; what is in flight for neither is given up.
@@ -374,14 +375,17 @@ function note() {
 }
 
 // ---------- the loupe ----------
-// The place of the pass the loupe shows: under the pointer in the large picture (below full size), or under the
-// pointer in the column.
+// The place of the pass the loupe shows: under the pointer in the large picture. It is not shown over the column.
+// How close it looks: the chosen size, or closer by twos until it is about twice as close as the large picture is.
+function loupeMag() {
+  let m = mag;
+  while (m * 100 < percent() * 1.9 && m < 32) m *= 2;
+  return m;
+}
 function loupePlace() {
   if (!loupeOn || !src || drag || navDrag) return null;
-  const s = span();
-  if (column) return { P: column.u * s.P, L: column.v * s.L, side: true };
-  const p = pointer;
-  if (!p || percent() >= 99.5 || p.x < at.x || p.y < at.y || p.x >= at.x + at.w || p.y >= at.y + at.h) return null;
+  const s = span(), p = pointer;
+  if (!p || p.x < at.x || p.y < at.y || p.x >= at.x + at.w || p.y >= at.y + at.h) return null;
   return { P: ((p.x - at.x) / at.w) * s.P, L: ((p.y - at.y) / at.h) * s.L };
 }
 function paintLoupe() {
@@ -392,21 +396,14 @@ function paintLoupe() {
   if (glass.width !== d) glass.width = glass.height = d;
   glassCtx.fillStyle = "#222";
   glassCtx.fillRect(0, 0, d, d);
-  const sy = mag, sx = mag * (src.kl / src.kp);  // one line of the pass to `mag` pixels of the screen
+  const m = loupeMag(), sy = m, sx = m * (src.kl / src.kp);  // one line of the pass to `m` pixels of the screen
   render(glassCtx, Math.round(d / 2 - p.P * sx), Math.round(d / 2 - p.L * sy), sx, sy, d, d, true);
   const few = src.dpi < 1000, wait = sharper() && loupeTiles().some((j) => !tiles.has(j.key) && !(missing.get(j.key) > performance.now()));
-  loupe.lastChild.textContent = `${mag * 100} %${wait ? " · loading…" : src.kl > 1 && !loupeTiles().some((j) => tiles.has(j.key)) ? " · soft" : ""}${few ? " · preview, no grain" : ""}`;
+  loupe.lastChild.textContent = `${m * 100} %${wait ? " · loading…" : src.kl > 1 && !loupeTiles().some((j) => tiles.has(j.key)) ? " · soft" : ""}${few ? " · preview, no grain" : ""}`;
   loupe.classList.toggle("wait", wait);
-  let x, y;
-  if (p.side) {  // beside the column, below the pointer (clear of the page's hint by it), or above where there is no room
-    x = 6; y = column.y - rect.top + 50;
-    if (y + LOUPE > rect.height - 4) y = column.y - rect.top - LOUPE - 8;
-  }
-  else {  // by the pointer, on the side where there is room
-    x = pointer.x + 22; y = pointer.y + 22;
-    if (x + LOUPE > rect.width - 4) x = pointer.x - 22 - LOUPE;
-    if (y + LOUPE > rect.height - 4) y = pointer.y - 22 - LOUPE;
-  }
+  let x = pointer.x + 22, y = pointer.y + 22;  // by the pointer, on the side where there is room
+  if (x + LOUPE > rect.width - 4) x = pointer.x - 22 - LOUPE;
+  if (y + LOUPE > rect.height - 4) y = pointer.y - 22 - LOUPE;
   loupe.style.transform = `translate(${Math.round(within(x, 4, Math.max(4, rect.width - LOUPE - 6)))}px, ${Math.round(within(y, 4, Math.max(4, rect.height - LOUPE - 6)))}px)`;
 }
 function setLoupe(on) {
@@ -454,7 +451,7 @@ view.addEventListener("pointermove", (e) => {
     return;
   }
   draw();
-  if (loupeOn && src && percent() < 99.5) rest(60);
+  if (loupeOn && src) rest(60);
 });
 function drop(e) {
   if (!drag) return;
@@ -498,7 +495,6 @@ view.addEventListener("gestureend", (e) => e.preventDefault());
 
 // The column: the rectangle marks the part in view. Dragging it, or anywhere in the column, moves the large picture;
 // a click beside the frames goes there; a click on a frame chooses it (the page's own) and goes to its place.
-// Pointing at the column shows that place in the loupe.
 function navTo(e) {
   const r = box.getBoundingClientRect();
   loose();
@@ -524,13 +520,10 @@ box.addEventListener("pointerdown", (e) => {
 });
 box.addEventListener("pointermove", (e) => {
   if (!shown()) return;
-  const r = box.getBoundingClientRect();
-  column = { u: (e.clientX - r.left) / r.width, v: (e.clientY - r.top) / r.height, y: e.clientY };
   if (navDown && !navDrag && e.pointerId === navDown.id && Math.hypot(e.clientX - navDown.x, e.clientY - navDown.y) >= 4) { navDown = null; navStart(e, false); }
   if (navDrag) navTo(e);
-  else { draw(); rest(60); }
 });
-box.addEventListener("pointerleave", () => { column = null; navDown = null; draw(); });
+box.addEventListener("pointerleave", () => { navDown = null; });
 const navDrop = () => { navDrag = null; navDown = null; patch.classList.remove("held"); draw(); };
 box.addEventListener("pointerup", navDrop);
 box.addEventListener("pointercancel", navDrop);
