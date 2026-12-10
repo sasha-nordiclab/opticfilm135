@@ -205,7 +205,7 @@ function step(by) {
   all[now < 0 ? 0 : now + by]?.click();  // the page's own way of choosing a frame
 }
 
-// ---------- the picture: the base, the tiles over it, the outlines of the frames ----------
+// ---------- the picture: the base and the tiles over it (no boxes of the frames: those are the Cut table's) ----------
 // Draws the pass into a canvas: pixel P and line L of the pass at (ox + P * sx, oy + L * sy), device pixels.
 function render(c, ox, oy, sx, sy, cw, ch, exact) {
   const s = span(), bx = sx * src.kp, by = sy * src.kl;  // device pixels per pixel of the base picture
@@ -241,22 +241,6 @@ function paint() {
   ctx.fillRect(0, 0, cw, ch);
   const ox = at.x * k, oy = at.y * k, sx = (at.w * k) / s.P, sy = (at.h * k) / s.L;
   render(ctx, ox, oy, sx, sy, cw, ch, true);
-  // where the frames are: thin outlines with their numbers, the chosen one in the accent
-  ctx.lineWidth = 1;
-  ctx.font = `${11 * k}px -apple-system, "Helvetica Neue", sans-serif`;
-  ctx.textBaseline = "top";
-  for (const f of frames) {
-    const x = Math.round(ox + f.x * at.w * k) + 0.5, y = Math.round(oy + f.y * at.h * k) + 0.5, w = Math.round(f.w * at.w * k), h = Math.round(f.h * at.h * k);
-    if (y + h < 0 || y > ch || w < 24 * k) continue;
-    ctx.strokeStyle = f.on ? "rgba(237, 107, 33, .75)" : "rgba(255, 255, 255, .3)";
-    ctx.strokeRect(x, y, w, h);
-    const ty = Math.min(Math.max(y + 3 * k, (TOP + 2) * k), y + h - 15 * k);  // the number stays in view while its frame is
-    if (ty < y) continue;
-    ctx.fillStyle = "rgba(0, 0, 0, .55)";
-    ctx.fillText(f.n, x + 5 * k + 1, ty + 1);
-    ctx.fillStyle = f.on ? "#ed6b21" : "rgba(235, 235, 235, .8)";
-    ctx.fillText(f.n, x + 5 * k, ty);
-  }
   // where the scanner reads now: a line across the pass, grey while the holder moves
   if (src.live && sensor) {
     const y = Math.round(oy + (sensor.row / src.H) * at.h * k), x0 = Math.max(0, ox), x1 = Math.min(cw, ox + at.w * k), t = Math.max(2, Math.round(2 * k));
@@ -409,8 +393,8 @@ function paintLoupe() {
   glassCtx.fillRect(0, 0, d, d);
   const m = loupeMag(), sy = m, sx = m * (src.kl / src.kp);  // one line of the pass to `m` pixels of the screen
   render(glassCtx, Math.round(d / 2 - p.P * sx), Math.round(d / 2 - p.L * sy), sx, sy, d, d, true);
-  const few = src.dpi < 1000, wait = sharper() && loupeTiles().some((j) => !tiles.has(j.key) && !(missing.get(j.key) > performance.now()));
-  loupe.lastChild.textContent = `${m * 100} %${wait ? " · loading…" : src.kl > 1 && !loupeTiles().some((j) => tiles.has(j.key)) ? " · soft" : ""}${few ? " · preview, no grain" : ""}`;
+  const wait = sharper() && loupeTiles().some((j) => !tiles.has(j.key) && !(missing.get(j.key) > performance.now()));
+  loupe.lastChild.textContent = `${m * 100} %${wait ? " · loading…" : src.kl > 1 && !loupeTiles().some((j) => tiles.has(j.key)) ? " · soft" : ""}`;
   loupe.classList.toggle("wait", wait);
   let x = pointer.x + 22, y = pointer.y + 22;  // by the pointer, on the side where there is room
   if (x + LOUPE > rect.width - 4) x = pointer.x - 22 - LOUPE;
