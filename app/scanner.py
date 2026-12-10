@@ -91,7 +91,12 @@ class Station:
         """make_driver(report) -> a driver; called on the first Connect, never
         before. The default makes the real Driver, which opens USB only in
         connect()."""
-        self._make = make_driver or (lambda report: Driver(report=report))
+        def make(report):
+            driver = Driver(report=report)
+            driver.eject_button = True  # the Eject button of the scanner ends a pass, and the holder comes out
+            return driver
+
+        self._make = make_driver or make
         self.scans, self.load_seconds = Path(scans), load_seconds
         self._driver = None
         self._lock = threading.Lock()

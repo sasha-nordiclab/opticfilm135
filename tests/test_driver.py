@@ -287,6 +287,32 @@ class CancelInThePass(unittest.TestCase):
         self.assertEqual(model.place, 0)
         self.assertEqual(model.read_reg(0x101), scan.STATUS_BACK_CUT)  # "scan finished" stays clear after a pass ended early
 
+    def test_the_eject_button_of_the_scanner_ends_the_pass_as_a_cancel(self):
+        model = ScanModel()
+        looks = []
+
+        def read_interrupt(timeout_ms):
+            looks.append(timeout_ms)
+            return 0x20 if len(looks) == 1 else 0x44 if len(looks) == 3 else None  # another button first: dropped
+
+        model.read_interrupt = read_interrupt
+        d = driver.Driver.over(model, sleep=model.sleep, clock=model.clock)
+        d.eject_button = True
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(driver, "BUTTON_LOOK_SECONDS", 0), self.assertRaises(driver.Stopped) as raised:
+            d.scan(Path(directory), OPTIONS)
+        e = raised.exception
+        self.assertTrue(e.cancelled and e.home)
+        self.assertEqual(looks, [1, 1, 1])  # reads of one millisecond, and none after the press
+        self.assertIn("Eject pressed", e.reason)
+        self.assertEqual(model.read_reg(0x101), scan.STATUS_BACK_CUT)
+
+    def test_without_the_flag_the_buttons_are_not_read(self):
+        model = ScanModel()
+        model.read_interrupt = lambda timeout_ms: self.fail("the interrupt endpoint was read")
+        d = driver.Driver.over(model, sleep=model.sleep, clock=model.clock)
+        with tempfile.TemporaryDirectory() as directory:
+            d.scan(Path(directory), OPTIONS)
+
     def test_a_holder_that_does_not_come_home_gets_the_motor_stop(self):
         model = ScanModel()
         model.comes_home = False

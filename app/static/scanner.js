@@ -225,7 +225,8 @@ window.addEventListener("optiscan:frame", (e) => {
   for (const r of frameRows()) r.classList.toggle("shown", same && +r.dataset.n === e.detail?.frame);
 });
 $("sc-cancel").onclick = () => press("cancel");
-$("sc-eject").onclick = () => press("eject");
+$("sc-eject").onclick = () => press(STOPPABLE.includes(snap?.busy) ? "cancel" : "eject");  // during a pass: stop it; the holder then comes out
+const STOPPABLE = ["load", "prepare", "scan", "calibrate"];
 
 // The person's choices are the defaults from then on: kept with the other choices, put back on load. Below 3600 dpi
 // the page shows exposure 1 and width 5184 without touching what is kept.
@@ -303,8 +304,9 @@ function apply(s) {
   showActivity(s, before);
   framesNote();
   if (plan) for (const s of document.querySelectorAll("#sc-frame-list input, #sc-frames-best, #sc-frames-colours")) s.disabled = !!busy || s.dataset.none === "1";
-  for (const id of ["connect", "preview", "scan", "eject"]) $(`sc-${id}`).disabled = !!busy;
-  $("sc-cancel").disabled = !(busy === "load" || busy === "prepare" || busy === "scan" || busy === "calibrate");
+  for (const id of ["connect", "preview", "scan"]) $(`sc-${id}`).disabled = !!busy;
+  $("sc-cancel").disabled = !STOPPABLE.includes(busy);
+  $("sc-eject").disabled = !!busy && !STOPPABLE.includes(busy);
   for (const id of ["sc-dpi", "sc-side", "sc-width"]) $(id).disabled = !!busy;
   syncOptions();
   // The raw rows show while a pass runs, and stay after one that ended with nothing to open (stopped, cancelled); a

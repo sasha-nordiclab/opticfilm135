@@ -123,6 +123,11 @@ class ScanOptions(NamedTuple):
     motor_current: int | None = None  # a trial: Scan.pass_current
 
 
+EJECT_BYTE = 0x44            # the Eject button, on the interrupt endpoint (docs/protocol.md, "Interrupt bytes and the eject")
+BUTTON_LOOK_SECONDS = 0.3
+EJECT_PRESSED = "cancelled; Eject pressed on the scanner"
+
+
 class Driver:
     def __init__(self, report=None, open_io=UsbIo.open, app_running=vendor_app_running, sleep=time.sleep,
                  clock=time.monotonic):
@@ -133,6 +138,8 @@ class Driver:
         self._owns = False
         self._lock = threading.Lock()
         self._cancel = threading.Event()
+        self.eject_button = False  # the application sets it: the Eject button of the scanner ends a pass (_eject_pressed)
+        self._looked = 0.0
         self._scan_class = scan_seq.Scan  # tests put a model-friendly subclass here
         self._wide_class = widescan.WideScan
         self._frames_class = framescan.ChannelPasses  # FramePasses that also takes the long exposures of a colour of its own
@@ -161,6 +168,18 @@ class Driver:
 
     def cancel(self) -> None:
         self._cancel.set()
+
+    def _eject_pressed(self) -> bool:
+        """While a pass delivers its lines, with `eject_button` set: one look at the interrupt endpoint every
+        BUTTON_LOOK_SECONDS (a read that waits 1 ms; nothing is written). True when the Eject button of the scanner
+        (byte 44) was pressed: the pass is then ended as a cancel ends it, and the chip brings the holder home. Other
+        bytes are dropped. Not the vendor's (its driver drops every byte that comes during a scan); not yet run on
+        the scanner."""
+        look = getattr(self.io, "read_interrupt", None)
+        if not self.eject_button or look is None or self._clock() - self._looked < BUTTON_LOOK_SECONDS:
+            return False
+        self._looked = self._clock()
+        return look(1) == EJECT_BYTE
 
     # helpers
 
@@ -349,6 +368,8 @@ class Driver:
                     self._emit("scan", "data", got=got, total=total)
                     if self._cancel.is_set():
                         raise Cancelled("cancelled")
+                    if self._eject_pressed():
+                        raise Cancelled(EJECT_PRESSED)
 
                 run = (self._wide_class if wide else self._scan_class)(io, sink, sleep=self._sleep, clock=self._clock, lamp_on=reg03 == 0x30,
                                        step_select=options.step_select, levels=options.levels,
@@ -413,6 +434,8 @@ class Driver:
                 self._emit("scan", "data", got=got, total=total)
                 if self._cancel.is_set():
                     raise Cancelled("cancelled")
+                if self._eject_pressed():
+                    raise Cancelled(EJECT_PRESSED)
 
             run.frame_sink = sink
             self._emit("scan", "begin", total=total)

@@ -3156,6 +3156,26 @@ motor bit to clear and then goes on whatever the result; it sends no stop.
 If the loader sensor bit is still set after the first move, it pushes the
 holder back out instead of making the second.
 
+### The Eject button during a pass (written 2026-12-10, not yet run on the scanner)
+
+The vendor driver drops every byte that comes during a scan. The editor does
+not: while a pass delivers its lines, the driver looks at the interrupt
+endpoint about every 0.3 s (`Driver._eject_pressed`: a read that waits 1 ms,
+nothing written; only with `Driver.eject_button` set, which the editor does
+and the commands do not). Byte 44 ends the pass the way a cancel ends it: the
+end of the read is sent early, the chip brings the holder home, and the
+editor then makes the quit move, so the holder comes out. Other bytes are
+dropped. The Eject button of the page does the same while a pass runs.
+
+It works only where a cancel does: while lines are coming. During the
+calibration, a fast move or the chip's return the press is not seen. From a
+state no sequence starts from (a pass that stopped with a fault) there is
+still no move out: the scanner off and on, then Eject.
+
+Checked on the model of the scanner only (`tests/test_driver.py`). Whether a
+1 ms read of the interrupt endpoint between the bulk reads disturbs a pass,
+and whether a held button sends byte 44 once or again and again, is not known.
+
 ### A holder deeper in than the home sensor: `eject` (2026-12-07)
 
 A pass was cut short with the power button after 2912 lines at 7200 per inch
