@@ -122,6 +122,7 @@ class Station:
         self.on_lines_in = None  # called with the folder of a pass when its last line is on the disk, before the holder is back
         self._plan = None  # (key, plan) of the preview measured last
         self._previewed: dict = {}  # preview -> the last preview made frame by frame from its frames (Station._preview_base)
+        self._loads, self._loaded_at = 0, 0.0  # holders loaded in this run of the program, and when the last was
         self._loaded_here = False  # a holder was loaded in this run of the program: a preview on the disk may be of other film
         self._hist = fill.Histogram()
         self._hist_basis, self._hist_exposure = "film", None
@@ -157,7 +158,7 @@ class Station:
                 activity["seconds"] = round(time.monotonic() - activity.pop("since"), 1)
             return {"connected": self._connected, "model": model, "busy": self._busy, "status": status,
                     "message": self._message, "error": self._error, "log": list(self._log), "pass": p,
-                    "activity": activity, "last_scan": self._last_scan, "holder": self._holder, "button": dict(self._button)}
+                    "activity": activity, "last_scan": self._last_scan, "holder": self._holder, "loads": self._loads, "button": dict(self._button)}
 
     def raw_pass(self) -> dict | None:
         """{"dpi", "whole" (lines of a whole pass), "width" (pixels in a line), "mirror"} of the pass whose raw lines raw_lines
@@ -292,6 +293,10 @@ class Station:
             about = {}
         preview_bytes = session.pass_lines(meter.PRESCAN_DPI) * session.LINE_BYTES  # a preview made by the command line has no scan.json
         # (a preview made frame by frame has the size of a preview, but its frames are not at exposure 1: no plan comes from it)
+        with self._lock:
+            loaded_at = self._loaded_at
+        if raw.exists() and loaded_at and raw.stat().st_mtime < loaded_at:  # made before the holder now inside was loaded
+            return {"error": "The holder was loaded after this preview: press Preview to find the frames of the film inside."}
         if not raw.exists() or about.get("dpi", meter.PRESCAN_DPI) != meter.PRESCAN_DPI or raw.stat().st_size != preview_bytes or "frames" in about:
             # A whole scan is open: the frames of the last preview still stand while that film is in the holder. The
             # preview measured last in this run of the program; after a restart, the newest preview on the disk made
@@ -624,6 +629,7 @@ class Station:
             if self._call("load", lambda d: d.load(self.load_seconds), "Ready.") is not None:
                 with self._lock:  # other film may be in the holder now: its frames are found by a new preview
                     self._holder, self._plan, self._loaded_here = True, None, True
+                    self._loads, self._loaded_at = self._loads + 1, time.time()
         elif stage in ("loaded", "after_pass"):
             self._holder = True
             self._say("Ready.")

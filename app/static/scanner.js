@@ -278,6 +278,7 @@ function apply(s) {
   snap = s;
   window.dispatchEvent(new CustomEvent("optiscan:snapshot", { detail: s }));
   if (seenLast === undefined) seenLast = s.last_scan;
+  if (before && s.loads !== before.loads) loadPlan();  // a holder loaded again: the frames of the open preview may be of other film
   const busy = s.busy;
   const status = $("sc-status");
   const shown = JSON.stringify([s.connected, s.holder, s.error?.text, s.message]);

@@ -63,7 +63,8 @@ from __future__ import annotations
 import time
 
 from . import moves, session, shading
-from .scan import _HALF_SCALE, DEFAULT_STEPS, EXPOSURES, FLAT, HALF, Scan, divided, exposure_allowed
+from .calibrate import PAUSE_SETTLE
+from .scan import _HALF_SCALE, DEFAULT_STEPS, EXPOSURES, FLAT, HALF, LPERIOD, Scan, divided, exposure_allowed, line_period
 from .sequence import BUFEMPTY, FEEDFSH, LAMP, LOADER, MOTORENB, PAUSE_AFTER_STOP, PWRBIT, REG_STATUS, SCANFSH, Aborted
 
 RAMP_STEPS = moves.VENDOR_RAMP  # at each end of a fast move, in the vendor's half steps (moves.feed scales both)
@@ -243,6 +244,14 @@ class FramePasses(Scan):
         result.update(self._prepare(result))
         self.loaded, done = 1, []
         for number, p in enumerate(self.passes):
+            if number:
+                # The vendor's line period back before every pass but the first, with the motor stopped, as the
+                # calibration leaves it after each block of dark lines: every pass then comes up from it as the first
+                # pass of the run does. A pass at a shorter exposure than the pass before it gave no data on the
+                # scanner (2026-12-10, four times; docs/protocol.md, "A shorter exposure after a longer one").
+                self.where = "line period back before pass %d" % number
+                self.text(line_period(LPERIOD))
+                self.sleep(PAUSE_SETTLE)
             self._table_for(p["exposure"], result)
             if p.get("here", False):
                 self.where = "pass %d, from where the pass before stopped" % number
