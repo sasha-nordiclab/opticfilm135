@@ -43,7 +43,7 @@ view.append(picture, loupe, bar, empty);
 for (const el of [picture, loupe]) el.dataset.tip = "";  // no hint over the picture itself: it would lie on the grain
 const ctx = picture.getContext("2d"), glass = loupe.querySelector("canvas"), glassCtx = glass.getContext("2d");
 const HEAD = "The pass, large and raw: the negative as the sensor read it (the frames are developed on the Cut table and in Edit). ";
-const HANDS = "Drag: move. Wheel: along the pass. Pinch, or Cmd/Ctrl and the wheel: zoom. Click: full size at that place. Double click: back to the width of the pass. Arrows move, 1 is 100 %, 0 or F the width, PageUp and PageDown the frame before and after.";
+const HANDS = "Drag: move. Wheel: along the pass. Pinch, or Cmd/Ctrl and the wheel: zoom. Click: full size at that place. Right click: back to the size before. Double click: back to the width of the pass. Arrows move, 1 is 100 %, 0 or F the width, PageUp and PageDown the frame before and after.";
 
 const MARGIN = 10, TOP = 40;       // the room round the pass shown whole; TOP holds the buttons
 const MOST = 8;                    // the largest zoom, times full size
@@ -477,6 +477,7 @@ function drop(e) {
   if (!d.moved && e.type === "pointerup" && percent() < 99.5) {  // a click below full size: full size at that place
     clickZoomed = performance.now();
     loose();
+    before = { mode, cx, cy };  // the right button goes back to this
     zoomTo(1, e.clientX, e.clientY);
   }
   draw();
@@ -484,6 +485,19 @@ function drop(e) {
 view.addEventListener("pointerup", drop);
 view.addEventListener("pointercancel", drop);
 view.addEventListener("pointerleave", () => { if (!drag) { pointer = null; draw(); } });
+// The right button: back to the size and place the picture had before a click took it to full size; the width of the
+// pass where there was no such click.
+let before = null;
+view.addEventListener("contextmenu", (e) => {
+  if (e.target.closest("#sv-bar")) return;
+  e.preventDefault();
+  if (!src) return;
+  const b = before;
+  before = null;
+  loose();
+  if (b) { mode = b.mode; cx = b.cx; cy = b.cy; draw(); rest(); }
+  else if (mode !== "width") zoomTo("width", e.clientX, e.clientY);
+});
 view.addEventListener("dblclick", (e) => {
   if (!src || e.target.closest("#sv-bar") || performance.now() - clickZoomed < 700) return;  // its first click has just gone to full size
   if (percent() >= 99.5) zoomTo("width", e.clientX, e.clientY);

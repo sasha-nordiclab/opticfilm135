@@ -174,13 +174,35 @@ class Scan:
         """Cleaned settings as the pictures are made with them: for a black and white film, without colour."""
         return chain.mono(s) if self.bw else s
 
-    def _used(self) -> int | None:
+    def _used(self) -> float | None:
         """The exposure the pass was made with, from scan.json (the app writes it); None when unknown."""
         try:
             n = json.loads((self.dir / "scan.json").read_text()).get("exposure")
         except (OSError, ValueError, AttributeError):
             return None
-        return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+        return n if isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0 else None
+
+    def _frame_passes(self, count: int) -> dict:
+        """Frame number of this scan -> (the exposure of its first pass, the exposures of all its passes), from scan.json of
+        a scan made frame by frame; empty when the file does not tell, or tells of another number of frames than `count`
+        (the frames were cut anew by hand)."""
+        ok = lambda n: isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0  # noqa: E731
+        try:
+            listed = json.loads((self.dir / "scan.json").read_text()).get("frames")
+            if not isinstance(listed, list) or len(listed) != count:
+                return {}
+            return {i: (f["exposure"], [e for e in f.get("passes") or [] if ok(e)]) for i, f in enumerate(listed, 1) if ok(f.get("exposure"))}
+        except (OSError, ValueError, AttributeError, KeyError, TypeError):
+            return {}
+
+    def _frame_fill(self, data, n: int, passes: dict) -> dict:
+        """How full the converter was in frame n alone, at the exposure of its own first pass; with the exposures of all
+        its passes (`passes`) when it was scanned by several (OptiScan), for the page to show each colour in its own."""
+        exposure, sweep = passes.get(n, (self.used, []))
+        out = fill.measure_samples(fill.window_samples(data, self.windows[n - 1]), exposure, "film", scanner.EXPOSURES)
+        if len(sweep) > 1:
+            out["passes"] = sweep
+        return out
 
     def _calibration(self):
         """(the stored calibration of the scanner, its bad columns per colour, the cache key): the file SCANS/scanner-calibration.json
@@ -307,8 +329,8 @@ class Scan:
             self.density[n] = develop.density(previews[n], self.numbers)
         self.fill = self._fill(previews)
         # the same per frame, from the samples of the pass itself (as the meter of a preview reads them)
-        self.fills = self.with_pass(lambda samples, data: {
-            n: fill.measure_samples(fill.window_samples(data, self.windows[n - 1]), self.used, "film", scanner.EXPOSURES) for n in sorted(previews)})
+        passes = self._frame_passes(len(previews))
+        self.fills = self.with_pass(lambda samples, data: {n: self._frame_fill(data, n, passes) for n in sorted(previews)})
         self.strip_size = Image.open(io.BytesIO(self.strip_jpg)).size
         self.done, self.ready, self.stage = self.total, True, "ready"
 

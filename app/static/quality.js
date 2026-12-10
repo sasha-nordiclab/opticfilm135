@@ -32,14 +32,25 @@ function atChosen(n, f) {
   const level = (x) => x * (x > 2 ? g[1] : g[0]);
   return { exposure: c.exposure, each: c.each, optiscan: c.optiscan, channels: onSensor(f, c.each, c.each.map((e) => level(e) / level(f.exposure))) };
 }
+// A frame scanned by several passes (OptiScan): every colour as full as the sensor was in the longest of the passes
+// that did not cut it off, which is the pass the join takes most of that colour from.
+function joined(f) {
+  const g = f.line_gain, sweep = f.passes;
+  if (!sweep || sweep.length < 2 || !g || !f.exposure || f.basis !== "film") return null;
+  const level = (x) => x * (x > 2 ? g[1] : g[0]), at = (e) => onSensor(f, [e, e, e], Array(3).fill(level(e) / level(f.exposure)));
+  const each = f.channels.map((ch, i) => Math.max(f.exposure, ...sweep.filter((e) => at(e)[i].peak <= 1)));
+  if (each.every((e) => Math.abs(e - f.exposure) < 0.05)) return null;
+  return { exposure: f.exposure, each, optiscan: true, done: true, channels: onSensor(f, each, each.map((e) => level(e) / level(f.exposure))) };
+}
 function hint(n, f) {
-  const nz = frameNoise[n], will = atChosen(n, f);
+  const nz = frameNoise[n], will = atChosen(n, f), os = will ? null : joined(f);
   const lines = f.channels.map((ch, i) => {
     const z = nz && nz[i];
     return `${NAMES[ch.name]}: ${Math.round(100 * (ch.floor ?? 0))}–${Math.round(100 * ch.peak)} % of the scale, ${stops(ch.peak, ch.floor ?? 0)} stops`
       + (z ? `; signal to noise ${Math.round(z.snr)}, ${Math.round(z.dense_snr)} in the densest film; ${stops(ch.peak * 65535, z.dense_noise)} stops above the noise` : "");
   });
   const then = (will ? `\n${will.optiscan ? "With OptiScan" : `At exposure ${will.exposure}`}, worked out from this pass, the sensor is full to: ${will.channels.map((ch, i) => `${NAMES[ch.name].toLowerCase()} ${pct(ch.peak)}${will.optiscan ? ` (pass at ${will.each[i]})` : ""}`).join(", ")}.` : "")
+    + (os ? `\nScanned with OptiScan, passes at ${f.passes.join(", ")}. The bars show every colour in the longest pass that did not cut it off: ${os.channels.map((ch, i) => `${NAMES[ch.name].toLowerCase()} ${pct(ch.peak)} at ${os.each[i]}`).join(", ")}. The mark is the first pass.` : "")
     + "\nThe bars show how full the sensor is: the pixel or the converter, whichever fills first.";
   return `Frame ${n}, as scanned at exposure ${f.exposure ?? "?"}\n${lines.join("\n")}\nNoise is that of the scanner and the grain of the film together.${then}`;
 }
@@ -48,16 +59,17 @@ function frameSets(on) {
   box.replaceChildren();
   if (!on) return;
   const any = Object.entries(frameFills).some(([n, f]) => atChosen(n, f));
+  const os = !any && Object.values(frameFills).some((f) => joined(f));
   const head = document.createElement("div");
   head.className = "note";
   const none = !Object.keys(frameFills).length;
   head.textContent = scanning ? "Measured after the pass" : none ? "No scan open"
-    : any ? "Fill at the chosen exposures (mark: as scanned)" : "Sensor fill as scanned";
+    : any ? "Fill at the chosen exposures (mark: as scanned)" : os ? "Sensor fill, each colour in its OptiScan pass (mark: first pass)" : "Sensor fill as scanned";
   box.append(head);
   box.classList.toggle("waiting", scanning);
   for (const [n, measured] of Object.entries(frameFills)) {
     const asScanned = onSensor(measured, Array(3).fill(measured.exposure ?? 1));
-    const will = atChosen(n, measured), f = { ...measured, channels: will ? will.channels : asScanned };
+    const will = atChosen(n, measured) || joined(measured), f = { ...measured, channels: will ? will.channels : asScanned };
     const top = f.headroom ?? HEADROOM, low = top * LOW;
     const lead = f.channels.reduce((a, b) => (b.peak > a.peak ? b : a));
     const set = document.createElement("div");
@@ -73,7 +85,7 @@ function frameSets(on) {
         + `<div class="q-tick" style="left:${100 * top}%"></div></div>`;
     });
     const where = lead.peak > top ? "over" : lead.peak < low ? "under" : "good";
-    html += `</div><span class="q-num ${cut ? "over" : where}">${will ? `<i>×${will.exposure}${will.optiscan ? " OS" : ""}</i> ` : ""}${pct(lead.peak)}</span>`;
+    html += `</div><span class="q-num ${cut ? "over" : where}">${will ? `<i>${will.done ? "OS" : `×${will.exposure}${will.optiscan ? " OS" : ""}`}</i> ` : ""}${pct(lead.peak)}</span>`;
     set.innerHTML = html;
     set.onclick = () => document.querySelector(`#strip-box .win[data-n="${n}"]`)?.click();  // chooses the frame for the whole page
     box.append(set);
