@@ -218,6 +218,38 @@ class Served(unittest.TestCase):
             run.return_value = mock.Mock(returncode=0, stdout=str(self.folder) + "/\n")
             self.assertEqual(self.j("/api/open-folder", {})[1]["name"], "my scan")
 
+    def test_export_into_a_folder_the_person_chose(self):
+        self.j("/api/open", {"path": str(self.folder)})
+        self.ready()
+        chosen = self.dir / "my exports"
+        chosen.mkdir()
+        code, d = self.j("/api/export", {"format": "jpeg", "frames": [1], "folder": str(chosen)})
+        self.assertEqual(code, 200, d)
+        self.assertEqual(d["files"], [str(chosen / "my scan-frame-1.jpg")])  # the name of the scan first: two films do not clash
+        self.assertTrue((chosen / "my scan-frame-1.jpg").is_file())
+        self.assertFalse((self.folder / "export").exists())
+        code, d = self.j("/api/export", {"format": "jpeg", "frames": [1], "folder": str(self.dir / "gone")})
+        self.assertEqual(code, 400)
+        self.assertIn("not there", d["error"])
+        self.assertEqual(self.j("/api/export", {"format": "jpeg", "frames": [1], "folder": "relative"})[0], 400)
+        code, d = self.j("/api/export", {"format": "jpeg", "frames": [1]})  # without a folder: beside the scan, as before
+        self.assertEqual((code, d["files"]), (200, ["export/frame-1.jpg"]))
+
+    def test_the_export_folder_dialog_and_show(self):
+        with mock.patch.object(server.sys, "platform", "linux"):
+            self.assertEqual(self.j("/api/export-folder", {})[0], 501)
+        with mock.patch.object(server.sys, "platform", "darwin"), mock.patch.object(server.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=1, stdout="")
+            self.assertEqual(self.j("/api/export-folder", {}), (200, {"cancelled": True}))
+            self.assertEqual(run.call_args[0][0][:2], ["osascript", "-e"])
+            run.return_value = mock.Mock(returncode=0, stdout=str(self.folder) + "/\n")
+            self.assertEqual(self.j("/api/export-folder", {})[1]["path"], str(self.folder))
+            run.reset_mock()
+            self.assertEqual(self.j("/api/export-folder", {"reveal": str(self.dir / "gone")})[0], 404)
+            run.assert_not_called()
+            self.assertEqual(self.j("/api/export-folder", {"reveal": str(self.folder)})[0], 200)
+            self.assertEqual(run.call_args[0][0], ["open", str(self.folder)])
+
     def test_cut_through_the_api_and_back(self):
         self.j("/api/open", {"path": str(self.folder)})
         self.ready()

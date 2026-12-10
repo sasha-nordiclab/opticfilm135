@@ -280,9 +280,10 @@ function buildControls() {
   const format = $("export-format");
   const kept = pref("export", {});  // the format of the last export is the one offered next time
   for (const [el, v] of [[format, kept.format], [$("export-border"), kept.border]]) if ([...el.options].some((o) => o.value === v)) el.value = v;
-  const keep = () => { $("export-border").hidden = format.value !== "instagram"; setPref("export", { format: format.value, border: $("export-border").value }); };
+  const keep = () => { $("export-border").hidden = format.value !== "instagram"; setPref("export", { ...pref("export", {}), format: format.value, border: $("export-border").value }); };
   $("export-border").hidden = format.value !== "instagram";
   format.onchange = $("export-border").onchange = keep;
+  showExportFolder();
   for (const k of ["brightness", "contrast", "saturation", ...DETAIL]) {
     $(k).addEventListener("input", () => { cur()[k] = +$(k).value; changed(); });
     $(k).addEventListener("change", () => $(k).blur());
@@ -584,7 +585,8 @@ async function exportFrames(all) {
   try {
     clearTimeout(saveTimer);
     if (dirty.size) await save();  // the server develops with the saved settings
-    const r = await fetch("/api/export", { method: "POST", body: JSON.stringify({ ...(all ? {} : { frames: [state.frame] }), format: $("export-format").value, border: $("export-border").value }) });
+    const folder = pref("export", {}).folder;
+    const r = await fetch("/api/export", { method: "POST", body: JSON.stringify({ ...(all ? {} : { frames: [state.frame] }), format: $("export-format").value, border: $("export-border").value, ...(folder ? { folder } : {}) }) });
     const out = await r.json();
     if (!r.ok) throw new Error(out.error || r.status);
     $("saved").textContent = out.files.map((f) => f.split("/").pop()).join(", ");
@@ -596,6 +598,45 @@ async function exportFrames(all) {
   }
 }
 $("export").onclick = (e) => exportFrames(e.shiftKey);
+
+// The folder of the exports: the folder export beside each scan, or one the person chose (kept with the options of
+// the export; the server's file names there begin with the name of the scan).
+function showExportFolder() {
+  const { folder, folderText } = pref("export", {}), b = $("export-folder");
+  b.textContent = folder ? `Into ${(folderText || folder).split("/").filter(Boolean).pop() || folder}` : "Next to the scan";
+  b.title = folder
+    ? `The frames are written into ${folderText || folder}, the name of the scan first in each file name. Click to choose another folder`
+    : "The frames are written into the folder export beside the pass of the scan. Click to choose a folder for them";
+  $("export-folder-reset").hidden = !folder;
+}
+$("export-folder").onclick = async () => {
+  try {
+    const r = await fetch("/api/export-folder", { method: "POST", body: "{}" }), out = await r.json();
+    if (!r.ok) throw new Error(out.error || r.status);
+    if (out.cancelled) return;
+    await setPref("export", { ...pref("export", {}), folder: out.path, folderText: out.text });
+    showExportFolder();
+  } catch (e) {
+    $("saved").textContent = `No folder chosen: ${e.message}`;
+  }
+};
+$("export-folder-reset").onclick = () => {
+  const kept = { ...pref("export", {}) };
+  delete kept.folder;
+  delete kept.folderText;
+  setPref("export", kept);
+  showExportFolder();
+};
+$("export-folder-show").onclick = async () => {
+  const folder = pref("export", {}).folder || (state.scan?.path ? `${state.scan.path}/export` : "");
+  if (!folder) return;
+  try {
+    const r = await fetch("/api/export-folder", { method: "POST", body: JSON.stringify({ reveal: folder }) }), out = await r.json();
+    if (!r.ok) throw new Error(r.status === 404 && !pref("export", {}).folder ? "nothing exported from this scan yet" : out.error || r.status);
+  } catch (e) {
+    $("saved").textContent = `Not shown: ${e.message}`;
+  }
+};
 
 // ---------- the check of the shader against the server's numpy render ----------
 async function runCheck() {

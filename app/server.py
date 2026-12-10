@@ -737,15 +737,19 @@ class Scan:
         Image.fromarray(develop.to_8bit(words)).resize(size, Image.LANCZOS).save(out, "JPEG", quality=92)
         return out.getvalue()
 
-    def export(self, numbers: list[int], fmt: str = "tiff", border: str = "white") -> list[str] | None:
+    def export(self, numbers: list[int], fmt: str = "tiff", border: str = "white", into: Path | None = None) -> list[str] | None:
         # "tiff": 16 bit, tagged sRGB; "tiff-prophoto": 16 bit, ProPhoto RGB (same colours, converted last)
         """Writes the frames at full size, with the numbers of the strip and the saved settings, into
         <scan dir>/export/: fmt "tiff" (16 bit), "jpeg" (quality 95, sRGB), "instagram" (export/instagram/,
-        see develop.instagram_image). One export at a time: None when another is running."""
+        see develop.instagram_image). `into`: a folder the person chose instead of <scan dir>/export; the names there
+        begin with the name of the scan, so that the frames of two films do not take each other's place. The files
+        are named relative to the scan's folder when they are in it, else by their whole path. One export at a time:
+        None when another is running."""
         if not self.export_lock.acquire(blocking=False):
             return None
         try:
-            folder = self.dir / "export"
+            folder = into if into is not None else self.dir / "export"
+            stem = f"{self.dir.name}-frame" if into is not None else "frame"
             if fmt == "tiff" and develop.tiff_profile("srgb") is None:
                 self.export_note = "Pillow is missing: the sRGB TIFF is written untagged"
             if fmt == "instagram":
@@ -760,17 +764,17 @@ class Scan:
                     window = self.windows[n - 1]
                     label = self.labels[n - 1] if n <= len(self.labels) else n  # the number on the film
                     if fmt in ("tiff", "tiff-prophoto"):
-                        path = folder / f"frame-{label}.tif"
+                        path = folder / f"{stem}-{label}.tif"
                         develop.export_frame(data, window, self.dpi, self.mirror, self.gains, self.numbers, n, s, path, grain=grain,
                                              space="prophoto" if fmt == "tiff-prophoto" else "srgb")
                     else:
-                        path = folder / f"frame-{label}.jpg"
+                        path = folder / f"{stem}-{label}.jpg"
                         words = develop.developed(data, window, self.dpi, self.mirror, self.gains, self.numbers, n, s, grain)
                         if fmt == "jpeg":
                             develop.save_jpeg(develop.to_8bit(words), path, 95)
                         else:
                             develop.save_jpeg(develop.instagram_image(words, border), path, 92)
-                    files.append(str(path.relative_to(self.dir)))
+                    files.append(str(path.relative_to(self.dir)) if path.is_relative_to(self.dir) else str(path))
                 return files
 
             return self.with_pass(work)
@@ -943,6 +947,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.open(self.body())
         if parts[1:] == ["open-folder"] and method == "POST":
             return self.open_folder(self.body())
+        if parts[1:] == ["export-folder"] and method == "POST":
+            return self.export_folder(self.body())
         if scan is None:
             return self.json({"error": "no scan"}, 503)
         if parts[1:] == ["scan"] and method == "GET":
@@ -1016,9 +1022,14 @@ class Handler(BaseHTTPRequestHandler):
             wanted = [int(n) for n in wanted]
             if any(n not in scan.density for n in wanted):
                 return self.json({"error": "no such frame"}, 400)
+            into = None
+            if options.get("folder"):
+                into = Path(str(options["folder"])).expanduser()
+                if not into.is_absolute() or not into.is_dir():
+                    return self.json({"error": f"The export folder is not there: {options['folder']}. Choose another."}, 400)
             started = time.time()
             scan.export_note = ""
-            files = scan.export(wanted, fmt, border)
+            files = scan.export(wanted, fmt, border, into)
             if files is None:
                 return self.json({"error": "an export is running"}, 409)
             out = {"files": files, "seconds": round(time.time() - started, 1)}
@@ -1218,6 +1229,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"cancelled": True})
             body = {**body, "path": done.stdout.strip()}
         return self.open(body)
+
+    def export_folder(self, body: dict):
+        """The folder for the exports. {"reveal": path}: shows that folder in the Finder. Else the dialog of macOS for
+        choosing one: {"path", "text"} of the folder picked, {"cancelled": true} when the dialog was closed."""
+        if sys.platform != "darwin":
+            return self.json({"error": "Choosing a folder works on macOS only"}, 501)
+        if body.get("reveal"):
+            d = Path(str(body["reveal"])).expanduser()
+            if not d.is_absolute() or not d.is_dir():
+                return self.json({"error": "not a folder: " + str(body["reveal"])}, 404)
+            subprocess.run(["open", str(d)], check=False)
+            return self.json({"path": str(d), "text": folder_text(d)})
+        done = subprocess.run(["osascript", "-e", 'POSIX path of (choose folder with prompt "Folder for the exported frames")'],
+                              capture_output=True, text=True)
+        if done.returncode != 0 or not done.stdout.strip():
+            return self.json({"cancelled": True})
+        d = Path(done.stdout.strip().rstrip("/") or "/")
+        return self.json({"path": str(d), "text": folder_text(d)})
 
     def open(self, body: dict):
         """Makes the named scan (or the folder at "path") the one the editor serves."""

@@ -79,6 +79,9 @@ h3 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: u
 #detail-note { position: absolute; padding: 2px 8px; border-radius: 4px; background: rgba(24, 24, 24, .78); color: #e6e6e6; font-size: 12px; pointer-events: none; }
 #export-opts { flex-wrap: wrap; }
 #export-opts select { flex: 1 1 100%; min-width: 0; }
+#export-where { flex: 1 1 100%; min-width: 0; }
+#export-folder { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+#export-where button:not(#export-folder) { flex: none; }
 .row select { flex: 1; min-width: 0; }
 #cut-layer { position: absolute; inset: 0; touch-action: none; cursor: crosshair; }
 .cutting .win { display: none; }
