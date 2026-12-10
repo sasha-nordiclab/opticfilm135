@@ -110,6 +110,31 @@ class Model:
         return bytes([self.idle, 0x55])
 
 
+class AfterEject(unittest.TestCase):
+    def test_the_state_the_eject_leaves(self):
+        regs = dict(zip(load.AFTER_START_REGS, load.AFTER_EJECT))
+        state = lambda **change: tuple({**regs, **{int(k[1:], 16): v for k, v in change.items()}}[r] for r in load.AFTER_START_REGS)
+        self.assertIsNone(load.after_eject_problem(state()))
+        self.assertIsNone(load.after_eject_problem(state(x101=0xF0), False))  # the holder out
+        self.assertIsNone(load.after_eject_problem(state(x101=0xF0), None))
+        self.assertIn("0x101", load.after_eject_problem(state(x101=0xF0)))  # the holder must be in to load
+        self.assertIsNone(load.after_eject_problem(state(x31=0xB3)))  # Eject held
+        self.assertIn("0x031", load.after_eject_problem(state(x31=0x77)))  # the quit's standby: off and on first
+        self.assertIn("0x002", load.after_eject_problem(state(x02=0x30)))  # a pass, not an eject
+        self.assertIsNotNone(load.after_start_problem(state()))  # and the cold start's check still refuses it
+
+    def test_the_load_runs_from_there(self):
+        model = Model()
+        model.idle = 0xF8  # the feed-finished bit of the eject's move
+        result = load.load(model, sleep=model.sleep, clock=model.clock, after_eject=True)
+        self.assertEqual(model.sent.count(sequence.START), 2)
+        self.assertEqual(result["status"][-1][1], 0xD8)
+        model = Model()
+        model.idle = 0xF8
+        with self.assertRaises(sequence.Aborted):  # the cold start's load does not start from there
+            load.load(model, sleep=model.sleep, clock=model.clock)
+
+
 class Aborts(unittest.TestCase):
     def run_model(self, **how):
         model = Model(**how)

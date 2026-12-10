@@ -127,6 +127,17 @@ class Faults(unittest.TestCase):
         self.assertEqual(self.stops(model), [])
         self.assertEqual(model.regs[0x31], 0x77)
 
+    def test_the_eject_leaves_the_standby_alone(self):
+        # the vendor's eject button: the quit's move, no standby, so the next holder can be loaded (load.after_eject_problem)
+        model, standby = Model((0xD9, 0xF9, 0xF8)), Model((0xD9, 0xF9, 0xF8))
+        quit.eject(model, sleep=model.sleep, clock=model.clock)
+        quit.quit(standby, sleep=standby.sleep, clock=standby.clock)
+        self.assertEqual(model.regs[0x31], 0xF7)
+        self.assertEqual(self.stops(model), [])
+        self.assertNotIn(0x31, [d.data[0] for d in model.sent if d.value == 0x83])
+        rest = [d for d in standby.sent if not (d.value == 0x83 and d.data[0] == 0x31)]
+        self.assertEqual(model.sent, rest)  # the same transfers but for the two writes of 0x31
+
     def test_motor_that_never_starts(self):
         model = Model((0xF8,))
         with self.assertRaises(sequence.Aborted):

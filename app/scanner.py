@@ -23,7 +23,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from optiscan import frames, framescan, meter, scan as scan_seq, session  # noqa: E402
+from optiscan import frames, framescan, load as load_seq, meter, scan as scan_seq, session  # noqa: E402
 from optiscan.driver import Busy, Driver, Refused, ScanOptions, Stopped, VendorAppRunning  # noqa: E402
 from optiscan.usbio import ScannerNotFound  # noqa: E402
 from optiscan.picture import defects, fill  # noqa: E402  (numpy, like the rest of the station)
@@ -126,6 +126,7 @@ class Station:
         self._last_scan = None
         self._folder = None  # the folder the last job wrote (or writes) its files into
         self._same_film = False  # the person said the holder goes back in with the same film: the next load keeps its frames
+        self._ejected = False  # after the eject: the holder pushed in again is loaded by itself, as the vendor's driver does
         self.on_lines_in = None  # called with the folder of a pass when its last line is on the disk, before the holder is back
         self._plan = None  # (key, plan) of the preview measured last
         self._previewed: dict = {}  # preview -> the last preview made frame by frame from its frames (Station._preview_base)
@@ -485,8 +486,21 @@ class Station:
         load). The first look after a job, or after the holder went in, drops what waited from before. A press goes
         into the snapshot; the page then does what its own button does."""
         with self._lock:
+            ejected = self._ejected and self._connected and not self._stale and self._holder is not True and self._busy is None
             on = self._connected and not self._stale and self._holder is True and self._busy is None
             driver = self._driver
+        if ejected and hasattr(driver, "button"):
+            # after the eject the byte 08 of a holder pushed in starts its load (the vendor's driver does the same); a
+            # press of a button is of no use with the holder out and is dropped
+            try:
+                byte = driver.button(int(LISTEN_SECONDS * 1000))
+            except Exception as e:
+                self._problem(e)
+                return
+            if byte == load_seq.INSERT_SIGNAL:
+                self._say("Holder pushed in.")
+                self._submit("load", self._load_after_eject)
+            return
         if not on or not hasattr(driver, "button"):
             self._heard = False
             return
@@ -655,11 +669,9 @@ class Station:
             if stage == "cold" and self._call("start", lambda d: d.start(), "Started.") is None:
                 return
             if self._call("load", lambda d: d.load(self.load_seconds), "Ready.") is not None:
-                with self._lock:  # other film may be in the holder now: its frames are found by a new preview
-                    self._holder, self._loaded_here, self._loads = True, True, self._loads + 1
-                    if not self._same_film:
-                        self._plan, self._loaded_at = None, time.time()
-                    self._same_film = False  # the same film again (same_film): the preview before still finds its frames
+                self._loaded()
+        elif stage == "ejected":  # after the eject: the holder pushed in is loaded without a start
+            self._load_after_eject(self.load_seconds)
         elif stage in ("loaded", "after_pass"):
             self._holder = True
             self._say("Ready.")
@@ -683,6 +695,22 @@ class Station:
         self._say(done)
         self._reread(driver)
         return result
+
+    def _loaded(self) -> None:
+        """After a holder load: other film may be in the holder now, its frames are found by a new preview, unless the
+        person said it is the same film (same_film)."""
+        with self._lock:
+            self._holder, self._loaded_here, self._loads, self._ejected = True, True, self._loads + 1, False
+            if not self._same_film:
+                self._plan, self._loaded_at = None, time.time()
+            self._same_film = False
+
+    def _load_after_eject(self, wait_seconds: float = 0.0) -> None:
+        """The holder load from the state the eject leaves (Driver.load, after_eject): with `wait_seconds` 0 the insert
+        byte was read already (_listen)."""
+        self._stage("loading", "Loading the holder")
+        if self._call("load", lambda d: d.load(wait_seconds, after_eject=True, signalled=not wait_seconds), "Ready.") is not None:
+            self._loaded()
 
     def _eject(self) -> None:
         """The holder out. After a pass (or a load) the quit move brings it out. A scanner just switched on has
@@ -726,8 +754,11 @@ class Station:
                 self._say(f"Moved out by {inches} inch{'es' if inches > 1 else ''}. Still inside? {MORE_OUT}")
             else:
                 self._say("Holder out. Connect loads it again.")
-        elif self._call("eject", lambda d: d.quit(), "Holder out. Off and on before the next start.") is not None:
-            self._stale, self._holder, self._inside = True, False, False
+        elif self._call("eject", lambda d: d.eject(), "Holder out.") is not None:
+            # the vendor's eject: no standby, so the next holder is loaded without the scanner off and on (_listen)
+            with self._lock:
+                self._holder, self._inside, self._ejected = False, False, True
+            self._say("Holder out. Push it in again, or the next strip: it is loaded by itself.")
 
     # ---- the scan ----
     def _calibrate(self) -> None:
@@ -1223,20 +1254,26 @@ class SimulatedDriver:
         self._cancel.set()
 
     def button(self, timeout_ms: int = 200):
-        """A press waiting in self.presses (a list of bytes the test or the simulation fills), or None."""
+        """A press waiting in self.presses (a list of bytes the test or the simulation fills), or None. After the eject
+        the holder is pushed in again load_seconds later: the byte 08."""
         presses = getattr(self, "presses", None)
-        return presses.pop(0) if presses else None
+        if presses:
+            return presses.pop(0)
+        if self.state == "out" and getattr(self, "_out_at", None) is not None and time.monotonic() - self._out_at >= self.load_seconds:
+            self._out_at = None
+            return load_seq.INSERT_SIGNAL
+        return None
 
     def status(self, brequest: int = 0x04) -> dict:
         if self.io is None:
             raise Refused("not connected", "state")
         return {"usb": {"id": "07b3:1422", "bcdDevice": "0x0000", "model": self.MODEL}, "gpio": 0,
-                "regs": {"0x101": 0xD0 if self.state in ("off", "ejected") else 0x48}, "decoded": {}, "simulated_state": self.state}
+                "regs": {"0x101": 0xD0 if self.state in ("off", "ejected", "out") else 0x48}, "decoded": {}, "simulated_state": self.state}
 
     def stage(self) -> dict:
         if self.io is None:
             raise Refused("not connected", "state")
-        names = {"off": "cold", "started": "started", "loaded": "loaded", "scanned": "after_pass"}
+        names = {"off": "cold", "started": "started", "loaded": "loaded", "scanned": "after_pass", "out": "ejected"}
         return {"stage": names.get(self.state, "other"), "why": {}}
 
     def start(self) -> dict:
@@ -1260,14 +1297,17 @@ class SimulatedDriver:
         finally:
             self._lock.release()
 
-    def load(self, wait_seconds: float) -> dict:
-        self._enter(("started",), "the scanner has not just been started, so there is no holder to load")
+    def load(self, wait_seconds: float, after_eject: bool = False, signalled: bool = False) -> dict:
+        self._enter(("out",) if after_eject else ("started",), "the scanner is not as the eject leaves it" if after_eject
+                    else "the scanner has not just been started, so there is no holder to load")
         try:
-            self._emit("load", "waiting", seconds=wait_seconds)
-            if self._cancel.wait(min(self.load_seconds, wait_seconds)):
-                raise Refused("cancelled before anything was sent", "cancelled")
-            if self.load_seconds > wait_seconds:
-                raise Refused("no insert signal came", "no_signal")
+            if not signalled:
+                self._emit("load", "waiting", seconds=wait_seconds)
+                if self._cancel.wait(min(self.load_seconds, wait_seconds)):
+                    raise Refused("cancelled before anything was sent", "cancelled")
+                if self.load_seconds > wait_seconds:
+                    raise Refused("no insert signal came", "no_signal")
+            self._out_at = None
             self._emit("load", "begin")
             self.state = "loaded"
             self._emit("load", "done")
@@ -1375,13 +1415,17 @@ class SimulatedDriver:
         for name, a in (("dark", dark), ("white", white)):
             (out / f"{name}-lines.bin").write_bytes(a.clip(0, 65535).astype("<u2").tobytes())
 
-    def quit(self) -> dict:
+    def quit(self, standby: bool = True) -> dict:
         self._enter(("scanned",), "the scanner is not as a whole scan leaves it: scan first")
         try:
             self._emit("quit", "begin")
             time.sleep(0.5)
-            self.state = "ejected"
+            self.state = "ejected" if standby else "out"  # "out": awake, the next holder is loaded (Driver.eject)
+            self._out_at = None if standby else time.monotonic()
             self._emit("quit", "done")
             return {"after": {}}
         finally:
             self._lock.release()
+
+    def eject(self) -> dict:
+        return self.quit(standby=False)

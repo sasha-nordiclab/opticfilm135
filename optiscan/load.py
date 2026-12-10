@@ -23,8 +23,10 @@ and the motor off within 1.6 s. Past a limit the motor stop is sent, which is
 not verified on this scanner.
 
 Run on the scanner once (2026-12-07), with the times of the recordings. It is
-only for a scanner left by the cold start
-with a holder (optiscan/start.py); `after_start_problem` checks that.
+for a scanner left by the cold start with a holder (optiscan/start.py;
+`after_start_problem` checks that) or, as the vendor driver does after its
+eject, by the eject of optiscan/quit.py (`after_eject_problem`; written
+2026-12-10, not run on the scanner).
 """
 
 from __future__ import annotations
@@ -57,6 +59,13 @@ REG31, REG32, REG100 = 0xF7, 0x9F, 0xF0             # what these read with a hol
 AFTER_START = (0x22, 0x58, 0x00, 0x00, REG31, REG32, REG100, STATUS_IDLE)
 AFTER_START_REGS = (0x01, 0x02, 0x03, 0x09, 0x31, 0x32, 0x100, 0x101)
 
+# State the eject leaves (optiscan/quit.py, `eject`), with the holder pushed in again: as after the cold start but for
+# reg 0x02 (18, the value of the eject's move; the load writes its own) and the feed-finished bit of the status (the
+# move's). With the holder out the loader bit of the status is clear. From the quit read on the scanner 2026-12-07
+# (0x01 = 22, 0x02 = 18, 0x32 = 9f, 0x101 = f8; 0x31 = 77 there, the standby the eject leaves out), not read after an
+# eject itself.
+AFTER_EJECT = (0x22, 0x18, 0x00, 0x00, REG31, REG32, REG100, STATUS_IDLE | FEEDFSH)
+
 
 def _steps(n: int) -> tuple:
     return ((0x3D, n >> 16), (0x3E, (n >> 8) & 0xFF), (0x3F, n & 0xFF))
@@ -78,6 +87,25 @@ def after_start_problem(state: tuple) -> str | None:
     return None
 
 
+def after_eject_problem(state: tuple, holder: bool | None = True) -> str | None:
+    """Reason not to load, or None if `state` (the values of AFTER_START_REGS) is what the eject leaves: with the
+    holder at the slot (`holder` True), out (False) or either (None). The button bits of reg 0x31 are let through,
+    as after the cold start."""
+    from .start import BUTTON_BITS
+    want = list(AFTER_EJECT)
+    got = list(state)
+    i = AFTER_START_REGS.index(0x31)
+    if got[i] | BUTTON_BITS == want[i]:
+        got[i] = want[i]
+    k = AFTER_START_REGS.index(0x101)
+    if holder is None or holder is False:
+        allowed = (want[k], want[k] & ~LOADER) if holder is None else (want[k] & ~LOADER,)
+        if got[k] in allowed:
+            got[k] = want[k]
+    differ = ", ".join(f"{reg:#05x} = {g:02x} (want {w:02x})" for reg, g, w in zip(AFTER_START_REGS, got, want) if g != w)
+    return "the scanner is not as the eject leaves it: " + differ if differ else None
+
+
 def wait_for_insert(io, seconds: float, clock=time.monotonic) -> bool:
     """Wait for the insert signal on the interrupt endpoint. `io.read_interrupt`
     returns one byte, or None when nothing came in its timeout."""
@@ -93,19 +121,22 @@ def wait_for_insert(io, seconds: float, clock=time.monotonic) -> bool:
 
 
 class Load(Sequence):
-    def __init__(self, io, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False):
+    def __init__(self, io, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False, after_eject: bool = False):
         super().__init__(io, sleep, clock)
         self.lamp_on = lamp_on
+        # after the eject (after_eject_problem) the status has the feed-finished bit of the eject's move; the moves of
+        # the load write their own registers, so nothing else differs
+        self.idle_at_start = (STATUS_IDLE, STATUS_IDLE | FEEDFSH) if after_eject else (STATUS_IDLE,)
         self.forward_seconds: float | None = None
         self.back_seconds: float | None = None
         self.sensor_back_seconds: float | None = None
 
     def steps(self) -> dict:
-        self.expect(REG_STATUS, STATUS_IDLE)
+        self.expect(REG_STATUS, *self.idle_at_start)
         self.set_bit(HOME_SENSOR, False, REG32)
         self.where = "load"
         self.expect(0x100, REG100)
-        self.expect(REG_STATUS, STATUS_IDLE)
+        self.expect(REG_STATUS, *self.idle_at_start)
         self._forward()
         self._back()
         self._lights()
@@ -191,5 +222,5 @@ class Load(Sequence):
         self.expect(REG_STATUS, self.idle_status)
 
 
-def load(io, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False) -> dict:
-    return Load(io, sleep, clock, lamp_on).run()
+def load(io, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False, after_eject: bool = False) -> dict:
+    return Load(io, sleep, clock, lamp_on, after_eject).run()

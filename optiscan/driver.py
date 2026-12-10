@@ -215,8 +215,9 @@ class Driver:
         """Where the scanner stands, from reads alone: "cold" (just switched on,
         a holder at the slot), "cold_no_holder", "started" (after the cold start
         with a holder: the load can follow), "loaded" (after the holder load),
-        "after_pass" (after a whole pass, the holder inside) or "other" (nothing
-        of ours starts from there). The checks are those the calls make before
+        "after_pass" (after a whole pass, the holder inside), "ejected" (after
+        the eject of optiscan/quit.py: the next holder is loaded without a
+        start) or "other" (nothing of ours starts from there). The checks are those the calls make before
         they write; "why" holds what each of them said."""
         self._enter(False)
         try:
@@ -235,6 +236,9 @@ class Driver:
             for name in ("loaded", "after_pass"):
                 if why[name] is None:
                     return {"stage": name, "why": why}
+            why["ejected"] = load_seq.after_eject_problem(tuple(io.read_reg(reg, rq) for reg in load_seq.AFTER_START_REGS), None)
+            if why["ejected"] is None:  # after the eject (quit.eject): the next holder is loaded as the vendor does
+                return {"stage": "ejected", "why": why}
             return {"stage": "other", "why": why}
         finally:
             self._lock.release()
@@ -316,27 +320,31 @@ class Driver:
                 return True
         return False
 
-    def load(self, wait_seconds: float) -> dict:
-        """The holder load of optiscan/load.py; waits for the holder to be pushed in."""
+    def load(self, wait_seconds: float, after_eject: bool = False, signalled: bool = False) -> dict:
+        """The holder load of optiscan/load.py; waits for the holder to be pushed in. `after_eject`: from the state
+        the eject leaves (load.after_eject_problem), the holder out or at the slot, instead of the cold start's.
+        `signalled`: the insert byte was read already (the editor's listening after an eject): no wait for it."""
         self._enter(True)
         try:
             io, rq = self.io, start_seq.BREQUEST
             read_state = lambda: tuple(io.read_reg(reg, rq) for reg in load_seq.AFTER_START_REGS)
-            reason = load_seq.after_start_problem(read_state())
+            problem = (lambda state, holder=None: load_seq.after_eject_problem(state, holder)) if after_eject else (lambda state, holder=None: load_seq.after_start_problem(state))
+            reason = problem(read_state())
             if reason:
                 raise Refused(reason)
             io.join()
             run = None
-            self._emit("load", "waiting", seconds=wait_seconds)
+            if not signalled:
+                self._emit("load", "waiting", seconds=wait_seconds)
             try:
-                if not self._wait_for_holder(wait_seconds):
+                if not signalled and not self._wait_for_holder(wait_seconds):
                     raise Refused("no insert signal came", "no_signal")
                 self._sleep(load_seq.PAUSE_AFTER_SIGNAL)
-                reason = load_seq.after_start_problem(read_state())
+                reason = problem(read_state(), True)
                 if reason:
                     raise Refused(reason)
                 self._emit("load", "begin")
-                run = load_seq.Load(io, self._sleep, self._clock)
+                run = load_seq.Load(io, self._sleep, self._clock, after_eject=after_eject)
                 r = run.run()
             except Aborted as e:
                 self._emit("load", "stopped")
@@ -488,8 +496,13 @@ class Driver:
         finally:
             self._lock.release()
 
-    def quit(self) -> dict:
-        """The quit move of optiscan/quit.py: the holder out, the scanner to standby."""
+    def eject(self) -> dict:
+        """The eject of optiscan/quit.py: the quit move without the standby."""
+        return self.quit(standby=False)
+
+    def quit(self, standby: bool = True) -> dict:
+        """The quit move of optiscan/quit.py: the holder out, the scanner to standby. `standby` False: the eject
+        (quit.eject), after which the next holder is loaded without the scanner being switched off and on."""
         self._enter(True)
         try:
             io, rq = self.io, start_seq.BREQUEST
@@ -498,7 +511,7 @@ class Driver:
             if reason:
                 raise Refused(reason)
             io.join()
-            run = quit_seq.Quit(io, self._sleep, self._clock)
+            run = quit_seq.Quit(io, self._sleep, self._clock, standby=standby)
             self._emit("quit", "begin")
             try:
                 r = run.run()

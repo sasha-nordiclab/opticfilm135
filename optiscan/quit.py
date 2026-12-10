@@ -60,16 +60,22 @@ def after_scan_problem(state: tuple) -> str | None:
 
 
 class Quit(Sequence):
-    def __init__(self, io, sleep=time.sleep, clock=time.monotonic):
+    """`standby` False: the eject (see `eject`): the same writes and move, the standby bit of reg 0x31 left alone."""
+
+    def __init__(self, io, sleep=time.sleep, clock=time.monotonic, standby: bool = True):
         super().__init__(io, sleep, clock)
         self.move_seconds: float | None = None
+        self.standby = standby
 
     def steps(self) -> dict:
         back = STATUS_BACK_ANY_CUT  # the others after a pass ended early
         self.where = "lamp off"
         self.write((0x03, 0x00))
         self.write((0x03, 0x00))
-        self.set_bit(STANDBY, False, REG31)
+        if self.standby:
+            self.set_bit(STANDBY, False, REG31)
+        else:
+            self.expect(0x31, REG31)  # read as the standby write reads it, nothing written
         self.where = "sensors"
         self.expect(REG_STATUS, *back)
         self.set_bit(HOME_SENSOR, False, REG32)
@@ -79,7 +85,8 @@ class Quit(Sequence):
         self.set_bit(HOME_SENSOR, True, REG32)
         self.expect(REG_STATUS, *back)
         self._move()
-        self.set_bit(STANDBY, False, REG31 & ~STANDBY[1])
+        if self.standby:
+            self.set_bit(STANDBY, False, REG31 & ~STANDBY[1])
         return {"move_seconds": self.move_seconds, "status": self.status}
 
     def _move(self) -> None:
@@ -106,3 +113,12 @@ class Quit(Sequence):
 
 def quit(io, sleep=time.sleep, clock=time.monotonic) -> dict:
     return Quit(io, sleep, clock).run()
+
+
+def eject(io, sleep=time.sleep, clock=time.monotonic) -> dict:
+    """The quit without the standby: what the vendor driver's eject does inside a session (docs/protocol.md,
+    "Interrupt bytes and the eject": the same half inch out with BACKSCAN, no standby, nothing initialised again;
+    the driver goes on waiting for the next holder and loads it the same way). The chip stays out of standby
+    (reg 0x31 = f7), so optiscan/load.py can load the next holder without the scanner being switched off and on
+    (`load.after_eject_problem`). Written 2026-12-10; not run on the scanner."""
+    return Quit(io, sleep, clock, standby=False).run()

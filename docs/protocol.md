@@ -3323,6 +3323,38 @@ bring the holder home; "scan finished" may read clear before that pass, as
 after a cancelled whole pass. Each step ran on the scanner within the runs of
 2026-12-10; the cancel followed by them has run only on the model.
 
+### The eject without the standby, and the next holder loaded (written 2026-12-10, not run on the scanner)
+
+The editor's Eject used the quit of `optiscan/quit.py`, which is what the
+vendor driver does when the application quits: the half inch out, and the
+chip put in standby (reg 0x31 bit 7 clear, 77). From there nothing of ours
+starts: the scanner had to be switched off and on before the next holder
+(2026-12-10 22:38: Eject, the holder pushed in again, Connect refused with
+0x31 = 77, gpio 01: the insert byte waiting unread).
+
+The vendor's eject button does not do that (see "Interrupt bytes and the
+eject"): the same move, no standby, and the driver goes on waiting for byte
+08 and loads the next holder the same way. Now:
+
+- `quit.eject`: the quit without its two writes of 0x31 (the read stays).
+  Expected after it, the holder pushed in again: 0x01 = 22, 0x02 = 18,
+  0x03 = 00, 0x09 = 00, 0x31 = f7, 0x32 = 9f, 0x100 = f0, 0x101 = f8 (f0
+  with the holder out): the state after the cold start but for 0x02 (the
+  move's 18; the load writes its own) and the feed-finished bit
+  (`load.AFTER_EJECT`, `after_eject_problem`). Taken from the quit read
+  after the frame test (0x31 there 77 by the standby); 0x03, 0x09 and 0x100
+  are what the quit writes or a pass leaves, not read after an eject. The
+  check refuses anything else before a write.
+- `load.Load(after_eject=True)`: the same load, with the feed-finished bit
+  allowed in the status before it. After it the scanner is as after any load
+  (0x33 = 0e brings 0x31 bit 7 back? not seen: if 0x31 stays 77 the load
+  stops at its last check, with the holder already in).
+- The editor: after Eject it reads the interrupt endpoint between jobs, as it
+  does for the buttons; byte 08 (the holder pushed in) starts the load, any
+  other byte is dropped. Connect in that state (`Driver.stage` "ejected")
+  waits for the holder and loads it. The `scan` command still ends with the
+  quit and its standby.
+
 ### Same film or a new strip after Eject (the editor, written 2026-12-10, not run on the scanner)
 
 Until now every load made the editor forget the frames of the preview before

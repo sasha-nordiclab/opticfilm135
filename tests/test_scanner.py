@@ -51,6 +51,7 @@ class Recording:
     def start(self): self.calls.append("start"); return {}
     def load(self, s): self.calls.append("load"); return {}
     def quit(self): self.calls.append("quit"); return {}
+    def eject(self): self.calls.append("eject"); return {}
     def cancel(self): self.calls.append("cancel")
     def close(self): self.calls.append("close")
 
@@ -84,7 +85,7 @@ class Order(Base):
         made = [fake]
         steps = [("connect", station.connect, ["connect"]), ("start", station.start, ["start", "status"]),
                  ("load", station.load, ["load", "status"]), ("scan", lambda: station.scan(OPTS), ["scan", "status"]),
-                 ("eject", station.eject, ["quit", "status"])]
+                 ("eject", station.eject, ["eject", "status"])]
         for name, button, calls in steps:
             made[0].calls.clear()
             self.assertTrue(button())
@@ -106,7 +107,7 @@ class Order(Base):
         station.start(); self.assertEqual(wait(station)["error"]["kind"], "refused")
         station.eject(); s = wait(station)
         self.assertIsNone(s["error"])
-        self.assertIn("Off and on", s["message"])
+        self.assertIn("loaded by itself", s["message"])  # the vendor's eject: no standby, no switching off and on
         self.assertIs(s["holder"], False)
 
     def test_connect_runs_start_and_load_in_a_row(self):
@@ -155,6 +156,34 @@ class Order(Base):
         self.assertFalse(station.new_strip())  # not while a job runs
         wait(station)
 
+    def test_after_the_eject_the_holder_pushed_in_is_loaded_without_a_start(self):
+        station = self.simulated(load=0.3)
+        station.prepare(); wait(station)
+        station.scan(OPTS); wait(station)
+        loads = station.snapshot()["loads"]
+        station.eject(); s = wait(station)
+        self.assertEqual((s["error"], s["holder"], s["status"]["simulated_state"]), (None, False, "out"))
+        for _ in range(100):  # the simulation pushes the holder in 0.3 s later: byte 08, the load follows by itself
+            if station.snapshot()["holder"] is True:
+                break
+            time.sleep(0.05)
+        s = wait(station)
+        self.assertEqual((s["error"], s["holder"], s["loads"], s["status"]["simulated_state"]), (None, True, loads + 1, "loaded"))
+        self.assertTrue(any("Holder pushed in" in line for line in s["log"]))
+        station.scan(OPTS); self.assertIsNone(wait(station)["error"])  # and the next pass runs from there
+
+    def test_connect_after_the_eject_waits_for_the_holder_and_loads_it(self):
+        station = self.simulated(load=0.3)
+        station.prepare(); wait(station)
+        station.scan(OPTS); wait(station)
+        driver = station._driver
+        station._ejected = False  # the listening left out: Connect alone
+        station.eject(); wait(station)
+        station._ejected = False
+        self.assertEqual(driver.stage()["stage"], "ejected")
+        station.prepare(); s = wait(station)
+        self.assertEqual((s["error"], s["holder"], s["status"]["simulated_state"]), (None, True, "loaded"))
+
     def test_connect_opens_the_scanner_anew_after_a_usb_error(self):
         class Gone(Recording):
             fail = True
@@ -202,10 +231,20 @@ class Order(Base):
         driver.presses = [0x44]   # pressed during the pass: dropped
         time.sleep(0.8)
         self.assertEqual((driver.presses, station.snapshot()["button"]["serial"]), ([], b["serial"]))
+        driver.load_seconds = 30  # the holder stays out while the buttons are pressed
         station.eject(); self.assertIsNone(wait(station)["error"])
+        serial = station.snapshot()["button"]["serial"]
         driver.presses = [0x40]
         time.sleep(0.6)
-        self.assertEqual(driver.presses, [0x40])  # the holder is out: not read
+        # the holder is out: the station listens for the holder pushed in, a press is read and dropped
+        self.assertEqual((driver.presses, station.snapshot()["button"]["serial"], station.snapshot()["holder"]), ([], serial, False))
+        driver.presses = [0x08]
+        for _ in range(100):
+            if station.snapshot()["holder"] is True:
+                break
+            time.sleep(0.05)
+        s = wait(station)
+        self.assertEqual((s["holder"], s["error"], s["status"]["simulated_state"]), (True, None, "loaded"))
 
     def test_connect_calls_the_driver_in_order(self):
         class Staged(Recording):
