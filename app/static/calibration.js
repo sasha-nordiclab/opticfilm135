@@ -22,9 +22,9 @@ function show() {
     line(`Calibrated ${state.date.replace("T", " ").slice(0, 16)}`);
     line(`Read noise R/G/B ${noise} counts`);
     const n = state.columns.length;
-    line(n ? `${n} sensor ${n === 1 ? "pixel is" : "pixels are"} left out of every picture` : "No bad sensor pixels");
+    line(n ? `${n} bad ${n === 1 ? "pixel" : "pixels"} left out` : "No bad sensor pixels");
     if (scanName && state.columns.length && state.applied !== state.date) {
-      const again = line("The open scan was made without it: ");
+      const again = line("This scan lacks it: ");
       const b = document.createElement("button");
       b.textContent = "Open again";
       b.title = "Open the scan again with the bad sensor pixels left out";

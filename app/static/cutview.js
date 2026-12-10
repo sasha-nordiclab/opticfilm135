@@ -7,7 +7,7 @@
 // that says the cut table is shown, and the "optiscan:cut" event cut.js sends when the frames have been cut again.
 const $ = (id) => document.getElementById(id);
 const app = $("app"), view = $("cut-view"), stage = $("cut-stage"), soft = $("cut-big"), sharp = $("cut-sharp"), nav = $("cut-nav"), patch = $("cut-nav-patch");
-const MARGIN = 12;
+const MARGIN = 12, TOP = 44;  // TOP: the room the zoom buttons take above a frame shown whole
 let frame = 0, mode = "fit", cx = 0.5, cy = 0.5, full = [1, 1], stamp = Date.now(), timer = 0, drag = null, sharpUrl = "";
 
 const shown = () => app.classList.contains("tab-cut") && app.style.display !== "none";
@@ -17,20 +17,21 @@ const clamp = (v, half) => (half >= 0.5 ? 0.5 : Math.min(1 - half, Math.max(half
 // zoom: screen pixels (CSS) per pixel of the frame; null is "the whole frame in the view"
 const dpr = () => window.devicePixelRatio || 1;
 let zoom = 1 / dpr();  // the view opens at full size
-function fitZoom() { const r = view.getBoundingClientRect(); return Math.max(0.01, Math.min((r.width - 2 * MARGIN) / full[0], (r.height - 2 * MARGIN) / full[1])); }
+function fitZoom() { const r = view.getBoundingClientRect(); return Math.max(0.01, Math.min((r.width - 2 * MARGIN) / full[0], (r.height - MARGIN - TOP) / full[1])); }
 function place() {  // where the picture lies in the view, and the small window's rectangle
   const r = view.getBoundingClientRect(), z = zoom ?? fitZoom();
   const w = full[0] * z, h = full[1] * z;
   const sw = Math.min(1, r.width / w), sh = Math.min(1, r.height / h);
   cx = clamp(cx, sw / 2); cy = clamp(cy, sh / 2);
-  Object.assign(stage.style, { width: `${w}px`, height: `${h}px`, transform: `translate(${Math.round(r.width / 2 - cx * w)}px, ${Math.round(r.height / 2 - cy * h)}px)` });
+  Object.assign(stage.style, { width: `${w}px`, height: `${h}px`, transform: `translate(${Math.round(r.width / 2 - cx * w)}px, ${Math.round(r.height / 2 - cy * h + (zoom === null ? (TOP - MARGIN) / 2 : 0))}px)` });
+  $("cut-nav").hidden = zoom === null;  // the whole frame is on screen: nothing to navigate
   patch.hidden = zoom === null;
   Object.assign(patch.style, { left: `${(cx - sw / 2) * 100}%`, top: `${(cy - sh / 2) * 100}%`, width: `${sw * 100}%`, height: `${sh * 100}%` });
   stage.classList.toggle("full", zoom !== null);
   mode = zoom === null ? "fit" : "100";
   const pct = Math.round(z * dpr() * 100);
   for (const o of document.querySelectorAll("#cut-zoom button")) o.classList.toggle("on", o.dataset.v === "fit" ? zoom === null : zoom !== null && pct === 100);
-  $("cut-view-zoom").textContent = `${pct} %`;
+  $("cut-view-zoom").textContent = zoom === null || pct === 100 ? "" : `${pct} %`;  // the buttons say the rest
 }
 // Zoom by a factor about a point of the screen (pinch, Ctrl or Cmd with the wheel): from the whole frame to four times full size.
 function zoomBy(factor, x, y) {
@@ -82,7 +83,7 @@ let sharpBox = null;
 let softBusy = false, sharpBusy = false;
 function busy() {
   view.classList.toggle("busy", softBusy || sharpBusy);
-  $("cut-view-note").textContent = softBusy ? "Loading the frame…" : sharpBusy ? "Loading full size…" : "";
+  $("cut-view-note").textContent = softBusy ? "Loading…" : sharpBusy ? "Full size…" : "";
 }
 soft.addEventListener("load", () => { softBusy = false; soft.style.visibility = ""; busy(); });
 soft.addEventListener("error", () => { softBusy = false; busy(); });
@@ -102,7 +103,7 @@ async function refresh(anew) {
   try {
     const [scan, settings] = await Promise.all([fetch("/api/scan").then((r) => r.json()), fetch(`/api/frame/${n}/settings`).then((r) => r.json())]);
     const info = scan.frames?.find((f) => f.number === n);
-    if (!scan.ready || !info) { $("cut-view-note").textContent = "The frame is being cut…"; later(1000); return; }
+    if (!scan.ready || !info) { $("cut-view-note").textContent = "Cutting…"; later(1000); return; }
     size = settings.rotation % 180 ? [info.full[1], info.full[0]] : info.full;
   } catch (e) { later(1500); return; }
   const url = `/api/frame/${n}/thumb.jpg?size=2048&v=${stamp}`;

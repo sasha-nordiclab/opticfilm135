@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <title>NordicLab OptiScan 135: film editor</title>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="live.css">
+<link rel="stylesheet" href="scanview.css">
 </head>
 <body>
 <nav id="tabs"><button data-tab="scan" class="on" title="The scanner: resolution, exposure, preview and scan, the quality of the scan, calibration. The pass is shown as the sensor read it, a negative">Scan</button><button data-tab="cut" title="The whole pass as a positive: set where the frames are cut and which way up they are">Cut table</button><button data-tab="edit" title="Colour, tone and detail of the frames, and the export">Edit</button><button data-tab="dust" title="Mark dust and scratches on the frames of the open scan, repair them and check the result">Dust</button></nav>
@@ -19,26 +21,25 @@
       <h2>Scanner</h2>
       <div id="sc-status" class="text" title="What the scanner reports now"></div>
       <div id="sc-progress" class="note" title="Lines read of the pass"></div>
+      <div id="sc-activity" title="What the scanner is doing now"></div>
       <label class="field" title="Lines per inch along the film. 1200: a third of the lines, about 1.5 minutes. 1800: half, about 2 minutes. Below 3600 the exposure is 1 and the width 5184.">Resolution <select id="sc-dpi"><option value="1200">1200 dpi</option><option value="1800">1800 dpi</option><option value="3600" selected>3600 dpi</option><option value="7200">7200 dpi</option></select></label>
       <label class="field" title="How long each line gathers light, in units of the vendor's exposure: longer is less noise and a slower pass">Exposure <select id="sc-exposure"><option>1</option><option selected>2</option><option>3</option></select></label>
       <label class="field" title="Pixels across the film: 5184 is the vendor's width, 10368 reads both rows of the sensor">Sensor <select id="sc-width"><option value="2" selected>5184 px</option><option value="1">10368 px</option></select></label>
       <label class="field" title="Which side of the film faces down in the holder; the other side turns the picture over">Emulsion <select id="sc-side"><option value="down">Down</option><option value="up" selected>Up</option></select></label>
       <div class="field" title="Black and white film: the pictures are shown without colour and the colour corrections are put away">Film <span class="seg" id="film"><button data-v="colour" data-act="bw" title="Colour film">Colour</button><button data-v="bw" data-act="bw" title="Black and white film: no colour in the pictures, no colour correction">B&amp;W</button></span></div>
-      <div class="row"><button id="sc-connect" data-icon="connect" title="Connect: starts the scanner and waits for the holder to be pushed in">Connect</button><button id="sc-preview" data-icon="preview" title="Preview: a quick pass at 300 dpi, about 20 seconds; the holder stays inside for the scan">Preview</button><button id="sc-scan" data-icon="scan" title="Scan with the options above">Scan</button><button id="sc-cancel" data-icon="stop" title="Cancel what is running; the holder goes home">Cancel</button><button id="sc-eject" data-icon="eject" title="Eject the holder">Eject</button></div>
-      <div id="sc-frames" hidden>
+      <div class="row"><button id="sc-connect" data-icon="connect" title="Connect: starts the scanner and waits for the holder to be pushed in">Connect</button><button id="sc-preview" data-icon="preview" title="Preview: a quick pass at 300 dpi, about 20 seconds; the holder stays inside for the scan. Once the frames are found, Preview passes over each ticked frame at its exposure and OptiScan (Alt+click: the first pass again, frames found anew)">Preview</button><button id="sc-scan" data-icon="scan" title="Scan with the options above">Scan</button><button id="sc-cancel" data-icon="stop" title="Cancel what is running; the holder goes home">Cancel</button><button id="sc-eject" data-icon="eject" title="Eject the holder">Eject</button></div>
+      <div id="sc-frames">
         <h3 title="The frames the preview found. Each is scanned by a pass of its own at 3600 dpi and 5184 pixels, with the exposure set here">Frame by frame</h3>
-        <div class="row"><button id="sc-frames-best" data-icon="auto" title="Put back the exposure the preview advises for every frame: the longest its film takes without cutting any colour off">Optimal</button><button id="sc-frames-colours" title="OptiScan for every frame, or for none">OptiScan all</button></div>
+        <div class="row"><button id="sc-frames-best" title="Put back the exposure the preview advises for every frame: the longest its film takes without cutting any colour off">Optimal</button><button id="sc-frames-colours" title="OptiScan for every frame, or for none">OptiScan all</button></div>
         <div id="sc-frame-list"></div>
         <div id="sc-frames-note" class="note"></div>
-        <div class="row"><button id="sc-frames-go" data-icon="scan" title="Scan the chosen frames one by one, each with its exposure: one calibration, then a pass over each frame alone. The holder stays inside after the preview; this starts from there">Scan frames</button></div>
+        <div class="row"><button id="sc-frames-go" title="Scan the chosen frames one by one, each with its exposure: one calibration, then a pass over each frame alone. The holder stays inside after the preview; this starts from there">Scan these frames</button></div>
       </div>
     </section>
     <section id="quality">
       <h2>Scan quality</h2>
       <div id="q-sharp" class="note" title="How sharp this frame is, measured from the grain"></div>
-      <div id="q-bars"></div>
-      <div id="q-advice" class="text note" title="Whether a longer exposure would help this film"></div>
-      <div class="row"><button id="q-set" title="Put the advised exposure into the options of the scanner" hidden>Set exposure</button></div>
+      <div id="q-sets" title="Every frame of the scan on the scale of the sensor: red, green and blue, from the densest to the thinnest film of the frame. Click a set to choose its frame; hold the pointer over it for its figures"></div>
     </section>
     <section id="calibration">
       <h2>Calibration</h2>
@@ -47,12 +48,12 @@
     </section>
     <section id="frames-cut">
       <h2>Cut table</h2>
-      <div class="row"><button id="cut-auto" data-icon="auto" title="Auto crop: find the windows of the holder again and bring each in to its picture. The sliver of clear film that shows when the film lies a little off, and the shadow of the holder's edge, are left out">Auto crop</button><select id="cut-trim" title="Trim: how much more Auto crop takes off every side of a frame, in per cent of its length and height, for a clean edge whatever the film did"><option value="0">Trim 0</option><option value="1">1 %</option><option value="2">2 %</option><option value="3">3 %</option><option value="5">5 %</option></select><button id="cut-start" data-icon="cut" title="Cut: move, resize, remove or add the frame boxes in the strip, then cut the pass again">Cut</button></div>
+      <div class="row"><button id="cut-auto" title="Auto crop: find the windows of the holder again and bring each in to its picture. The sliver of clear film that shows when the film lies a little off, and the shadow of the holder's edge, are left out">Auto crop</button><select id="cut-trim" title="Trim: how much more Auto crop takes off every side of a frame, in per cent of its length and height, for a clean edge whatever the film did"><option value="0">No trim</option><option value="1">Trim 1 %</option><option value="2">Trim 2 %</option><option value="3">Trim 3 %</option><option value="5">Trim 5 %</option></select><button id="cut-start" data-icon="cut" title="Cut: move, resize, remove or add the frame boxes in the strip, then cut the pass again">Cut</button></div>
       <div id="cut-edit" hidden>
-        <div class="row"><button id="cut-apply" data-icon="check" title="Cut the pass by these boxes">Apply</button><button id="cut-cancel" data-icon="close" title="Leave the frames as they were">Cancel</button><button id="cut-reset" data-icon="auto" title="Forget the boxes you set and let the program find the frames again">Find frames again</button></div>
+        <div class="row"><button id="cut-apply" data-icon="check" title="Cut the pass by these boxes">Apply</button><button id="cut-cancel" data-icon="close" title="Leave the frames as they were">Cancel</button><button id="cut-reset" title="Forget the boxes you set and let the program find the frames again">Find again</button></div>
       </div>
       <div id="cut-note" class="note"></div>
-      <div class="row" id="turns"><button id="turn-left" data-icon="left" title="Turn the chosen frame left (click a frame in the pass or below to choose it)">Turn left</button><button id="turn-right" data-icon="right" title="Turn the chosen frame right">Turn right</button><button id="turn-auto" data-icon="auto" title="Turn every frame upright by a guess: the bright side of a frame (the sky) goes up. Frames with no clearly brighter side are left as they are">Upright, all frames</button></div>
+      <div class="row" id="turns"><button id="turn-left" title="Turn the chosen frame left (click a frame in the pass or below to choose it)">Turn left</button><button id="turn-right" title="Turn the chosen frame right">Turn right</button><button id="turn-auto" title="Turn every frame upright by a guess: the bright side of a frame (the sky) goes up. Frames with no clearly brighter side are left as they are">Upright all</button></div>
       <div id="turn-note" class="note"></div>
     </section>
     <section id="frame-section">
@@ -97,6 +98,7 @@
     </footer>
   </aside>
   <nav id="strip"><div id="strip-box" title="The whole pass. Click a frame to open it."><img id="strip-img" alt=""></div></nav>
+  <section id="scan-view" title="The pass, large"></section>
   <section id="cut-view" title="The chosen frame as it is cut">
     <div id="cut-stage"><img id="cut-big" alt="" draggable="false"><img id="cut-sharp" alt="" draggable="false" hidden></div>
     <div id="cut-view-bar"><span class="seg" id="cut-zoom"><button data-v="fit" title="The whole frame">Fit</button><button data-v="100" class="on" title="The frame at full size: one pixel of the scan to one of the screen. Drag the picture, scroll, or use the small window to move; a double click on the picture goes there and back">100 %</button></span><span id="cut-view-zoom" title="The size shown: 100 % is one pixel of the scan to one of the screen. Pinch, or hold Cmd and scroll, to change it"></span></div>
@@ -124,15 +126,15 @@
   <div id="set-keys" class="set-page">
     <div id="set-keys-note" class="note"></div>
     <table><tbody id="set-keys-body"></tbody></table>
-    <div class="row"><button id="set-keys-defaults" title="Every action gets its first key back">All keys back to the defaults</button></div>
+    <div class="row"><button id="set-keys-defaults" title="Every action gets its first key back">Reset keys</button></div>
   </div>
   <div id="set-panels" class="set-page">
     <div id="set-panels-list"></div>
-    <div class="row"><button id="set-panels-all" title="Tick every panel">Show everything</button></div>
+    <div class="row"><button id="set-panels-all" title="Tick every panel">Show all</button></div>
   </div>
   <div id="set-general" class="set-page">
-    <label class="field" title="The correction step the program starts with">Correction step at start <select id="set-step"><option>2.5</option><option>5</option><option>10</option><option>20</option></select></label>
-    <h3 title="They are read while a holder is loaded and nothing runs; the Eject button always ejects.">Buttons on the scanner</h3>
+    <label class="field" title="The correction step the program starts with">Start step <select id="set-step"><option>2.5</option><option>5</option><option>10</option><option>20</option></select></label>
+    <h3 title="They are read while a holder is loaded and nothing runs; the Eject button always ejects.">Scanner buttons</h3>
     <label class="field" title="What the Positive button of the scanner does">Positive <select id="sc-button-positive"><option value="none">Nothing</option><option value="preview">Preview</option><option value="scan">Scan</option><option value="eject">Eject</option></select></label>
     <label class="field" title="What the Negative button of the scanner does">Negative <select id="sc-button-negative"><option value="none">Nothing</option><option value="preview">Preview</option><option value="scan">Scan</option><option value="eject">Eject</option></select></label>
     <label class="field" title="What the Custom button of the scanner does">Custom <select id="sc-button-custom"><option value="none">Nothing</option><option value="preview">Preview</option><option value="scan">Scan</option><option value="eject">Eject</option></select></label>
@@ -149,5 +151,6 @@
 <script type="module" src="tips.js"></script>
 <script type="module" src="tabs.js"></script>
 <script type="module" src="cutview.js"></script>
+<script type="module" src="scanview.js"></script>
 </body>
 </html>

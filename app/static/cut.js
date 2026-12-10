@@ -237,6 +237,8 @@ async function start() {
     setBoxes(c.windows);
     selected = Math.max(0, +(document.querySelector("#strip-box .win.on")?.dataset.n || 1) - 1);
     draw();
+    // the table opens on the chosen frame: in a scan frame by frame the first one may lie far down the pass
+    requestAnimationFrame(() => layer?.querySelector(".cut-box.on, .cut-box")?.scrollIntoView({ block: "center" }));
   } finally { starting = false; }
 }
 function stop() {

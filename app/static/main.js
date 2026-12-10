@@ -261,7 +261,7 @@ function updateUi() {
   }
   document.querySelectorAll("#dprev button").forEach((b) => b.classList.toggle("on", b.dataset.v === state.dprev));
   document.querySelectorAll("#preview button").forEach((b) => b.classList.toggle("on", b.dataset.v === state.preview));
-  document.querySelectorAll("#pack .f b").forEach((b, i) => { b.textContent = `${"CMY"[i]} ${+s.cmy[i].toFixed(2)}`; });
+  document.querySelectorAll("#pack .f b").forEach((b, i) => { b.textContent = `${["Cyan", "Magenta", "Yellow"][i]} ${+s.cmy[i].toFixed(2)}`; });
   document.querySelectorAll("#step button").forEach((b) => b.classList.toggle("on", +b.dataset.v === state.step));
   document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.v === state.mode));
   document.querySelectorAll("#cells button").forEach((b) => b.classList.toggle("on", (b.dataset.v === "1") === state.cells));
@@ -289,7 +289,6 @@ function buildControls() {
   }
   const pack = $("pack");
   [0, 1, 2].forEach((i) => {
-    if (i) pack.insertAdjacentHTML("beforeend", '<span class="dot">·</span>');
     const f = document.createElement("span");
     f.className = "f";
     const name = ["cyan", "magenta", "yellow"][i];

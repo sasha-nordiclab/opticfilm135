@@ -18,6 +18,7 @@ import argparse
 import io
 import json
 import mmap
+import os
 import sys
 import re
 import subprocess
@@ -34,7 +35,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from optiscan import frames, session  # noqa: E402
-from optiscan.picture import chain, colour, crop, defects, detail, develop, fill, negative, sharpness, stripes  # noqa: E402
+from optiscan.picture import chain, colour, crop, defects, detail, develop, fill, negative, noise, sharpness, stripes  # noqa: E402
 import dust  # noqa: E402  (app/dust.py)
 import scanner  # noqa: E402  (app/scanner.py)
 
@@ -62,6 +63,18 @@ MAX_FRAMES = 40
 MOST_TRIM = 10          # per cent a side: the most Auto crop takes off on top of what it finds
 
 
+def scanned(data, windows) -> list:
+    """Of `windows` those the pass has lines for. A scan frame by frame holds the lines of its frames and zeros between
+    them (app/scanner.py, join_frames), while frames.find_windows names every window of the holder: the frames that were
+    not scanned are no frames of this scan. All of them when none has lines (nothing is known then)."""
+    def has(w) -> bool:
+        lo, hi = max(0, w[0]), min(w[1], data.shape[0])
+        rows = data[lo + (hi - lo) // 4 : hi - (hi - lo) // 4 : max(1, (hi - lo) // 64), ::97]
+        return bool(rows.size) and float((rows != 0).any(axis=(1, 2)).mean()) > 0.5
+    kept = [w for w in windows if has(w)]
+    return kept or list(windows)
+
+
 def validate_windows(windows, lines: int, width: int, dpi: int) -> list[tuple[int, int, int, int]]:
     """The windows (first line, line after the last, first pixel, pixel after the last; the units of frames.find_windows) as
     a list of int tuples, or ValueError saying what is wrong: inside the pass, a sane size, sorted along the pass, no overlap."""
@@ -86,6 +99,27 @@ def validate_windows(windows, lines: int, width: int, dpi: int) -> list[tuple[in
     return out
 
 
+CROP_MOST = 2048  # output pixels a side of one raw crop
+CROP_STEPS = (1, 2, 4, 8)
+
+
+def crop_window(line: int, pixel: int, lines: int, pixels: int, step: int, have: int, width: int) -> tuple | None:
+    """(line, pixel, lines, pixels) of a raw crop clamped to a pass of `have` lines and `width` columns; None when nothing of it is
+    inside. ValueError (a bad request) for a step that is not one of CROP_STEPS or for more than CROP_MOST output pixels a side."""
+    if step not in CROP_STEPS:
+        raise ValueError(f"step must be one of {', '.join(map(str, CROP_STEPS))}")
+    if lines < 1 or pixels < 1:
+        raise ValueError("lines and pixels must be at least 1")
+    lo, hi = max(0, line), min(have, line + lines)
+    left, right = max(0, pixel), min(width, pixel + pixels)
+    if hi <= lo or right <= left:
+        return None
+    lines, pixels = hi - lo, right - left
+    if -(-lines // step) > CROP_MOST or -(-pixels // step) > CROP_MOST:
+        raise ValueError(f"a crop is at most {CROP_MOST} x {CROP_MOST} output pixels: take a larger step or less")
+    return lo, left, lines, pixels
+
+
 class Scan:
     def __init__(self, directory: Path, mirror: bool):
         self.dir, self.mirror = directory, mirror
@@ -97,9 +131,10 @@ class Scan:
         self.density, self.levels, self.stats, self.windows, self.edits = {}, {}, {}, [], {}
         self.numbers, self.gains = {}, None
         self.strip_jpg, self.strip_size = b"", (0, 0)
+        self.raw_top = None  # white of the raw table picture (Scan.raw_top_value)
         self.dpi, self.exposure = 3600, 1.0
         self.width = frames.pass_width(directory / "pass.raw")  # pixels in a line: 10368 for a pass at sensor speed 1
-        self.fill, self.sharp, self.sharp_lock = None, {}, threading.Lock()
+        self.fill, self.fills, self.sharp, self.sharp_lock = None, {}, {}, threading.Lock()
         self.grain, self.fit_cache, self.detail_lock = {}, {}, threading.Lock()
         self.export_note = ""
         self.calibration, self.bad_columns, self.ckey = self._calibration()
@@ -202,7 +237,7 @@ class Scan:
         if not (isinstance(trim, (int, float)) and not isinstance(trim, bool) and 0 <= trim <= MOST_TRIM):
             raise ValueError(f"trim: 0 to {MOST_TRIM} per cent")
         def work(samples, data):
-            windows, lag = frames.find_windows(samples, self.dpi, self.width), frames.shift(self.dpi)
+            windows, lag = scanned(data, frames.find_windows(samples, self.dpi, self.width)), frames.shift(self.dpi)
             if not windows:
                 raise ValueError("no frames found in this pass")
             base = crop.base_level(data, windows, lag, self.dpi, self.width)
@@ -211,12 +246,12 @@ class Scan:
         kept = self.cache / "auto-crop.json"  # the search does not depend on the cut or the side: another trim is arithmetic on it
         try:
             doc = json.loads(kept.read_text())
-            if doc["cache"] != CACHE_VERSION or doc["pass"] != (self.dir / "pass.raw").stat().st_mtime_ns:
+            if doc["cache"] != CACHE_VERSION or doc["pass"] != (self.dir / "pass.raw").stat().st_mtime_ns or doc.get("scanned") != 1:
                 raise ValueError
             windows, tight = [tuple(w) for w in doc["windows"]], [(tuple(t), ok) for t, ok in doc["tight"]]
         except (OSError, ValueError, KeyError, TypeError):
             windows, tight = self.with_pass(work)
-            kept.write_text(json.dumps({"cache": CACHE_VERSION, "pass": (self.dir / "pass.raw").stat().st_mtime_ns,
+            kept.write_text(json.dumps({"cache": CACHE_VERSION, "pass": (self.dir / "pass.raw").stat().st_mtime_ns, "scanned": 1,
                                         "windows": [[int(v) for v in w] for w in windows], "tight": [[[int(v) for v in t], bool(ok)] for t, ok in tight]}))
         found = [[t[0] - w[0], w[1] - t[1], t[2] - w[2], w[3] - t[3]] for w, (t, _) in zip(windows, tight)]  # before the trim
         inside = lambda t: (lambda dx, dy: (t[0] + dx, t[1] - dx, t[2] + dy, t[3] - dy))(round((t[1] - t[0]) * trim / 100), round((t[3] - t[2]) * trim / 100))
@@ -271,6 +306,9 @@ class Scan:
         for n in sorted(previews):
             self.density[n] = develop.density(previews[n], self.numbers)
         self.fill = self._fill(previews)
+        # the same per frame, from the samples of the pass itself (as the meter of a preview reads them)
+        self.fills = self.with_pass(lambda samples, data: {
+            n: fill.measure_samples(fill.window_samples(data, self.windows[n - 1]), self.used, "film", scanner.EXPOSURES) for n in sorted(previews)})
         self.strip_size = Image.open(io.BytesIO(self.strip_jpg)).size
         self.done, self.ready, self.stage = self.total, True, "ready"
 
@@ -306,7 +344,7 @@ class Scan:
         if not meta:
             self.stage = "finding the frames"
             dpi = frames.dpi_of(samples, self.width)
-            windows = self.cut or frames.find_windows(samples, dpi, self.width)
+            windows = self.cut or scanned(data, frames.find_windows(samples, dpi, self.width))
             self.dpi, self.windows, self.total = dpi, [tuple(w) for w in windows], len(windows) + 1
             self.stage = "streaks of the sensor"
             kept = self.cache / "gains.npy"  # the streaks belong to the pass, not to the cut: another cut reads them back
@@ -377,6 +415,67 @@ class Scan:
         rgb[~film] = HOLDER
         return jpeg(rgb, 88)
 
+    def _table_picture(self, data) -> np.ndarray:
+        """The reduced pass of the table picture (TABLE_FINER times finer than the strip), float32 rows x columns x 3: the
+        colours from their own lines (frames.shift), times the gains of the streaks, flipped when the scan is mirrored."""
+        kl = max(1, STRIP_PIXELS * self.dpi // frames.DPI // TABLE_FINER)
+        kp = max(1, self.strip_pixels() // TABLE_FINER)
+        lag = frames.shift(self.dpi)
+        rows = np.arange(0, data.shape[0] - max(lag), kl)
+        picture = np.stack([data[rows + lag[c], ::kp, c] for c in range(3)], axis=-1).astype(np.float32)
+        picture *= np.where(np.isnan(self.gains), 1.0, self.gains)[::kp][None]
+        return picture[:, ::-1] if self.mirror else picture
+
+    @staticmethod
+    def _raw_top_of(picture: np.ndarray) -> float:
+        """The value that is white in the raw picture: the 99.5th percentile of the reduced picture, at least 1."""
+        return max(1.0, float(np.percentile(picture[::4, ::4], 99.5)))
+
+    def _top_path(self) -> Path:
+        return self.cache / f"table2-raw-{'m' if self.mirror else 'p'}.top"
+
+    def _keep_raw_top(self, top: float) -> None:
+        self.raw_top = top
+        try:
+            self.cache.mkdir(parents=True, exist_ok=True)
+            self._top_path().write_text(repr(top))
+        except OSError:
+            pass  # only a cache: the number is made again
+
+    def raw_top_value(self) -> float:
+        """The white of the raw table picture, the same number the picture was made with: in memory, else beside the
+        picture in the cache, else made the way table_jpg makes it (a picture cached by an older run has no number)."""
+        if self.raw_top is None:
+            try:
+                self.raw_top = float(self._top_path().read_text())
+            except (OSError, ValueError):
+                self._keep_raw_top(self.with_pass(lambda samples, data: self._raw_top_of(self._table_picture(data))))
+        return self.raw_top
+
+    def raw_crop(self, line: int, pixel: int, lines: int, pixels: int, step: int = 1) -> tuple:
+        """(jpeg, {"line", "pixel", "lines", "pixels"}): a part of the pass at full resolution, in the look of the raw table
+        picture (table_jpg(raw=True)) so that it lies exactly over it. `line`/`lines` are lines of the pass, `pixel`/`pixels`
+        columns as displayed (flipped when the scan is mirrored); every `step`-th line and column. The three colours of a
+        row come from their own lines (frames.shift), the streak gains are applied, white is the same number as in the
+        table picture. Clamped to the pass; None for the jpeg when nothing of the region is in it."""
+        lag = frames.shift(self.dpi)
+        size = self.pass_lines()
+        got = crop_window(line, pixel, lines, pixels, step, size - max(lag), self.width)
+        if got is None:
+            return None, {}
+        line, pixel, lines, pixels = got
+        top, gains = self.raw_top_value(), np.where(np.isnan(self.gains), 1.0, self.gains)
+
+        def work(samples, data):
+            rows = np.arange(line, line + lines, step)
+            cols = np.arange(pixel, pixel + pixels, step)
+            cols = self.width - 1 - cols if self.mirror else cols
+            block = np.stack([data[(rows + lag[c])[:, None], cols[None, :], c] for c in range(3)], axis=-1).astype(np.float32)
+            block *= gains[cols]
+            return jpeg(np.clip(block / top, 0, 1) ** (1 / 2.2), 90)
+
+        return self.with_pass(work), {"line": line, "pixel": pixel, "lines": lines, "pixels": pixels}
+
     def table_jpg(self, raw: bool = False) -> bytes:
         """The whole pass, large: TABLE_FINER times finer than the strip each way. For the cutting table all of it
         as a positive (the holder between the frames too: the frame boxes are set by what is seen there). `raw`:
@@ -384,25 +483,21 @@ class Scan:
         places white), a display gamma, nothing else. Made once."""
         # One picture per side of the film, whatever the cut: it is the ground the frame boxes are drawn on, and a new
         # cut must not wait for it (its tones come from the frames of the cut that was in force when it was made).
-        path = self.cache / f"table-{'raw-' if raw else ''}{'m' if self.mirror else 'p'}.jpg"
+        path = self.cache / f"table2-{'raw-' if raw else ''}{'m' if self.mirror else 'p'}.jpg"  # 2: the lines no pass went over are dark
         with self.detail_lock:
             if path.exists():
                 return path.read_bytes()
 
         def work(samples, data):
-            kl = max(1, STRIP_PIXELS * self.dpi // frames.DPI // TABLE_FINER)
-            kp = max(1, self.strip_pixels() // TABLE_FINER)
-            lag = frames.shift(self.dpi)
-            rows = np.arange(0, data.shape[0] - max(lag), kl)
-            picture = np.stack([data[rows + lag[c], ::kp, c] for c in range(3)], axis=-1).astype(np.float32)
-            picture *= np.where(np.isnan(self.gains), 1.0, self.gains)[::kp][None]
-            if self.mirror:
-                picture = picture[:, ::-1]
+            picture = self._table_picture(data)
             if raw:
-                top = max(1.0, float(np.percentile(picture[::4, ::4], 99.5)))
+                top = self._raw_top_of(picture)
+                self._keep_raw_top(top)
                 return jpeg(np.clip(picture / top, 0, 1) ** (1 / 2.2), 88)
             black, white, pivot = np.mean(list(self.stats.values()), axis=0)
-            return jpeg(colour.to_srgb(chain.render_wide(develop.density(picture, self.numbers), chain.clean(None), self.exposure, black, white, pivot)), 88)
+            rgb = colour.to_srgb(chain.render_wide(develop.density(picture, self.numbers), chain.clean(None), self.exposure, black, white, pivot))
+            rgb[~picture.any(axis=(1, 2))] = HOLDER  # a scan frame by frame has no lines between its frames: not the white of a positive
+            return jpeg(rgb, 88)
 
         body = self.with_pass(work)
         path.write_bytes(body)
@@ -425,6 +520,8 @@ class Scan:
                "progress": {"stage": self.stage, "done": self.done, "total": self.total},
                "calibration": self.calibration["date"] if self.calibration else None}
         if self.ready:
+            out["dpi"] = self.dpi
+            out["lines"], out["pixels"] = self.pass_lines(), self.width  # of the pass: what raw crops are asked in
             out.update(
                 strip={"exposure": self.exposure, "range": chain.RANGE, "purity": chain.PURITY,
                        "width": self.strip_size[0], "height": self.strip_size[1]},
@@ -436,6 +533,7 @@ class Scan:
                 frames=[{"number": n, "width": self.density[n].shape[1], "height": self.density[n].shape[0],
                          "black": self.stats[n][0], "white": self.stats[n][1], "pivot": self.stats[n][2],
                          "window": self.strip_window(self.windows[n - 1]),
+                         "fill": self.fills.get(n),  # how full the converter was in this frame alone
                          "full": list(develop.frame_size(self.windows[n - 1], self.dpi, self.width))[::-1]}  # [columns, rows] at full size, before the rotation
                         for n in sorted(self.density)])
         return out
@@ -453,6 +551,20 @@ class Scan:
                         lambda samples, data: sharpness.measure_frame(data, self.windows[n - 1], self.dpi, self.mirror, self.gains))
                     path.write_text(json.dumps(self.sharp[n]))
             return self.sharp[n]
+
+    def noise(self, n: int) -> dict:
+        """The signal to noise of frame n (optiscan/picture/noise.py), from the samples of pass.raw inside its window:
+        measured on the first request, kept in memory and in app-cache/noise-<n>.json."""
+        with self.sharp_lock:
+            key = ("noise", n)
+            if key not in self.sharp:
+                path = self.cache / f"noise-{n}{self.ckey}.json"
+                try:
+                    self.sharp[key] = json.loads(path.read_text())
+                except (OSError, ValueError):
+                    self.sharp[key] = self.with_pass(lambda samples, data: noise.measure(data, self.windows[n - 1]))
+                    path.write_text(json.dumps(self.sharp[key]))
+            return self.sharp[key]
 
     def level(self, n: int, level: int) -> np.ndarray:
         with self.lock:
@@ -662,10 +774,34 @@ def folder_text(path: Path) -> str:
     return "~" + text[len(home):] if text == home or text.startswith(home + "/") else text
 
 
+LIST_PROBLEM = None  # why the folder of the scans could not be listed, when it could not
+
+
+def lines_in(out: Path) -> None:
+    """The station's word that every line of a pass is in pass.raw: the scan is made ready in the background while the
+    holder comes back, and `Handler.open` takes it when the page asks for that scan. Called from the thread that reads
+    the scanner, so nothing is done here but starting the work."""
+    def work():
+        try:
+            mirror = bool(json.loads((out / "scan.json").read_text()).get("mirror"))
+            scan = Scan(out.resolve(), mirror)
+        except Exception:
+            return  # opened the usual way when the pass is over
+        Handler.early = scan
+        scan.load()
+    threading.Thread(target=work, daemon=True).start()
+
+
 def scan_list() -> list:
     """The directories under SCANS that hold a pass.raw, newest first."""
+    global LIST_PROBLEM
     out = []
-    for d in sorted(SCANS.glob("*"), reverse=True) if SCANS.is_dir() else []:
+    try:  # named, not globbed: a folder the system will not let the program list says so (a glob gives nothing, silently)
+        inside = sorted((SCANS / name for name in os.listdir(SCANS)), reverse=True) if SCANS.is_dir() else []
+        LIST_PROBLEM = None
+    except OSError as e:
+        inside, LIST_PROBLEM = [], f"{type(e).__name__}: {e.strerror or e}"
+    for d in inside:
         raw = d / "pass.raw"
         if not raw.is_file():
             continue
@@ -684,6 +820,7 @@ class Handler(BaseHTTPRequestHandler):
     scan: Scan | None = None
     station: scanner.Station
     mirror = False  # the default for an opened scan that has no scan.json
+    early = None    # the scan of a pass whose lines are all in, made while the holder is on its way back (lines_in)
 
     def log_message(self, *args):
         pass
@@ -692,7 +829,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-cache")
+        if "Cache-Control" not in (headers or {}):
+            self.send_header("Cache-Control", "no-cache")
         for k, v in (headers or {}).items():
             self.send_header(k, str(v))
         self.end_headers()
@@ -721,6 +859,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(path.read_bytes(), TYPES.get(path.suffix, "application/octet-stream"))
         if parts[1:2] == ["scanner"]:
             return self.scanner_route(method, parts[2:], query)
+        if parts[1:] == ["raw", "crop.jpg"] and method == "GET":
+            return self.raw_crop(query)
         if parts[1:2] == ["dust"]:
             return dust.route(self, method, parts[2:], scan)
         if parts[1:] == ["prefs"] and method in ("GET", "PUT"):
@@ -728,7 +868,8 @@ class Handler(BaseHTTPRequestHandler):
         if parts[1:] == ["scans"] and method == "GET":
             return self.json(scan_list())
         if parts[1:] == ["scans", "folder"] and method == "GET":
-            return self.json({"path": folder_text(SCANS), "reveal": sys.platform == "darwin"})
+            scan_list()
+            return self.json({"path": folder_text(SCANS), "reveal": sys.platform == "darwin", "problem": LIST_PROBLEM})
         if parts[1:] == ["reveal"] and method == "POST":
             return self.reveal()
         if parts[1:] == ["calibration"] and method == "GET":
@@ -771,6 +912,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(body, "application/octet-stream", headers={"X-Width": d.shape[1], "X-Height": d.shape[0]})
             if what == "sharpness":
                 return self.json(scan.sharpness(n))
+            if what == "noise":
+                return self.json(scan.noise(n))
             if what == "thumb.jpg":
                 return self.send(scan.thumb(n, max(60, min(4096, int(query.get("size", 240))))), "image/jpeg")
             if what == "settings":
@@ -834,9 +977,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(station.plan(Handler.scan.dir) if Handler.scan is not None else {"error": "No scan is open."})
         if method == "GET" and parts == ["strip"]:
             fine = query.get("fine") == "1"  # the picture the Scan window shows large
-            first, rows = station.strip_rows(int(query.get("since", 0)), fine)
+            if "changed_after" in query:  # the rows a later pass of a frame rewrote after that revision: one span
+                revision, first, rows = station.strip_changes(int(query["changed_after"]), fine)
+            else:
+                first, rows, revision = station.strip_view(int(query.get("since", 0)), fine)
             body = rows.astype("<u2").tobytes()
-            return self.send(body, "application/octet-stream", headers={"X-First": first, "X-Rows": len(rows), "X-Width": rows.shape[1]})
+            return self.send(body, "application/octet-stream",
+                             headers={"X-First": first, "X-Rows": len(rows), "X-Width": rows.shape[1], "X-Revision": revision})
         if method == "POST" and len(parts) == 1:
             if parts[0] == "cancel":
                 station.cancel()
@@ -854,6 +1001,54 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"error": "not found"}, 404)
             return self.json(station.snapshot(), 202 if accepted else 409)
         return self.json({"error": "not found"}, 404)
+
+    def raw_crop(self, query: dict):
+        """GET /api/raw/crop.jpg?source=live|scan&line=L&pixel=P&lines=N&pixels=M&step=S[&v=...]: a part of the raw negative (the
+        pass as the sensor read it) at full resolution, a JPEG ceil(pixels/step) x ceil(lines/step), lines running down.
+        line/lines are lines of the pass, pixel/pixels columns as displayed (flipped when the scan's mirror is on), so a crop lies
+        over the same place of the raw base picture. Clamped to the pass (X-Line, X-Pixel, X-Lines, X-Pixels say what came back);
+        400 for a bad parameter or more than 2048 output pixels a side.
+        source=scan: the open scan, in the look of strip.jpg?size=table&look=raw (gains, same white, colours from their own
+        lines); 409 when none is open or it is not ready. source=live: the pass the scanner is making or made last, value/65535 with
+        gamma 1/2.2 and the three colours from the same line (a rough picture, as the live strip); 404 when there is no such
+        pass or the region has no lines yet. Cacheable only for a scan, and only with `v`."""
+        try:
+            source = query["source"]
+            numbers = {k: int(query.get(k, default)) for k, default in
+                       (("line", 0), ("pixel", 0), ("lines", 256), ("pixels", 256), ("step", 1))}
+        except KeyError:
+            return self.json({"error": "source=live|scan is needed"}, 400)
+        if source not in ("live", "scan"):
+            return self.json({"error": "source must be live or scan"}, 400)
+        line, pixel, lines, pixels, step = (numbers[k] for k in ("line", "pixel", "lines", "pixels", "step"))
+        if source == "scan":
+            scan = Handler.scan
+            if scan is None or not scan.ready:
+                return self.json({"error": "No scan is open." if scan is None else "The scan is not ready."}, 409)
+            body, got = scan.raw_crop(line, pixel, lines, pixels, step)
+            if body is None:
+                return self.json({"error": "That region holds no lines of the pass."}, 404)
+            headers = {"X-Have-Lines": scan.pass_lines(), "X-Dpi": scan.dpi, "X-Width": scan.width,
+                       "Cache-Control": "max-age=3600" if "v" in query else "no-store"}
+        else:
+            live = self.station.raw_pass()
+            if live is None:
+                return self.json({"error": "There is no pass whose raw lines can be served."}, 404)
+            _, have = self.station.raw_lines(0, 0)
+            window = crop_window(line, pixel, lines, pixels, step, have, live["width"])
+            rows = None
+            if window is not None:
+                rows, have = self.station.raw_lines(window[0], window[2], step)
+            if rows is None or not len(rows):
+                return self.json({"error": "The region holds no lines yet.", "have_lines": have}, 404)
+            line, pixel, lines, pixels = window
+            cols = np.arange(pixel, pixel + pixels, step)
+            cols = live["width"] - 1 - cols if live["mirror"] else cols
+            body = jpeg(np.clip(rows[:, cols].astype(np.float32) / 65535, 0, 1) ** (1 / 2.2), 90)
+            got = {"line": line, "pixel": pixel, "lines": lines, "pixels": pixels}
+            headers = {"X-Have-Lines": have, "X-Dpi": live["dpi"], "X-Width": live["width"], "Cache-Control": "no-store"}
+        headers.update({"X-Line": got["line"], "X-Pixel": got["pixel"], "X-Lines": got["lines"], "X-Pixels": got["pixels"]})
+        return self.send(body, "image/jpeg", headers=headers)
 
     def prefs(self, method: str):
         """What the person chose in the page (keys, panels, the options of the scanner): one JSON object, kept in the scans
@@ -990,9 +1185,13 @@ class Handler(BaseHTTPRequestHandler):
                 kept = {}
             if kept.get("mirror") != bool(mirror):
                 (d / "scan.json").write_text(json.dumps({**kept, "mirror": bool(mirror)}, indent=1))
-        scan = Scan(d.resolve(), bool(mirror))
-        Handler.scan = scan
-        threading.Thread(target=scan.load, daemon=True).start()
+        early, Handler.early = Handler.early, None
+        if early is not None and early.dir == d.resolve() and early.mirror == bool(mirror) and not early.error:
+            Handler.scan = early  # made while the holder was on its way back: ready, or nearly
+        else:
+            scan = Scan(d.resolve(), bool(mirror))
+            Handler.scan = scan
+            threading.Thread(target=scan.load, daemon=True).start()
         return self.json({"name": d.name, "path": str(d.resolve()), "mirror": bool(mirror)})
 
     def do_GET(self):
@@ -1033,15 +1232,20 @@ def main(argv=None) -> int:
         SCANS = args.scans.resolve()
     from optiscan import moves
     moves.select = moves.DEFAULT  # fast holder moves in eighth steps, as the commands make them
+    moves.percent = moves.FAST_PERCENT  # and at the commands' top speed
     Handler.mirror = args.mirror
     if args.simulate:
         if not args.simulate.is_file():
             print(f"no such file: {args.simulate}", file=sys.stderr)
             return 2
-        make = lambda report: scanner.SimulatedDriver(args.simulate, report=report, preview_raw=args.simulate_preview)
+        def make(report):
+            driver = scanner.SimulatedDriver(args.simulate, report=report, preview_raw=args.simulate_preview)
+            driver.return_seconds = 8.0
+            return driver
         Handler.station = scanner.Station(make, SCANS)
     else:
         Handler.station = scanner.Station(scans=SCANS)
+    Handler.station.on_lines_in = lines_in
     if args.scan:
         scan = Scan(args.scan.resolve(), args.mirror)
         if not (scan.dir / "pass.raw").exists() and not (scan.cache / f"meta-{scan.tag()}.json").exists():

@@ -58,9 +58,9 @@ window.addEventListener("keyup", (e) => {
 document.addEventListener("click", (e) => { if (e.detail > 0) e.target.closest?.("button")?.blur(); });
 
 // ---------- panels: what is shown ----------
-const PANELS = [["scans", "Scans"], ["scanner", "Scanner"], ["quality", "Scan quality"], ["calibration", "Calibration"], ["frames-cut", "Frames"], ["frame-section", "Frame"],
-  ["detail-section", "Detail"], ["steps-section", "Correction steps"], ["view-section", "View"], ["strip", "Strip of the pass"], ["filmstrip", "Frames along the bottom"],
-  ["navigator", "Navigator"], ["viewbar", "Layout and zoom buttons"], ["status", "Status line"]];
+const PANELS = [["scans", "Scans"], ["scanner", "Scanner"], ["quality", "Scan quality"], ["calibration", "Calibration"], ["frames-cut", "Cut table"], ["frame-section", "Frame"],
+  ["detail-section", "Detail"], ["steps-section", "Correction steps"], ["view-section", "View"], ["strip", "Pass strip"], ["filmstrip", "Frame strip"],
+  ["navigator", "Navigator"], ["viewbar", "View buttons"], ["status", "Status line"]];
 function applyPanels() {
   const hidden = pref("hidden", []);
   for (const [id] of PANELS) $(id)?.classList.toggle("off", hidden.includes(id));
@@ -95,7 +95,7 @@ function drawKeys() {
     back.onclick = () => assign(a, a.combo);
     body.append(row);
   }
-  $("set-keys-note").textContent = note || "Click a key to change it. Esc leaves it as it is.";
+  $("set-keys-note").textContent = note || "Click a key to change it. Esc cancels.";
 }
 
 // Gives the action this key; an action that had it is left without one.
@@ -171,6 +171,6 @@ $("set-reset").onclick = async () => {
 };
 
 action("settings", "Settings", "Meta+Comma", openSettings);
-action("panels", "Hide or show the side panels", "Tab", togglePanels);
+action("panels", "Side panels on/off", "Tab", togglePanels);
 showPage("keys");
 applyPanels();

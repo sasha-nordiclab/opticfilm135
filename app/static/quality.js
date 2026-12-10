@@ -1,143 +1,116 @@
-// The "Scan quality" section: how full the exposure was (bars, clipping, advice) and the real sharpness of
-// the frame shown. Reads /api/scan (fill of the opened scan), the scanner snapshot that scanner.js passes on
-// as the window event "optiscan:snapshot" (live fill during a scan) and /api/frame/<n>/sharpness.
-// Nothing here talks to the scanner; "Set exposure" only sets the select of the Scanner section.
+// The "Scan quality" section: for every frame of the opened scan a small set of bars (red, green, blue: how full
+// the sensor was, or gets at the exposure chosen for the frame in "Frame by frame") and the sharpness of the frame
+// shown. Reads /api/scan and /api/frame/<n>/sharpness|noise; hears the scanner snapshot that scanner.js passes on
+// ("optiscan:snapshot") only to know that a pass is under way. Nothing here talks to the scanner.
 const $ = (id) => document.getElementById(id);
 const NAMES = { red: "Red", green: "Green", blue: "Blue" };
-const HEADROOM = 0.9;      // meter.HEADROOM: the thinnest place of the film should stay below this share of the scale
-const LOW = 0.5;           // the range to keep the brightest channel in starts at this share of the headroom: below it a stop of the scale is unused
-const SHOW_CLIPPED = 0.001; // a clipped share above this is shown red and advised against
+const HEADROOM = 0.9;      // meter.HEADROOM: the thinnest place of the film should stay below this share
+const LOW = 0.5;           // the range to keep the fullest colour in starts at this share of the headroom
+const SHOW_CLIPPED = 0.001; // a clipped share above this is shown red
 
-let stored = null, live = null, scanning = false;
-
+let scanning = false;
 const pct = (v) => `${Math.round(100 * v)} %`;
-const clipText = (v) => (v >= 0.01 ? `${(100 * v).toFixed(1)} %` : `${(100 * v).toFixed(2)} %`);
 
-// ---------- the bars ----------
-function bars(f) {
-  const box = $("q-bars");
+let frameNow = 0, frameFills = {}, chosen = {};
+const frameNoise = {};
+window.addEventListener("optiscan:exposures", (e) => { chosen = e.detail || {}; show(); });
+const stops = (a, b) => (a > 0 && b > 0 ? Math.log2(a / b).toFixed(1) : "–");
+
+// The bars of a frame show how full the sensor is: the share of the converter's scale or of the pixel's well,
+// whichever is fuller (at the gain of the long exposures red, green and blue fill the pixel before the converter).
+const sensor = (f, e) => (f.well && f.basis === "film" ? f.well[e > 2 ? 1 : 0].map((w) => Math.max(1, w)) : [1, 1, 1]);
+function onSensor(f, each, k = [1, 1, 1]) {  // each: the exposure of every colour
+  return f.channels.map((ch, i) => {
+    const w = sensor(f, each[i])[i] * k[i];
+    return { ...ch, peak: ch.peak * w, typical: ch.typical * w, floor: (ch.floor ?? 0) * w };
+  });
+}
+function atChosen(n, f) {
+  const c = chosen[n], g = f.line_gain;
+  if (Object.keys(chosen).length !== Object.keys(frameFills).length) return null;  // a scan of some frames only: its numbers are not the plan's
+  if (!c || !g || !f.exposure || f.basis !== "film" || c.each.every((e) => Math.abs(e - f.exposure) < 0.05)) return null;
+  const level = (x) => x * (x > 2 ? g[1] : g[0]);
+  return { exposure: c.exposure, each: c.each, optiscan: c.optiscan, channels: onSensor(f, c.each, c.each.map((e) => level(e) / level(f.exposure))) };
+}
+function hint(n, f) {
+  const nz = frameNoise[n], will = atChosen(n, f);
+  const lines = f.channels.map((ch, i) => {
+    const z = nz && nz[i];
+    return `${NAMES[ch.name]}: ${Math.round(100 * (ch.floor ?? 0))}–${Math.round(100 * ch.peak)} % of the scale, ${stops(ch.peak, ch.floor ?? 0)} stops`
+      + (z ? `; signal to noise ${Math.round(z.snr)}, ${Math.round(z.dense_snr)} in the densest film; ${stops(ch.peak * 65535, z.dense_noise)} stops above the noise` : "");
+  });
+  const then = (will ? `\n${will.optiscan ? "With OptiScan" : `At exposure ${will.exposure}`}, worked out from this pass, the sensor is full to: ${will.channels.map((ch, i) => `${NAMES[ch.name].toLowerCase()} ${pct(ch.peak)}${will.optiscan ? ` (pass at ${will.each[i]})` : ""}`).join(", ")}.` : "")
+    + "\nThe bars show how full the sensor is: the pixel or the converter, whichever fills first.";
+  return `Frame ${n}, as scanned at exposure ${f.exposure ?? "?"}\n${lines.join("\n")}\nNoise is that of the scanner and the grain of the film together.${then}`;
+}
+function frameSets(on) {
+  const box = $("q-sets");
   box.replaceChildren();
-  if (!f) return;
-  const top = f.headroom ?? HEADROOM, low = top * LOW;
-  const lead = f.channels.reduce((a, b) => (b.peak > a.peak ? b : a));  // the exposure is one for all: the brightest channel sets it
-  const where = (v) => (v > top ? "over" : v < low ? "under" : "good");
-  // The picture is inside what the scanner can read when nothing is cut off at either end of the scale.
-  const cutTop = (ch) => ch.clipped > SHOW_CLIPPED, cutBottom = (ch) => (ch.zero ?? 0) > SHOW_CLIPPED;
-  const fits = document.createElement("div");
-  fits.className = "yn";
-  const inside = !f.channels.some((ch) => cutTop(ch) || cutBottom(ch));
-  fits.title = "Whether the frames, from their darkest to their lightest place, are inside what the scanner can read: nothing cut off at the top of the scale or at zero";
-  fits.innerHTML = `<span>Picture in range</span><b class="${inside ? "yes" : "no"}">${inside ? "Yes" : "No"}</b>`;
-  box.append(fits);
-  for (const ch of f.channels) {
-    const row = document.createElement("div");
-    row.className = "q-row";
-    const name = document.createElement("span");
-    name.textContent = ch.name[0].toUpperCase();
-    const bar = document.createElement("div");
-    bar.className = `q-bar ${ch.name}`;
-    const verdict = ch !== lead ? "The exposure is set by the brightest channel, not this one."
-      : { good: "It is inside the range.", under: "Below the range: a longer exposure would give less noise.", over: "Above the range: the thinnest film may clip, use a shorter exposure." }[where(ch.peak)];
-    const from = ch.floor ?? 0;
-    const ends = cutTop(ch) ? ` Cut off at the top in ${clipText(ch.clipped)} of the picture.` : cutBottom(ch) ? ` Cut off at zero in ${clipText(ch.zero)} of the picture.` : "";
-    bar.title = `${NAMES[ch.name]}: the picture takes ${pct(from)} to ${pct(ch.peak)} of the scale (coloured part: densest to thinnest film; white mark: the thinnest), typical ${pct(ch.typical)} (dark mark).${ends} `
-      + `Lighter band: where to keep the mark of the brightest channel, ${pct(low)} to ${pct(top)}. ${verdict}`;
-    const zone = document.createElement("div");
-    zone.className = "q-zone";
-    zone.style.left = `${100 * low}%`;
-    zone.style.width = `${100 * (top - low)}%`;
-    const fillPart = document.createElement("div");
-    fillPart.className = "q-fill";
-    fillPart.style.left = `${Math.min(100, 100 * from)}%`;
-    fillPart.style.width = `${Math.max(0.5, Math.min(100, 100 * ch.peak) - 100 * from)}%`;
-    const mid = document.createElement("div");
-    mid.className = "q-mid";
-    mid.style.left = `${Math.min(100, 100 * ch.typical)}%`;
-    const peak = document.createElement("div");
-    peak.className = "q-peak";
-    peak.style.left = `${Math.min(100, 100 * ch.peak)}%`;
-    const tick = document.createElement("div");
-    tick.className = "q-tick";
-    tick.style.left = `${100 * top}%`;
-    bar.append(zone, fillPart, mid, tick, peak);
-    const num = document.createElement("span");
-    num.className = "q-num";
-    num.textContent = pct(ch.peak);
-    if (ch === lead) num.classList.add(where(ch.peak));
-    row.append(name, bar, num);
-    if (cutTop(ch) || cutBottom(ch)) {
-      const clip = document.createElement("span");
-      clip.className = "q-clip";
-      clip.textContent = cutTop(ch) ? `clips ${clipText(ch.clipped)}` : `zero ${clipText(ch.zero)}`;
-      row.append(clip);
-    }
-    box.append(row);
+  if (!on) return;
+  const any = Object.entries(frameFills).some(([n, f]) => atChosen(n, f));
+  const head = document.createElement("div");
+  head.className = "note";
+  const none = !Object.keys(frameFills).length;
+  head.textContent = scanning ? "Measured after the pass" : none ? "No scan open"
+    : any ? "Fill at the chosen exposures (mark: as scanned)" : "Sensor fill as scanned";
+  box.append(head);
+  box.classList.toggle("waiting", scanning);
+  for (const [n, measured] of Object.entries(frameFills)) {
+    const asScanned = onSensor(measured, Array(3).fill(measured.exposure ?? 1));
+    const will = atChosen(n, measured), f = { ...measured, channels: will ? will.channels : asScanned };
+    const top = f.headroom ?? HEADROOM, low = top * LOW;
+    const lead = f.channels.reduce((a, b) => (b.peak > a.peak ? b : a));
+    const set = document.createElement("div");
+    set.className = `q-set${+n === frameNow ? " on" : ""}`;
+    set.title = hint(n, measured);
+    const cut = f.channels.some((ch) => ch.clipped > SHOW_CLIPPED || (ch.zero ?? 0) > SHOW_CLIPPED) || (will && lead.peak >= 1);
+    let html = `<span class="q-set-n">${n}</span><div class="q-set-bars">`;
+    f.channels.forEach((ch, i) => {
+      const from = Math.min(100, 100 * (ch.floor ?? 0)), was = asScanned[i];
+      html += `<div class="q-bar mini ${ch.name}"><div class="q-zone" style="left:${100 * low}%;width:${100 * (top - low)}%"></div>`
+        + `<div class="q-fill" style="left:${from}%;width:${Math.max(0.5, Math.min(100, 100 * ch.peak) - from)}%"></div>`
+        + (will ? `<div class="q-was" style="left:${Math.min(100, 100 * was.peak)}%"></div>` : "")
+        + `<div class="q-tick" style="left:${100 * top}%"></div></div>`;
+    });
+    const where = lead.peak > top ? "over" : lead.peak < low ? "under" : "good";
+    html += `</div><span class="q-num ${cut ? "over" : where}">${will ? `<i>×${will.exposure}${will.optiscan ? " OS" : ""}</i> ` : ""}${pct(lead.peak)}</span>`;
+    set.innerHTML = html;
+    set.onclick = () => document.querySelector(`#strip-box .win[data-n="${n}"]`)?.click();  // chooses the frame for the whole page
+    box.append(set);
   }
 }
 
-// ---------- the advice ----------
-function advice(f, isLive) {
-  const text = $("q-advice"), button = $("q-set");
-  button.hidden = true;
-  if (!f) { text.textContent = ""; return; }
-  const lead = isLive ? "So far (whole strip, rough): " : "";
-  const worst = pct(f.worst_peak);
-  if (f.basis === "level") {
-    text.textContent = `${lead}Brightest places at ${worst} of the scale (plain sample level). ${f.note || ""}`;
-    return;
-  }
-  const n = f.exposure, rec = f.recommended;
-  const clipped = f.channels.filter((c) => c.clipped > SHOW_CLIPPED);
-  let line;
-  if (clipped.length) {
-    const who = clipped.map((c) => `${NAMES[c.name]} clips in ${clipText(c.clipped)} of the picture`).join(", ");
-    line = rec < n ? `${who}. Scan again with exposure ${rec}.` : `${who}, and exposure ${n} is the lowest there is.`;
-  } else if (rec > n) {
-    line = `Exposure ${n} used the scale to ${worst}. Exposure ${rec} would fit${f.at ? ` (${pct(f.at[rec])})` : ""}.`;
-  } else if (rec < n) {
-    line = `Exposure ${n} reached ${worst}, above the ${pct(f.headroom ?? HEADROOM)} line. Exposure ${rec} keeps below it.`;
-  } else {
-    line = `Exposure ${n} used the scale to ${worst}. That is the best fit.`;
-  }
-  text.textContent = lead + line;
-  const select = $("sc-exposure");
-  if (rec != null && select && select.value !== String(rec) && !select.disabled) {
-    button.textContent = `Set exposure ${rec}`;
-    button.dataset.value = rec;
-    button.hidden = false;
-  }
-}
-
-$("q-set").onclick = () => {
-  const select = $("sc-exposure");
-  select.value = $("q-set").dataset.value;
-  select.dispatchEvent(new Event("change"));  // scanner.js keeps it as the default; nothing is started
-  show();
-};
-
-function show() {
-  const f = scanning && live ? live : stored;
-  bars(f);
-  advice(f, scanning && !!live);
-}
+function show() { frameSets(true); }
 
 // ---------- the opened scan ----------
 async function loadFill() {
   try {
     const info = await (await fetch("/api/scan")).json();
-    if (info.ready) { stored = info.fill || null; show(); return; }
+    if (info.ready) {
+      frameFills = Object.fromEntries((info.frames || []).filter((f) => f.fill).map((f) => [f.number, f.fill]));
+      show();
+      measureNoise();
+      return;
+    }
+    if (info.error === "no scan") { show(); return; }
   } catch (e) { /* the server is busy; ask again */ }
   setTimeout(loadFill, 1000);
 }
+show();
 loadFill();
 
-// ---------- the scan running ----------
+// ---------- a pass under way: the sets stay where they are, dimmed; the new scan brings its own when it opens ----------
+let pressed = 0;
+window.addEventListener("optiscan:pass-start", () => { pressed = 6; setScanning(true); });
 window.addEventListener("optiscan:snapshot", (e) => {
-  const s = e.detail;
-  scanning = s.busy === "scan" && !!s.pass;
-  live = scanning ? s.pass.fill || null : null;
-  show();
+  if (e.detail.busy === "scan") pressed = 0;
+  setScanning(e.detail.busy === "scan" || pressed-- > 0);
 });
+function setScanning(on) {
+  if (on === scanning) return;  // the snapshot comes every half second: draw only on a change
+  scanning = on;
+  show();
+}
 
 // ---------- the sharpness of the frame shown ----------
 const sharpCache = new Map();
@@ -162,4 +135,19 @@ async function sharpness(n) {
     if (wanted === n) line.textContent = "Sharpness: not measured";
   }
 }
-window.addEventListener("optiscan:frame", (e) => { if (e.detail?.frame) sharpness(e.detail.frame); });
+// ---------- the signal to noise of the frames: measured one after another, for the hints of the sets ----------
+let noiseRun = 0;
+async function measureNoise() {
+  const run = ++noiseRun;
+  for (const n of Object.keys(frameFills)) {
+    if (frameNoise[n]) continue;
+    try {
+      const r = await fetch(`/api/frame/${n}/noise`).then((x) => (x.ok ? x.json() : Promise.reject(x.status)));
+      if (run !== noiseRun) return;
+      if (r.channels.length) frameNoise[n] = r.channels;
+      const set = $("q-sets").querySelectorAll(".q-set")[Object.keys(frameFills).indexOf(n)];
+      if (set) set.title = hint(n, frameFills[n]);
+    } catch (e) { return; }
+  }
+}
+window.addEventListener("optiscan:frame", (e) => { if (e.detail?.frame) { frameNow = e.detail.frame; show(); sharpness(e.detail.frame); } });
