@@ -20,6 +20,49 @@ let snap = null, timer = 0, started = false, seenLast, opened = null;
 const live = { canvas: null, ctx: null, rows: [], shown: 0, width: 121, height: 0, revision: 0, line: null };  // rows: fetched; shown: how many of them are painted
 const tell = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
 
+// ---------- after an Eject: the same film again, or a new strip ----------
+// When the holder comes out (the page's Eject or the scanner's) while the page has frames or a scan of the film, the
+// page asks: the same film keeps the frames of its preview for the next load; a new strip forgets them, the preview
+// and the open scan (the files stay on the disk), and the page starts empty. Not answered: the next load asks for a
+// new preview, as before, and the open scan stays.
+function askNext(s, before) {
+  const box = $("sc-next");
+  if (before && before.holder !== false && s.holder === false && !s.busy) {
+    fetch("/api/scan").then((r) => { if (r.status !== 503 || plan) box.hidden = false; }).catch(() => {});
+  }
+  if (s.holder === true || s.busy) box.hidden = true;
+}
+async function newStrip() {
+  const { status, data } = await post("/api/scanner/new-strip");
+  if (status !== 200) { $("sc-next").hidden = true; return; }
+  sessionStorage.removeItem("optiscan-frame-picks");
+  sessionStorage.setItem("optiscan-tab", "scan");
+  location.reload();  // every window anew, with nothing open
+}
+$("sc-new-strip").onclick = newStrip;
+$("sc-next-new").onclick = newStrip;
+$("sc-next-same").onclick = async () => {
+  await post("/api/scanner/same-film");
+  $("sc-next").hidden = true;
+};
+
+// ---------- where the files of the pass go: the folder of the job running, or of the last one ----------
+function showWhere(s) {
+  const box = $("sc-where"), writing = !!s.busy && !!s.pass;
+  const text = s.folder ? `${writing ? "Writing into" : "Last pass in"} ${s.folder_text || s.folder}` : "";
+  box.hidden = !text;
+  if (box.firstElementChild.textContent !== text) {
+    box.firstElementChild.textContent = text;
+    box.title = s.folder ? `The raw files of the pass (pass.raw, the frames, the lines of the calibration) are in ${s.folder}` : "";
+  }
+  box.dataset.folder = s.folder || "";
+}
+$("sc-where").querySelector("a").onclick = async (e) => {
+  e.preventDefault();
+  const { status } = await post("/api/reveal", { path: $("sc-where").dataset.folder });
+  if (status === 404) post("/api/reveal");  // the folder is made when the first lines come: the folder of the scans till then
+};
+
 // ---------- open a stored scan ----------
 async function loadList() {
   const [list, current] = await Promise.all([fetch("/api/scans").then((x) => x.json()), fetch("/api/scan").then((x) => x.json())]);
@@ -316,6 +359,9 @@ function apply(s) {
   if (p && p.of_rows && (busy || s.error)) { showLive(); pullRows(); }
   else if (!busy && !opening && !inPlace) hideLive();
   placeLine();
+  showWhere(s);
+  askNext(s, before);
+  $("sc-new-strip").disabled = !!busy;
   // a button on the scanner: the same as the page's own button, with the options the page shows
   const pressed = s.button?.serial ?? 0;
   if (seenButton !== undefined && pressed !== seenButton && !busy) {

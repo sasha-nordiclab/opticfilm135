@@ -124,6 +124,37 @@ class Order(Base):
         station.prepare(); s = wait(station)  # the simulation takes the new connection for a power cycle
         self.assertEqual((s["error"], s["status"]["simulated_state"]), (None, "loaded"))
 
+    def test_the_same_film_keeps_its_frames_and_a_new_strip_forgets_them(self):
+        station = self.simulated()
+        station.prepare(); wait(station)
+        station.scan({**OPTS, "dpi": 300}); s = wait(station)
+        self.assertEqual(s["folder"], s["last_scan"])  # where the files of the pass went
+        self.assertTrue(s["folder_text"])
+        kept = ("key", {"name": "preview", "frames": [{"number": 1}]})
+        with station._lock:
+            station._plan, loaded_at = kept, station._loaded_at
+        station.eject(); wait(station)
+        station.same_film()
+        station.prepare(); s = wait(station)
+        self.assertEqual((s["error"], s["holder"]), (None, True))
+        self.assertEqual((station._plan, station._loaded_at), (kept, loaded_at))  # the preview before still finds the frames
+        station.scan({**OPTS, "dpi": 300}); wait(station)  # the simulation ejects only after a whole pass
+        station.eject(); wait(station)
+        station.prepare(); s = wait(station)  # not said: as before, the load asks for a new preview
+        self.assertIsNone(station._plan)
+        self.assertGreater(station._loaded_at, loaded_at)
+        station.scan({**OPTS, "dpi": 300}); wait(station)
+        with station._lock:
+            station._plan = kept
+        self.assertGreater(len(station.strip_rows(0)[1]), 0)
+        self.assertTrue(station.new_strip())
+        s = station.snapshot()
+        self.assertEqual((station._plan, s["pass"], s["folder"], len(station.strip_rows(0)[1])), (None, None, None, 0))
+        self.assertIn("New strip", s["message"])
+        station.scan({**OPTS, "dpi": 300})
+        self.assertFalse(station.new_strip())  # not while a job runs
+        wait(station)
+
     def test_connect_opens_the_scanner_anew_after_a_usb_error(self):
         class Gone(Recording):
             fail = True

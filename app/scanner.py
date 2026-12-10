@@ -44,6 +44,12 @@ WAY_OUT = "Off 10 s, on, then Eject."
 MORE_OUT = "Eject again, or hold Eject on the scanner: an inch a move."
 
 
+def home_text(path: Path) -> str:
+    """The folder with the home folder written as ~."""
+    text, home = str(path), str(Path.home())
+    return "~" + text[len(home):] if text == home or text.startswith(home + "/") else text
+
+
 def strip_step(dpi: int) -> int:
     """Lines of the pass between two rows of the strip."""
     return max(1, STRIP_PIXELS * dpi // frames.DPI)
@@ -118,6 +124,8 @@ class Station:
         self._line_bytes = session.LINE_BYTES
         self._raw = None  # where the raw lines of the pass under way (or made last) are on the disk (Station.raw_lines)
         self._last_scan = None
+        self._folder = None  # the folder the last job wrote (or writes) its files into
+        self._same_film = False  # the person said the holder goes back in with the same film: the next load keeps its frames
         self.on_lines_in = None  # called with the folder of a pass when its last line is on the disk, before the holder is back
         self._plan = None  # (key, plan) of the preview measured last
         self._previewed: dict = {}  # preview -> the last preview made frame by frame from its frames (Station._preview_base)
@@ -157,7 +165,8 @@ class Station:
                 activity["seconds"] = round(time.monotonic() - activity.pop("since"), 1)
             return {"connected": self._connected, "model": model, "busy": self._busy, "status": status,
                     "message": self._message, "error": self._error, "log": list(self._log), "pass": p,
-                    "activity": activity, "last_scan": self._last_scan, "holder": self._holder, "loads": self._loads, "button": dict(self._button)}
+                    "activity": activity, "last_scan": self._last_scan, "holder": self._holder, "loads": self._loads, "button": dict(self._button),
+                    "folder": str(self._folder) if self._folder else None, "folder_text": home_text(self._folder) if self._folder else None}
 
     def raw_pass(self) -> dict | None:
         """{"dpi", "whole" (lines of a whole pass), "width" (pixels in a line), "mirror"} of the pass whose raw lines raw_lines
@@ -266,6 +275,26 @@ class Station:
 
     def eject(self) -> bool:
         return self._submit("eject", self._eject)
+
+    def same_film(self) -> None:
+        """The holder goes back in with the same film, as it lay (it was only taken out): the next load keeps the
+        frames of the preview before, where a load otherwise asks for a new preview."""
+        with self._lock:
+            self._same_film = True
+
+    def new_strip(self) -> bool:
+        """Another strip of film next: the frames, the preview and the live picture of the one before are forgotten, so
+        that the next preview is a whole pass and the next scan of frames does not add to the old one. The files stay
+        on the disk. False while a job runs."""
+        with self._lock:
+            if self._busy:
+                return False
+            self._plan, self._previewed, self._same_film, self._loaded_at = None, {}, False, time.time()
+            self._rows, self._fine, self._pending, self._lines = [], [], bytearray(), 0
+            self._revision, self._changes = 0, {"coarse": [], "fine": []}
+            self._pass, self._error, self._folder = None, None, None
+            self._message = "New strip: Preview finds its frames."
+        return True
 
     def scan(self, options: dict) -> bool:
         with self._lock:
@@ -627,8 +656,10 @@ class Station:
                 return
             if self._call("load", lambda d: d.load(self.load_seconds), "Ready.") is not None:
                 with self._lock:  # other film may be in the holder now: its frames are found by a new preview
-                    self._holder, self._plan, self._loaded_here = True, None, True
-                    self._loads, self._loaded_at = self._loads + 1, time.time()
+                    self._holder, self._loaded_here, self._loads = True, True, self._loads + 1
+                    if not self._same_film:
+                        self._plan, self._loaded_at = None, time.time()
+                    self._same_film = False  # the same film again (same_film): the preview before still finds its frames
         elif stage in ("loaded", "after_pass"):
             self._holder = True
             self._say("Ready.")
@@ -712,6 +743,7 @@ class Station:
             n += 1
             out = base / f"{stamp}-{n}"
         with self._lock:
+            self._folder = out  # the page shows where the files of the pass go
             k = strip_step(dpi)
             self._line_bytes = session.LINE_BYTES * (3 - speed)  # speed 1: lines of 10368 pixels
             self._rows, self._fine, self._pending, self._lines = [], [], bytearray(), 0
@@ -836,6 +868,8 @@ class Station:
         while out.exists():
             n += 1
             out = self.scans / f"{stamp}-{n}"
+        with self._lock:
+            self._folder = out  # the page shows where the files of the passes go
         dpi = framescan.PREVIEW_DPI if preview else frames.DPI
         k = strip_step(dpi)
         whole = session.pass_lines(dpi)

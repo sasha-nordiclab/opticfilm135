@@ -3323,6 +3323,26 @@ bring the holder home; "scan finished" may read clear before that pass, as
 after a cancelled whole pass. Each step ran on the scanner within the runs of
 2026-12-10; the cancel followed by them has run only on the model.
 
+### Same film or a new strip after Eject (the editor, written 2026-12-10, not run on the scanner)
+
+Until now every load made the editor forget the frames of the preview before
+(other film may be in the holder): the next Preview was a whole pass. When
+the holder comes out (the page's Eject or the scanner's) and the page has
+frames or a scan open, it now asks what goes in next:
+
+- Same film (the holder was only taken out, the film as it lay): the next
+  load keeps the frames of the preview before, and Scan these frames works
+  without a new preview. Whether a holder loaded again lies at the same
+  lines has not been checked on the scanner: the load ends on the home
+  sensor, as every load does, so the frames should land within the few lines
+  `late_lines` already puts right; after the film was moved in the holder,
+  this is wrong, and a new preview (Alt+click Preview) is the way.
+- New strip: the frames, the preview, the live picture and the open scan are
+  forgotten, the page starts empty (`Station.new_strip`; the files stay on
+  the disk). The New strip button next to Eject does the same at any time.
+
+Not answered, a load forgets the frames as before, and the open scan stays.
+
 ### A holder deeper in than the home sensor: `eject` (2026-12-07)
 
 A pass was cut short with the power button after 2912 lines at 7200 per inch

@@ -77,11 +77,28 @@ h3 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: u
 #detail-img { position: absolute; display: block; object-fit: contain; background: #222; cursor: move; }
 #detail-img[hidden] { display: none; }
 #detail-note { position: absolute; padding: 2px 8px; border-radius: 4px; background: rgba(24, 24, 24, .78); color: #e6e6e6; font-size: 12px; pointer-events: none; }
-#export-opts { flex-wrap: wrap; }
-#export-opts select { flex: 1 1 100%; min-width: 0; }
-#export-where { flex: 1 1 100%; min-width: 0; }
-#export-folder { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
-#export-where button:not(#export-folder) { flex: none; }
+/* The Export window (export.js): the formats and their folders on the left, the frames to tick on the right */
+#export-section, #export-view { display: none; }
+#app.tab-export { grid-template-columns: 280px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+#app.tab-export #export-section { display: block; }
+#app.tab-export #export-view { display: block; grid-column: 2; grid-row: 1; overflow-y: auto; background: #333; padding: 16px; }
+#app.tab-export > :not(#controls, #export-view), #app.tab-export #controls > section:not(#export-section), #app.tab-export #side-tabs, #app.tab-export #export { display: none !important; }
+#export-section h3.step { margin: 12px 0 4px; color: #cfcfcf; }
+#ex-frames { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+.ex-card { position: relative; aspect-ratio: 3 / 2; border: 2px solid #3a3a3a; border-radius: 3px; background: #222; cursor: pointer; }
+.ex-card img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.ex-card span { position: absolute; left: 6px; bottom: 4px; font-size: 12px; text-shadow: 0 0 3px #000; }
+.ex-card input { position: absolute; right: 6px; top: 6px; margin: 0; pointer-events: none; }
+.ex-card.on { border-color: #ed6b21; }
+.ex-card:not(.on) img { opacity: .45; }
+.ex-target { border: 1px solid #1e1e1e; border-radius: 5px; background: #262626; padding: 2px 6px; margin: 6px 0; }
+.ex-target.off { opacity: .55; }
+.ex-target .row { margin: 4px 0; align-items: center; }
+.ex-target .row[hidden], .ex-target button[hidden] { display: none; }
+.ex-target .row select { flex: 1; min-width: 0; }
+.ex-target .folder { flex: 1 1 auto; text-align: left; }
+.ex-target .row button:not(.folder) { flex: none; }
+.ex-target .where { font-size: 11px; color: #8a8a8a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0 0 4px; }
 .row select { flex: 1; min-width: 0; }
 #cut-layer { position: absolute; inset: 0; touch-action: none; cursor: crosshair; }
 .cutting .win { display: none; }
@@ -152,7 +169,7 @@ body:has(#tabs) #app.bare { height: 100vh; }
 #app.tab-cut .win span { font-size: 14px; left: 5px; top: 2px; }
 #app.tab-cut #filmstrip { grid-column: 2; display: flex !important; }
 #app.tab-scan .win, #app.tab-scan #filmstrip { display: none !important; }
-#app:is(.tab-scan, .tab-cut) :is(#editor, #frame-section, #detail-section, #steps-section, #view-section, #export-opts, #export) { display: none !important; }
+#app:is(.tab-scan, .tab-cut) :is(#editor, #frame-section, #detail-section, #steps-section, #view-section, #export) { display: none !important; }
 #app.tab-scan #frames-cut, #app.tab-cut :is(#scanner, #quality, #calibration) { display: none !important; }
 #app.tab-edit :is(#scanner, #quality, #calibration, #frames-cut) { display: none !important; }
 /* The frames of a preview as a table: tick, number, exposure, OptiScan, time, and a button that scans the frame alone */
@@ -230,3 +247,6 @@ body:has(#tabs) #app.bare { height: 100vh; }
 #app.tab-scan:not(.side-more) :is(#quality, #calibration) { display: none !important; }
 #app.tab-scan.side-more :is(#scanner, #scans) { display: none !important; }
 #scanner h3.step { margin-top: 12px; color: #cfcfcf; }
+#sc-where a { color: #ed6b21; text-decoration: none; }
+#sc-next { margin: 6px 0; padding: 2px 8px; border: 1px solid #ed6b21; border-radius: 5px; background: #33291f; }
+#sc-next .note { color: #e0e0e0; }

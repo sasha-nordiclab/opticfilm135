@@ -8,7 +8,9 @@
 <link rel="stylesheet" href="scanview.css">
 </head>
 <body>
-<nav id="tabs"><button data-tab="scan" class="on" title="The scanner: resolution, exposure, preview and scan, the quality of the scan, calibration. The pass is shown as the sensor read it, a negative">Scan</button><button data-tab="cut" title="The whole pass as a positive: set where the frames are cut and which way up they are">Cut table</button><button data-tab="edit" title="Colour, tone and detail of the frames, and the export">Edit</button><button data-tab="dust" title="Mark dust and scratches on the frames of the open scan, repair them and check the result">Dust</button></nav>
+<nav id="tabs"><button data-tab="scan" class="on" title="The scanner: resolution, exposure, preview and scan, the quality of the scan, calibration. The pass is shown as the sensor read it, a negative">Scan</button><button data-tab="cut" title="The whole pass as a positive: set where the frames are cut and which way up they are">Cut table</button><button data-tab="edit" title="Colour, tone and detail of the frames">Edit</button><button data-tab="export" title="Which frames go out, in which formats and into which folders">Export</button><!-- The Dust window is put away until its repair works (2026-12-10); the page (dust.html) and tabs.js still know it.
+<button data-tab="dust" title="Mark dust and scratches on the frames of the open scan, repair them and check the result">Dust</button>
+--></nav>
 <iframe id="dust-tab" title="Dust and scratches" hidden></iframe>
 <div id="app" class="tab-scan">
   <aside id="controls">
@@ -19,7 +21,8 @@
       <div id="sc-status" class="text" title="What the scanner reports now"></div>
       <div id="sc-progress" class="note" title="Lines read of the pass"></div>
       <div id="sc-activity" title="What the scanner is doing now"></div>
-      <div class="row"><button id="sc-connect" title="Connect: starts the scanner and waits for the holder to be pushed in">Connect</button><button id="sc-eject" title="Eject the holder. While a pass runs: stops it, and the holder comes out. The Eject button on the scanner does the same">Eject</button></div>
+      <div class="row"><button id="sc-connect" title="Connect: starts the scanner and waits for the holder to be pushed in">Connect</button><button id="sc-eject" title="Eject the holder. While a pass runs: stops it, and the holder comes out. The Eject button on the scanner does the same">Eject</button><button id="sc-new-strip" title="Another strip of film: forget the frames, the preview and the open scan of this one, so that every window starts empty and the next preview finds the new frames. The files stay on the disk">New strip</button></div>
+      <div id="sc-next" hidden><div class="note">The holder is out. What goes in next?</div><div class="row"><button id="sc-next-new" title="Another strip of film: every window starts empty, the next preview finds its frames. The files of this one stay on the disk">New strip</button><button id="sc-next-same" title="The same film, as it lay in the holder: the frames of the preview stay, Scan these frames works after Connect without a new preview">Same film</button></div></div>
       <h3 class="step" title="2. How the next pass is made">2 · Settings</h3>
       <label class="field" title="Lines per inch along the film. 1200: a third of the lines, about 1.5 minutes. 1800: half, about 2 minutes. Below 3600 the exposure is 1 and the width 5184.">Resolution <select id="sc-dpi"><option value="1200">1200 dpi</option><option value="1800">1800 dpi</option><option value="3600" selected>3600 dpi</option><option value="7200">7200 dpi</option></select></label>
       <label class="field" title="How long each line gathers light, in units of the vendor's exposure: longer is less noise and a slower pass">Exposure <select id="sc-exposure"><option>1</option><option selected>2</option><option>3</option></select></label>
@@ -28,6 +31,7 @@
       <div class="field" title="Black and white film: the pictures are shown without colour and the colour corrections are put away">Film <span class="seg" id="film"><button data-v="colour" data-act="bw" title="Colour film">Colour</button><button data-v="bw" data-act="bw" title="Black and white film: no colour in the pictures, no colour correction">B&amp;W</button></span></div>
       <h3 class="step" title="3. A quick preview finds the frames; then the scan">3 · Preview and scan</h3>
       <div class="row"><button id="sc-preview" title="Preview: a quick pass at 300 dpi, about 20 seconds; the holder stays inside for the scan. Once the frames are found, Preview passes over each ticked frame at its exposure and OptiScan (Alt+click: the first pass again, frames found anew)">Preview</button><button id="sc-scan" title="Scan with the options above">Scan</button><button id="sc-cancel" title="Cancel what is running: a pass stops, the holder goes home and comes out (switch the scanner off and on before the next start)">Cancel</button></div>
+      <div id="sc-where" class="note" hidden><span></span> <a href="#" title="Show this folder in the Finder">Show</a></div>
       <div id="sc-frames">
         <h3 class="step" title="4. The frames the preview found. Each is scanned at 3600 dpi with the exposure set here; frames next to each other go in one run forward, each pass starting where the one before stopped">4 · Frame by frame</h3>
         <div class="row"><button id="sc-frames-best" title="Put back the exposure the preview advises for every frame: the longest its film takes without cutting any colour off">Optimal</button><button id="sc-frames-colours" title="OptiScan for every frame, or for none">OptiScan all</button></div>
@@ -92,15 +96,21 @@
       <div class="field" title="How much of the frame the cells show">View <span class="seg" id="view"><button data-v="whole" data-act="fit" title="The whole frame across the square">Whole</button><button data-v="zoom" title="The place picked in the navigator, closer">Zoom</button></span></div>
       <div class="field" title="The corrections round the picture">Cells <span class="seg" id="cells"><button data-v="1" data-act="cells" title="Show the corrections to pick from">On</button><button data-v="0" data-act="cells" title="The picture alone">Off</button></span></div>
     </section>
+    <section id="export-section">
+      <h2>Export</h2>
+      <h3 class="step" title="Tick the frames on the right, or here all or none">Frames</h3>
+      <div class="row"><button id="ex-all" title="Tick every frame">All</button><button id="ex-none" title="Tick no frame">None</button></div>
+      <div id="ex-count" class="note"></div>
+      <h3 class="step" title="Every ticked format is written, each into its folder, one after another">Formats and folders</h3>
+      <div id="ex-targets"></div>
+      <div class="row"><button id="ex-add" title="One more format, with a folder of its own">Add a format</button></div>
+      <div class="row"><button id="ex-go" title="Export the ticked frames in every ticked format">Export</button></div>
+      <div id="ex-note" class="note"></div>
+    </section>
     <div class="spacer"></div>
-    <div class="row" id="export-opts">
-      <select id="export-format" title="Format of the export"><option value="tiff-prophoto" selected>TIFF 16 bit, ProPhoto RGB</option><option value="tiff">TIFF 16 bit, sRGB</option><option value="jpeg">JPEG full size</option><option value="instagram">JPEG for Instagram</option></select>
-      <select id="export-border" title="A portrait frame taller than 4:5" hidden><option value="white">White border</option><option value="black">Black border</option><option value="crop">Crop to 4:5</option></select>
-      <span class="row" id="export-where"><button id="export-folder">Next to the scan</button><button id="export-folder-reset" title="Back to the folder export beside each scan" hidden>Default</button><button id="export-folder-show" title="Show the folder of the exports in the Finder">Show</button></span>
-    </div>
     <footer>
       <span id="saved" title="Corrections are saved as you make them">Saved</span>
-      <span class="row"><button id="settings-open" data-icon="settings" data-act="settings" title="Settings: keys, panels, buttons of the scanner">Settings</button><button id="export" data-icon="export" data-act="export" title="Export this frame at full size; shift-click: all frames">Export</button></span>
+      <span class="row"><button id="settings-open" data-icon="settings" data-act="settings" title="Settings: keys, panels, buttons of the scanner">Settings</button><button id="export" data-icon="export" data-act="export" title="Export this frame in the formats and folders of the Export window; shift-click: all frames">Export</button></span>
     </footer>
   </aside>
   <nav id="strip"><div id="strip-box" title="The whole pass. Click a frame to open it."><img id="strip-img" alt=""></div></nav>
@@ -112,6 +122,7 @@
     <div id="cut-nav" title="Click or drag: the place the full size view shows"><img id="cut-nav-img" alt=""><div id="cut-nav-patch"></div></div>
     <div id="cut-view-note"></div>
   </section>
+  <section id="export-view" title="The frames of the open scan: click to tick or untick"><div id="ex-frames"></div><div id="ex-empty" class="note"></div></section>
   <main id="editor">
     <canvas id="gl"></canvas>
     <img id="detail-img" alt="" hidden>
@@ -158,5 +169,6 @@
 <script type="module" src="tabs.js"></script>
 <script type="module" src="cutview.js"></script>
 <script type="module" src="scanview.js"></script>
+<script type="module" src="export.js"></script>
 </body>
 </html>

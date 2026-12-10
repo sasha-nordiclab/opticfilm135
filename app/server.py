@@ -739,21 +739,19 @@ class Scan:
 
     def export(self, numbers: list[int], fmt: str = "tiff", border: str = "white", into: Path | None = None) -> list[str] | None:
         # "tiff": 16 bit, tagged sRGB; "tiff-prophoto": 16 bit, ProPhoto RGB (same colours, converted last)
-        """Writes the frames at full size, with the numbers of the strip and the saved settings, into
-        <scan dir>/export/: fmt "tiff" (16 bit), "jpeg" (quality 95, sRGB), "instagram" (export/instagram/,
-        see develop.instagram_image). `into`: a folder the person chose instead of <scan dir>/export; the names there
+        """Writes the frames at full size, with the numbers of the strip and the saved settings, into a folder of
+        its own for each format in <scan dir>/export/ (EXPORT_FOLDERS): fmt "tiff" (16 bit), "jpeg" (quality 95,
+        sRGB), "instagram" (see develop.instagram_image). `into`: a folder the person chose instead of <scan dir>/export; the names there
         begin with the name of the scan, so that the frames of two films do not take each other's place. The files
         are named relative to the scan's folder when they are in it, else by their whole path. One export at a time:
         None when another is running."""
         if not self.export_lock.acquire(blocking=False):
             return None
         try:
-            folder = into if into is not None else self.dir / "export"
+            folder = into if into is not None else self.dir / "export" / EXPORT_FOLDERS[fmt]
             stem = f"{self.dir.name}-frame" if into is not None else "frame"
             if fmt == "tiff" and develop.tiff_profile("srgb") is None:
                 self.export_note = "Pillow is missing: the sRGB TIFF is written untagged"
-            if fmt == "instagram":
-                folder = folder / "instagram"
             folder.mkdir(parents=True, exist_ok=True)
 
             def work(samples, data):
@@ -828,6 +826,10 @@ def scan_label(name: str, lines: int, width: int) -> str:
         return " · ".join([name, *what])
     when = f"{int(m[3])} {MONTHS[int(m[2]) - 1]} {m[1]} {m[4]}:{m[5]}"
     return " · ".join([when, *what, *([m[7]] if m[7] else [])])
+
+
+# The folder of each format of the export beside a scan, in <scan dir>/export/: two formats never write over each other.
+EXPORT_FOLDERS = {"tiff-prophoto": "tiff-prophoto", "tiff": "tiff-srgb", "jpeg": "jpeg", "instagram": "instagram"}
 
 
 def folder_text(path: Path) -> str:
@@ -933,7 +935,7 @@ class Handler(BaseHTTPRequestHandler):
             scan_list()
             return self.json({"path": folder_text(SCANS), "reveal": sys.platform == "darwin", "problem": LIST_PROBLEM})
         if parts[1:] == ["reveal"] and method == "POST":
-            return self.reveal()
+            return self.reveal(self.body())
         if parts[1:] == ["calibration"] and method == "GET":
             return self.json(self.calibration())
         if parts[1:] == ["calibration", "from-scan"] and method == "POST":
@@ -1057,6 +1059,14 @@ class Handler(BaseHTTPRequestHandler):
             if parts[0] == "cancel":
                 station.cancel()
                 return self.json(station.snapshot(), 202)
+            if parts[0] == "same-film":
+                station.same_film()
+                return self.json(station.snapshot())
+            if parts[0] == "new-strip":  # the scan open is put away too: the windows start empty
+                if not station.new_strip():
+                    return self.json({"error": "The scanner is busy: try again when it is done."}, 409)
+                Handler.scan = Handler.early = None
+                return self.json(station.snapshot())
             jobs = {"connect": station.connect, "prepare": station.prepare, "start": station.start, "load": station.load, "eject": station.eject,
                     "calibrate": station.calibrate}
             if parts[0] == "scan":
@@ -1136,14 +1146,20 @@ class Handler(BaseHTTPRequestHandler):
             doc = {}
         return self.json(doc if isinstance(doc, dict) else {})
 
-    def reveal(self):
-        """Shows the scans folder in the Finder (macOS only)."""
+    def reveal(self, body: dict | None = None):
+        """Shows a folder in the Finder (macOS only): body["path"] (a scan, a folder of the export), else the scans folder."""
         if sys.platform != "darwin":
             return self.json({"error": "Show in Finder works on macOS only"}, 501)
-        if not SCANS.is_dir():
-            return self.json({"error": "the scans folder does not exist yet"}, 404)
-        subprocess.run(["open", str(SCANS)], check=False)
-        return self.json({"path": folder_text(SCANS)})
+        if (body or {}).get("path"):
+            d = Path(str(body["path"])).expanduser()
+            if not d.is_absolute() or not d.is_dir():
+                return self.json({"error": "not there (yet): " + str(body["path"])}, 404)
+        else:
+            d = SCANS
+            if not d.is_dir():
+                return self.json({"error": "the scans folder does not exist yet"}, 404)
+        subprocess.run(["open", str(d)], check=False)
+        return self.json({"path": folder_text(d)})
 
     def calibration(self) -> dict:
         """The stored calibration of the scanner ({} when there is none) and, as "applied", the date of the one the open scan uses."""
@@ -1231,16 +1247,10 @@ class Handler(BaseHTTPRequestHandler):
         return self.open(body)
 
     def export_folder(self, body: dict):
-        """The folder for the exports. {"reveal": path}: shows that folder in the Finder. Else the dialog of macOS for
-        choosing one: {"path", "text"} of the folder picked, {"cancelled": true} when the dialog was closed."""
+        """The dialog of macOS for choosing a folder for the exports: {"path", "text"} of the folder picked,
+        {"cancelled": true} when the dialog was closed."""
         if sys.platform != "darwin":
             return self.json({"error": "Choosing a folder works on macOS only"}, 501)
-        if body.get("reveal"):
-            d = Path(str(body["reveal"])).expanduser()
-            if not d.is_absolute() or not d.is_dir():
-                return self.json({"error": "not a folder: " + str(body["reveal"])}, 404)
-            subprocess.run(["open", str(d)], check=False)
-            return self.json({"path": str(d), "text": folder_text(d)})
         done = subprocess.run(["osascript", "-e", 'POSIX path of (choose folder with prompt "Folder for the exported frames")'],
                               capture_output=True, text=True)
         if done.returncode != 0 or not done.stdout.strip():

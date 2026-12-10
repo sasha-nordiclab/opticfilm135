@@ -1,8 +1,9 @@
 // The windows of the editor. "Scan": the scanner, the quality of the scan, the calibration; the pass is shown large
 // and raw, the negative as the sensor read it. "Cut table": the same pass as a positive with the frame boxes, to set
-// where the frames are cut and which way up they are. "Edit": the corrections of the frames and the export. "Dust":
+// where the frames are cut and which way up they are. "Edit": the corrections of the frames. "Export": which frames
+// go out, in which formats, into which folders (export.js). "Dust":
 // a page of its own (dust.html) shown in place of the editor, loaded anew at every switch for the scan and the frame
-// open now. The first three are the same page: a class on #app says which parts show (style.css).
+// open now. The first four are the same page: a class on #app says which parts show (style.css).
 const $ = (id) => document.getElementById(id);
 const tabs = $("tabs"), app = $("app"), dust = $("dust-tab"), strip = $("strip-img");
 const KEPT = "optiscan-tab";
@@ -28,7 +29,7 @@ function show(tab) {
   now = tab;
   for (const b of tabs.querySelectorAll("button")) b.classList.toggle("on", b.dataset.tab === tab);
   app.style.display = tab === "dust" ? "none" : "";
-  for (const t of ["scan", "cut", "edit"]) app.classList.toggle(`tab-${t}`, tab === t);
+  for (const t of ["scan", "cut", "edit", "export"]) app.classList.toggle(`tab-${t}`, tab === t);
   dust.hidden = tab !== "dust";
   if (tab === "dust") {
     const on = document.querySelector("#filmstrip .card.on span");
@@ -61,4 +62,4 @@ $("turn-auto").onclick = async () => {
 $("turn-note").textContent = sessionStorage.getItem("optiscan-turn-note") || "";
 sessionStorage.removeItem("optiscan-turn-note");
 
-show(["scan", "cut", "edit"].includes(sessionStorage.getItem(KEPT)) ? sessionStorage.getItem(KEPT) : "scan");
+show(["scan", "cut", "edit", "export"].includes(sessionStorage.getItem(KEPT)) ? sessionStorage.getItem(KEPT) : "scan");
