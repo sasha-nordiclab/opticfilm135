@@ -515,7 +515,8 @@ function buildCanvasInput() {
 // ---------- strip and filmstrip ----------
 function buildStrips() {
   const { width, height } = state.scan.strip;
-  $("strip-img").src = "/api/strip.jpg";
+  $("strip-img").src = `/api/strip.jpg?v=${version}`;  // tabs.js picks the picture of the window shown; v: another scan is another picture
+  for (const old of document.querySelectorAll("#strip-box .win, #filmstrip .card")) old.remove();
   for (const f of state.scan.frames) {
     const w = f.window, el = document.createElement("div");
     el.className = "win"; el.dataset.n = f.number; el.title = `Frame ${f.number}`;
@@ -538,6 +539,13 @@ async function start() {
   renderer = createRenderer(canvas);
   detailView = createDetail({ state, cur, geom: () => geom, canvas, frameInfo, changed });
   resize();
+  await openScan();
+}
+
+// The scan the server has open, into the page: at the start, and again when the scanner has made another one while
+// the Scan window shows (scanner.js, "optiscan:opened"): the pass stays on the screen and the new scan takes its
+// place, where loading the whole page anew made everything vanish and come back.
+async function openScan() {
   let scan = await json("/api/scan");
   if (scan.error === "no scan") { $("message").textContent = "No scan is open. Scan, or open one from the list."; return; }
   while (!scan.ready) {
@@ -548,12 +556,17 @@ async function start() {
     scan = await json("/api/scan");
   }
   state.scan = scan;
+  version = Date.now();
+  $("message").textContent = "";
   bw = !!scan.bw;
   showBw();
+  state.settings = {};
   for (const f of scan.frames) state.settings[f.number] = clean(await json(`/api/frame/${f.number}/settings`));
   buildStrips();
   await show(1);
 }
+
+window.addEventListener("optiscan:opened", () => openScan().catch((e) => { console.error(e); location.reload(); }));
 
 showBw();
 start()

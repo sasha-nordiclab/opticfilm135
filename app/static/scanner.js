@@ -311,7 +311,7 @@ function apply(s) {
   // finished scan is opened, and its strip with the frame boxes takes the place back (the cut table needs them).
   const opening = !busy && before?.busy === "scan" && s.last_scan && s.last_scan !== seenLast && !s.error;  // the page is about to load anew with this scan: the rows stay till then
   if (p && p.of_rows && (busy || s.error)) { showLive(); pullRows(); }
-  else if (!busy && !opening) hideLive();
+  else if (!busy && !opening && !inPlace) hideLive();
   placeLine();
   // a button on the scanner: the same as the page's own button, with the options the page shows
   const pressed = s.button?.serial ?? 0;
@@ -323,9 +323,37 @@ function apply(s) {
   seenButton = pressed;
   if (opening) {
     seenLast = s.last_scan;
-    pullRows().then(() => post("/api/open", { name: s.last_scan.split("/").pop() })).then(() => location.reload());
+    pullRows().then(() => post("/api/open", { name: s.last_scan.split("/").pop() })).then(openInPlace).catch(() => location.reload());
   }
 }
+
+// The scan just made, into the page without loading it anew: the rows of the pass stay on the screen until the
+// server has developed the frames and the picture of the pass has come, then the picture takes their place. Only
+// the Scan window is brought up to date so; the other windows load anew when they are next shown (tabs.js).
+async function openInPlace() {
+  if (!$("app").classList.contains("tab-scan")) { location.reload(); return; }
+  inPlace = true;
+  try {
+    for (;;) {
+      const scan = await fetch("/api/scan").then((r) => r.json());
+      if (scan.ready) break;
+      if (scan.error) throw new Error(scan.error);
+      $("sc-progress").textContent = scan.progress ? `${scan.progress.stage} (${scan.progress.done}/${scan.progress.total})` : "Opening the scan…";
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    const img = $("strip-img"), before = img.getAttribute("src");
+    window.dispatchEvent(new Event("optiscan:opened"));
+    const until = performance.now() + 6000;  // the picture of the new scan has come (or never will): then the rows go
+    while (performance.now() < until && (img.getAttribute("src") === before || !img.complete || !img.naturalWidth)) await new Promise((r) => setTimeout(r, 40));
+    window.optiscanStale = "scan";
+    loadPlan();  // the frame table and the list of scans, as a page loaded anew has them
+    loadList().catch(() => {});
+  } finally {
+    inPlace = false;
+    hideLive();
+  }
+}
+let inPlace = false;  // the scan just made is being opened: the rows stay
 
 function schedule(force) {
   clearTimeout(timer);

@@ -98,6 +98,12 @@ async function loadFill() {
 }
 show();
 loadFill();
+// another scan was opened in this page (scanner.js): nothing measured on the one before holds
+window.addEventListener("optiscan:opened", () => {
+  sharpCache.clear();
+  for (const n of Object.keys(frameNoise)) delete frameNoise[n];
+  loadFill();
+});
 
 // ---------- a pass under way: the sets stay where they are, dimmed; the new scan brings its own when it opens ----------
 let pressed = 0;

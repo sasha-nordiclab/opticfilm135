@@ -12,7 +12,10 @@ let now = "scan";
 const PICTURE = { scan: "/api/strip.jpg?size=table&look=raw", cut: "/api/strip.jpg?size=table", edit: "/api/strip.jpg" };
 function stripPicture() {
   const src = strip.getAttribute("src") || "";
-  if (src.startsWith("/api/strip.jpg") && PICTURE[now] && src !== PICTURE[now]) strip.src = PICTURE[now];
+  if (!src.startsWith("/api/strip.jpg") || !PICTURE[now]) return;
+  const v = /[?&](v=\d+)/.exec(src)?.[1];  // main.js: which scan, so that another scan is asked for anew
+  const want = v ? `${PICTURE[now]}${PICTURE[now].includes("?") ? "&" : "?"}${v}` : PICTURE[now];
+  if (src !== want) strip.src = want;
 }
 new MutationObserver(stripPicture).observe(strip, { attributes: true, attributeFilter: ["src"] });
 strip.addEventListener("load", () => {
@@ -21,7 +24,7 @@ strip.addEventListener("load", () => {
 
 function show(tab) {
   sessionStorage.setItem(KEPT, tab);
-  if (window.optiscanStale && tab !== now && tab !== "cut") { location.reload(); return; }  // the frames were cut again (cut.js): the other windows are loaded anew
+  if (window.optiscanStale && tab !== now && (tab !== "cut" || window.optiscanStale === "scan")) { location.reload(); return; }  // the frames were cut again (cut.js): the other windows are loaded anew
   now = tab;
   for (const b of tabs.querySelectorAll("button")) b.classList.toggle("on", b.dataset.tab === tab);
   app.style.display = tab === "dust" ? "none" : "";
