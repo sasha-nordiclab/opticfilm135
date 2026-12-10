@@ -84,10 +84,15 @@ function findSource() {
   }
   if (next?.key !== src?.key) {
     dropTiles();
+    let was = src;
+    if (!was) try { was = JSON.parse(sessionStorage.getItem(VIEW_KEY)); } catch (e) {}  // the page opened again (another scan opened)
     if (src) kept = { key: src.key, mode, cx, cy };  // the same pass back (the window was another for a while): the view as it was left
     src = next;
     if (src && src.key === kept?.key) ({ mode, cx, cy } = kept);
-    else { mode = "width"; cx = 0.5; cy = 0; }
+    else if (src && was?.view && sameStrip(was, src)) ({ mode, cx, cy } = was.view);
+    else if (!(src && was && !was.view && sameStrip(was, src))) { mode = "width"; cx = 0.5; cy = 0; }
+    // else another picture of the same lines (the pass just read opened as a scan, a preview frame by frame over the
+    // preview before): the view stays at the size and place it had
     follow = true;
     if (src) { src.fails = 0; src.ok = false; src.until = 0; }
   } else if (src) Object.assign(src, next);
@@ -102,6 +107,15 @@ function findSource() {
   draw();
   rest(60);
 }
+// The view as last left, for the page opened again on a picture of the same lines.
+const VIEW_KEY = "optiscan-scanview";
+function keepView() {
+  if (!src || src.live) return;
+  try { sessionStorage.setItem(VIEW_KEY, JSON.stringify({ dpi: src.dpi, H: src.H, kl: src.kl, W: src.W, kp: src.kp, view: { mode, cx, cy } })); } catch (e) {}
+}
+addEventListener("pagehide", keepView);
+// Two pictures of the same lines of the holder: the same lines per inch and as many lines and pixels, within a little.
+const sameStrip = (a, b) => a.dpi === b.dpi && Math.abs((a.H * a.kl) / (b.H * b.kl) - 1) < 0.05 && Math.abs((a.W * a.kp) / (b.W * b.kp) - 1) < 0.05;
 const span = () => ({ L: src.H * src.kl, P: src.W * src.kp });  // the lines and pixels the base picture stands for
 const seenLines = () => (src.live ? Math.min(src.lines, rows * src.kl) : src.lines);  // lines there are to show
 
@@ -579,12 +593,17 @@ new MutationObserver((list) => {  // the boxes of the frames come when the scan 
   if (!patch.isConnected) box.append(patch);
   if (list.some((m) => m.type === "attributes" || [...m.addedNodes, ...m.removedNodes].some((n) => n !== patch))) setTimeout(findSource, 0);
 }).observe(box, { childList: true, attributes: true, attributeFilter: ["class"] });
+// A frame chosen by the hand (a click or a key, just now) takes the view to it; one the page chooses by itself (frame 1
+// when a scan opens, a frame saved) does not: the view stays where it was put.
+let handAt = -Infinity;
+for (const kind of ["pointerdown", "keydown"]) window.addEventListener(kind, () => { handAt = performance.now(); }, true);
 window.addEventListener("optiscan:frame", (e) => {
+  const byHand = performance.now() - handAt < 1000;
   setTimeout(() => {
     if (!shown()) return;
     measure();
     const n = e.detail?.frame;
-    if (n && n !== frameNow) { frameNow = n; goFrame(n); }
+    if (n && n !== frameNow) { frameNow = n; if (byHand) goFrame(n); }
     draw();
   }, 30);
 });

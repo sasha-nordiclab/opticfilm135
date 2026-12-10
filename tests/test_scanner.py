@@ -408,6 +408,31 @@ class FrameByFrame(Base):
             self.assertEqual(f.read(240 * size), self.data[100:340].tobytes())
         self.assertEqual(s["pass"]["total"], 240)
 
+    def test_frames_scanned_later_add_to_the_ones_before(self):
+        station = self.station()
+        self.assertTrue(station.scan_frames({"name": "preview", "exposures": [3, 0, 0], "mirror": False}))
+        s = wait(station)
+        self.assertIsNone(s["error"])
+        first = Path(s["last_scan"])
+        time.sleep(1.1)  # another folder
+        self.assertTrue(station.scan_frames({"name": "preview", "frames": [{"exposure": 0}, {"exposure": 0}, {"exposure": 2.5, "colours": True}], "mirror": False}))
+        s = wait(station, 60)
+        self.assertIsNone(s["error"])
+        out, size = Path(s["last_scan"]), session.LINE_BYTES
+        self.assertNotEqual(out, first)
+        with open(out / "pass.raw", "rb") as f:
+            for at, lines in ((100, 50), (300, 40)):  # frame 1 from the scan before, frame 3 from this one
+                f.seek(at * size)
+                got = np.frombuffer(f.read(lines * size), dtype="<u2").astype(int)
+                self.assertLessEqual(np.abs(got - self.data[at : at + lines].reshape(-1)).max(), 1)
+            f.seek(200 * size)
+            self.assertEqual(f.read(60 * size), bytes(60 * size))  # never scanned
+        json = __import__("json")
+        about = json.loads((out / "scan.json").read_text())
+        self.assertEqual([(f["number"], f.get("kept", False), f["passes"]) for f in about["frames"]], [(1, True, [3]), (3, False, [2.5, 6, 12])])
+        self.assertEqual(json.loads((out / "cut.json").read_text())["windows"], [self.FRAMES[0]["window"], self.FRAMES[2]["window"]])
+        self.assertEqual(about["of"], "preview")
+
     def test_wrong_choices_send_nothing(self):
         station = self.station()
         for exposures in ([3, 3], [3, 3, 9], [0, 0, 0], "3", [3, 0.5, 3], [3, True, 3]):

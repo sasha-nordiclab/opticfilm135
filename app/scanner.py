@@ -371,7 +371,7 @@ class Station:
             return True
         if options.get("preview") is True:
             return self._submit("scan", lambda: self._scan_frames(chosen, mirror, True, name, plan["frames"]))
-        return self._submit("scan", lambda: self._scan_frames(chosen, mirror))
+        return self._submit("scan", lambda: self._scan_frames(chosen, mirror, False, name, plan["frames"]))
 
     def calibrate(self) -> bool:
         """One pass over an empty holder, then the bad columns of the sensor from its dark and white lines."""
@@ -785,12 +785,13 @@ class Station:
                 self._last_scan = str(out)
                 self._message = "Scan done."
 
-    def _preview_base(self, name: str) -> Path:
-        """The preview that a preview frame by frame builds on: the last one made frame by frame from the frames
-        of preview `name` (the frames left out now stay as they are in it), else `name` itself."""
+    def _preview_base(self, name: str, dpi: int = framescan.PREVIEW_DPI) -> Path | None:
+        """The pass that frames of preview `name` scanned at `dpi` build on, the frames left out now staying as they are
+        in it: the last one made frame by frame from the frames of `name` at that dpi; else, for a preview, `name`
+        itself, and for a scan None (the first scan of frames of that strip)."""
         with self._lock:
-            last = self._previewed.get(name)
-        size = session.pass_lines(framescan.PREVIEW_DPI) * session.LINE_BYTES
+            last = self._previewed.get((name, dpi))
+        size = session.pass_lines(dpi) * session.LINE_BYTES
         try:  # after a restart: the newest on the disk
             later = sorted((d for d in self.scans.iterdir() if d.is_dir() and d.name > name), reverse=True)
         except OSError:
@@ -802,7 +803,23 @@ class Station:
                     return d
             except (OSError, ValueError):
                 continue
-        return self.scans / name
+        return self.scans / name if dpi == framescan.PREVIEW_DPI else None
+
+    def _strip_of(self, name: str) -> str:
+        """The preview a scan of frames goes back to: `name`, or the preview its frames were previewed from (scan.json
+        "of"), so that every pass made from the frames of one holder adds up whichever of them is open."""
+        seen = set()
+        while name and name not in seen:
+            seen.add(name)
+            try:
+                about = json.loads((self.scans / name / "scan.json").read_text())
+            except (OSError, ValueError):
+                break
+            up = about.get("of") if isinstance(about, dict) else None
+            if not isinstance(up, str) or Path(up).name != up:
+                break
+            name = up
+        return name
 
     def _scan_frames(self, chosen: list, mirror: bool, preview: bool = False, name: str = "", every: list = ()) -> None:
         """Every frame of `chosen` by passes of its own (Driver.scan_frames), one per exposure of its "sweep", all
@@ -827,9 +844,11 @@ class Station:
                       for n, f in enumerate(chosen, 1)]
         else:  # each frame's part of the chain begins half way from the frame before
             chosen = [{**f, "first_line": first[n]["at_line"]} for n, f in enumerate(chosen, 1)]
-        base, kept = None, None  # of a preview: the preview before it, and its lines for the rows between the frames
-        if preview:
-            base = self._preview_base(name)
+        # the pass before of the same strip at the same dpi, and its lines for the rows between the frames: the frames
+        # scanned now are laid over it, the others stay as they are there (a strip rescanned frame by frame adds up)
+        name = self._strip_of(name) if name else name
+        base, kept = self._preview_base(name, dpi) if name else None, None
+        if base is not None:
             try:
                 if (base / "pass.raw").stat().st_size == whole * session.LINE_BYTES:
                     kept = np.memmap(base / "pass.raw", dtype="<u2", mode="r").reshape(whole, frames.WIDTH, 3)
@@ -915,19 +934,28 @@ class Station:
                 about = {"dpi": dpi, "exposure": max(f["exposure"] for f in chosen), "mirror": mirror}
                 if kept is None:
                     join_frames(out, chosen if preview else [{**f, "window": f.get("cut", f["window"])} for f in chosen], dpi)
-                else:  # the frames left out stay as the preview before has them
-                    late = join_preview(out, chosen, base, [[f["window"][0] // PLAN_SCALE, -(-f["window"][1] // PLAN_SCALE), *f["window"][2:]] for f in every])
+                    if not preview and name:
+                        about["of"] = name
+                        with self._lock:
+                            self._previewed[(name, dpi)] = out
+                else:  # the frames left out stay as the pass before has them
                     try:
                         before = json.loads((base / "scan.json").read_text())
                     except (OSError, ValueError):
                         before = {}
                     was = {f.get("number"): f for f in before.get("frames", []) if isinstance(f, dict)}
+                    numbers = {f["number"] for f in chosen}
+                    # a preview has every frame of the holder; a scan the frames scanned now or before
+                    there = every if preview else [f for f in every if f["number"] in numbers or f["number"] in was]
+                    windows = ([[f["window"][0] // PLAN_SCALE, -(-f["window"][1] // PLAN_SCALE), *f["window"][2:]] for f in there] if preview
+                               else [f.get("cut", f["window"]) for f in there])
+                    late = join_preview(out, chosen, base, windows, dpi)
                     new = {f["number"]: {**f, "late_lines": s} for f, s in zip(said, late)}
                     said = [new.get(f["number"]) or {**was.get(f["number"], {"number": f["number"], "exposure": before.get("exposure", 1)}), "kept": True}
-                            for f in every]
+                            for f in there]
                     about["of"] = name
                     with self._lock:
-                        self._previewed[name] = out
+                        self._previewed[(name, dpi)] = out
                         self._rows.extend(between(self._rows, -(-whole // k), k, STRIP_PIXELS, STRIP_WIDTH))
                         self._fine.extend(between(self._fine, -(-whole // kf), kf, FINE_PIXELS, FINE_WIDTH))
                 (out / "scan.json").write_text(json.dumps({**about, "frames": said}, indent=1))
@@ -1107,14 +1135,23 @@ def late_lines(part, before, at: int, reach: int = PLACE_REACH) -> int:
     return late
 
 
-def join_preview(out: Path, chosen: list, base: Path, windows: list) -> list:
+def copy(src: Path, dst: Path) -> None:
+    """A copy of `src` (a pass of a gigabyte and more): a clone on APFS, which takes no time and no room until it is
+    written to; a plain copy elsewhere."""
+    import subprocess
+    if sys.platform == "darwin" and subprocess.run(["cp", "-c", str(src), str(dst)], capture_output=True).returncode == 0:
+        return
+    shutil.copyfile(src, dst)
+
+
+def join_preview(out: Path, chosen: list, base: Path, windows: list, dpi: int = framescan.PREVIEW_DPI) -> list:
     """pass.raw in `out`: the preview in `base` with the frames of `chosen` (part-F.raw, as for join_frames) laid
     over it, each where its picture lies in `base` (late_lines: a pass after a move does not start to the line where
     the arithmetic puts it). `windows` (of every frame of the holder) go to cut.json. Returns the lines each frame
     came late by."""
-    size, whole = session.LINE_BYTES, session.pass_lines(framescan.PREVIEW_DPI)
+    size, whole = session.LINE_BYTES, session.pass_lines(dpi)
     before = np.memmap(base / "pass.raw", dtype="<u2", mode="r").reshape(whole, frames.WIDTH, 3)
-    shutil.copyfile(base / "pass.raw", out / "pass.raw")
+    copy(base / "pass.raw", out / "pass.raw")
     late = []
     with open(out / "pass.raw", "r+b") as dst:
         for n, f in enumerate(chosen, 1):
