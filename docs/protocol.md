@@ -3156,6 +3156,33 @@ motor bit to clear and then goes on whatever the result; it sends no stop.
 If the loader sensor bit is still set after the first move, it pushes the
 holder back out instead of making the second.
 
+### The start-up move again: an inch at a time (written 2026-12-10, not yet run on the scanner)
+
+A pass that stops on its way (2026-12-10, three times: the pass after one at
+exposure 12 in a frame preview, "no data after 1 s") leaves the holder at the
+next frame, several inches in. The cold start's move brings it an inch out,
+and until now the scanner had to be switched off and on for every further
+inch: from the state the cold start leaves nothing of ours moved.
+
+`start.OutMove` makes the start-up move again from that state: the same writes
+as the move of the cold start (reg 0x09 = 08 to 09 = 00: 6690 steps outwards
+with BACKSCAN, the same table), then the motor registers back to what the
+cold start leaves, so that it can follow itself. Checked first: the state must
+be the cold start's with a holder (`load.AFTER_START`); otherwise nothing is
+written. The vendor makes this move once per power-on.
+
+Reg 0x31 read b3 for f7 after a start while the Eject button was being pressed
+(the editor's reads between presses, 12:24): bits 6 and 2, the same bits as
+byte 44 of the button, are low while it is held. `start.after_start_problem`
+lets those two bits through, and after each move `Driver.out_move` makes the
+move again while reg 0x31 says the button is held (at most 12 moves). This
+reading of reg 0x31 is an observation, not from the vendor's driver.
+
+In the editor: Eject after a start (on the page or on the scanner) makes this
+move; holding Eject on the scanner keeps it going. The loader sensor sees the
+holder at the slot as well as inside, so the editor cannot tell when it is out:
+the person stops.
+
 ### The Eject button during a pass (written 2026-12-10, not yet run on the scanner)
 
 The vendor driver drops every byte that comes during a scan. The editor does

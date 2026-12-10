@@ -234,3 +234,76 @@ class ColdState(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OutMoveAgain(unittest.TestCase):
+    """The start-up move again from the state the cold start leaves (start.OutMove): for a holder that the start
+    brought an inch out of a place deeper than the home sensor."""
+
+    def model(self, reg31=0xF7, statuses=(0xD8, 0xD9, 0xD9, 0xF9, 0xF8, 0xD8)):
+        m = Model(after_start=statuses)
+        m.started = True
+        m.regs.update({0x01: 0x22, 0x02: 0x58, 0x03: 0x00, 0x09: 0x00, 0x31: 0xF7, 0x32: 0x9F, 0x100: 0xF0})
+        plain = m.control_in
+
+        def control_in(value, index, length, brequest):
+            if (value & 0x100) | (index >> 8) == 0x31:
+                m.now += 0.002
+                return bytes([reg31, 0x55])
+            return plain(value, index, length, brequest)
+
+        m.control_in = control_in
+        return m
+
+    def test_the_same_move_as_the_start_and_the_start_state_after_it(self):
+        usual = Model(after_start=(0xD9, 0xD9, 0xF9, 0xF8, 0xD8))
+        start.cold_start(usual, sleep=usual.sleep, clock=usual.clock)
+        m = self.model()
+        r = start.out_move(m, sleep=m.sleep, clock=m.clock)
+        self.assertEqual(m.sent.count(start.START), 1)
+        self.assertEqual((r["holder"], r["held"]), (True, False))
+        # the move's writes are those of the start-up move, from reg 0x09 = 08 to 09 = 00
+        def move(sent):
+            a = sent.index(start.Write(0x83, 0, bytes([0x09, 0x08])))
+            b = sent.index(start.Write(0x83, 0, bytes([0x09, 0x00])), a)
+            return sent[a:b + 1]
+        self.assertEqual(move(m.sent), move(usual.sent))
+        self.assertEqual({reg: m.regs[reg] for reg, _ in start.IDLE_MOTOR_REGS}, dict(start.IDLE_MOTOR_REGS))
+
+    def test_a_held_button_is_let_through_and_said(self):
+        m = self.model(reg31=0xB3)
+        self.assertIs(start.out_move(m, sleep=m.sleep, clock=m.clock)["held"], True)
+
+    def test_from_any_other_state_nothing_is_written(self):
+        m = self.model()
+        m.regs[0x02] = 0x30  # after a pass
+        with self.assertRaises(start.StartAborted) as raised:
+            start.out_move(m, sleep=m.sleep, clock=m.clock)
+        self.assertIn("before any write", str(raised.exception))
+        self.assertEqual(m.sent, [])
+
+    def test_the_button_bits(self):
+        self.assertTrue(start.held(0xB3))
+        self.assertFalse(start.held(0xF7))
+        self.assertIsNone(start.after_start_problem((0x22, 0x58, 0x00, 0x00, 0xB3, 0x9F, 0xF0, 0xD8)))
+        self.assertIsNotNone(start.after_start_problem((0x22, 0x58, 0x00, 0x00, 0xA3, 0x9F, 0xF0, 0xD8)))
+
+    def test_the_driver_moves_again_while_the_button_is_held(self):
+        from optiscan import driver
+        one = (0xD8, 0xD9, 0xD9, 0xF9, 0xF8, 0xD8)
+        m = self.model(statuses=one + one + (0xD8,))
+        reads = iter([0xF7, 0xB3, 0xB3, 0xF7])
+        plain = m.control_in
+
+        def control_in(value, index, length, brequest):
+            if (value & 0x100) | (index >> 8) == 0x31:
+                return bytes([next(reads), 0x55])
+            return plain(value, index, length, brequest)
+
+        m.control_in = control_in
+        m.read_reg = lambda reg, brequest: plain((reg & 0x100) | 0x8E, ((reg & 0xFF) << 8) | 0x22, 2, brequest)[0]
+        m.read_interrupt = lambda timeout_ms: None
+        d = driver.Driver.over(m, sleep=m.sleep, clock=m.clock)
+        r = d.out_move()
+        self.assertEqual(r["moves"], 2)
+        self.assertEqual(m.sent.count(start.START), 2)

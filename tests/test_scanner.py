@@ -562,7 +562,9 @@ class StoppedInside(Base):
         self.assertNotIn("start", fake.calls)
         station.eject()
         s = wait(station)
-        self.assertIn("came out by an inch", s["error"]["text"])
+        self.assertIsNone(s["error"])
+        self.assertIn("came out by an inch", s["message"])
+        self.assertIn("Eject again", s["message"])
         self.assertEqual(s["holder"], True)
         station.eject()
         s = wait(station)
@@ -571,3 +573,22 @@ class StoppedInside(Base):
         fake.now = "started"
         station.prepare()
         self.assertIn("load", wait(station) and fake.calls)
+
+    def test_eject_after_the_start_moves_out_again(self):
+        class Fake(Recording):
+            now, out = "started", [{"holder": True, "held": True, "moves": 3}, {"holder": False, "held": False, "moves": 1}]
+
+            def stage(self): return {"stage": self.now}
+            def out_move(self): self.calls.append("out"); return self.out.pop(0)
+
+        fake = Fake()
+        station = scanner.Station(lambda report: fake, self.scans)
+        station.connect(); wait(station)
+        station.eject()
+        s = wait(station)
+        self.assertEqual((s["error"], s["holder"]), (None, True))
+        self.assertIn("Moved out by 3 inches", s["message"])
+        station.eject()
+        s = wait(station)
+        self.assertEqual((s["error"], s["holder"], fake.calls.count("out")), (None, False, 2))
+        self.assertNotIn("quit", fake.calls)

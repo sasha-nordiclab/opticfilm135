@@ -42,6 +42,7 @@ CUT_FILE = "cut.json"      # the frame windows beside pass.raw (app/server.py re
 HALF_SCALE = 32768         # a sample of a later pass of a frame below this replaces the row shown (Station._revise)
 FRAME_MOST = 8             # the longest exposure of a frame's own pass that the page may ask for
 WAY_OUT = "Off 10 s, on, then Eject."
+MORE_OUT = "Eject again, or hold Eject on the scanner: an inch a move."
 
 
 def strip_step(dpi: int) -> int:
@@ -672,15 +673,23 @@ class Station:
                 return
             if r.get("beyond_home"):
                 self._inside, self._holder = True, True
-                self._fail("refused", "The holder was deep inside and came out by an inch. Still inside? " + WAY_OUT)
+                self._say("The holder was deep inside and came out by an inch. Still inside? " + MORE_OUT)
             else:
                 self._inside, self._holder = False, False
                 self._say("Holder out. Connect loads it again.")
         elif stage == "cold_no_holder":
             self._inside, self._holder = False, False
             self._fail("refused", "No holder at the slot: nothing to eject.")
-        elif stage == "started":
-            self._fail("refused", "The scanner has been started: no move out from here. " + WAY_OUT)
+        elif stage == "started":  # after the start-up move: the same move again (optiscan/start.py, OutMove)
+            r = self._call("out", lambda d: d.out_move(), "Moved out.")
+            if r is None:
+                return
+            self._inside = self._holder = bool(r["holder"])
+            inches = r.get("moves", 1)
+            if r["holder"]:
+                self._say(f"Moved out by {inches} inch{'es' if inches > 1 else ''}. Still inside? {MORE_OUT}")
+            else:
+                self._say("Holder out. Connect loads it again.")
         elif self._call("eject", lambda d: d.quit(), "Holder out. Off and on before the next start.") is not None:
             self._stale, self._holder, self._inside = True, False, False
 
@@ -1184,6 +1193,16 @@ class SimulatedDriver:
             self.state = "started"
             self._emit("start", "done")
             return {}
+        finally:
+            self._lock.release()
+
+    def out_move(self) -> dict:
+        self._enter(("started",), "the scanner has not just been started")
+        try:
+            self._emit("out", "begin")
+            time.sleep(0.5)
+            self._emit("out", "done", moves=1)
+            return {"holder": True, "held": False, "moves": 1, "move_seconds": 0.5}
         finally:
             self._lock.release()
 

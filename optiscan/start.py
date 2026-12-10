@@ -95,6 +95,14 @@ def cold_state_problem(gpio: int, reg01: int, reg03: int, reg101: int) -> str | 
     return None
 
 
+IDLE_MOTOR_REGS = (
+    (0x02, 0x58), (0x3D, 0x00), (0x3E, 0x00), (0x3F, 0x01), (0x7D, 0x00),
+    (0x7E, 0x75), (0x7F, 0x30), (0x1C, 0x00), (0x8A, 0x00), (0x8B, 0x00),
+    (0x8C, 0x00), (0x8D, 0x00), (0x8E, 0x00), (0x8F, 0x00), (0x90, 0x00),
+    (0x91, 0x00), (0x92, 0x00),
+)
+
+
 class ColdStart(Sequence):
     def __init__(self, io, sleep=time.sleep, clock=time.monotonic):
         super().__init__(io, sleep, clock)
@@ -182,12 +190,7 @@ class ColdStart(Sequence):
         self.set_bit(LOADER_INTERRUPT, True, reg32)
         self.expect(0x03, 0x00)
         if self.holder:  # after the move: motor registers back to their idle values
-            self.write(
-                (0x02, 0x58), (0x3D, 0x00), (0x3E, 0x00), (0x3F, 0x01), (0x7D, 0x00),
-                (0x7E, 0x75), (0x7F, 0x30), (0x1C, 0x00), (0x8A, 0x00), (0x8B, 0x00),
-                (0x8C, 0x00), (0x8D, 0x00), (0x8E, 0x00), (0x8F, 0x00), (0x90, 0x00),
-                (0x91, 0x00), (0x92, 0x00),
-            )
+            self.write(*IDLE_MOTOR_REGS)
         self.end_access()
         self.buffer_state()
         self.expect(REG_STATUS, self.idle_status)
@@ -197,3 +200,57 @@ class ColdStart(Sequence):
 
 def cold_start(io, sleep=time.sleep, clock=time.monotonic) -> dict:
     return ColdStart(io, sleep, clock).run()
+
+
+# ---- the start-up move again, from the state the cold start leaves ----
+# Reg 0x31 read b3 for f7 after a start while the Eject button was being pressed (2026-12-10 12:24, the app's reads
+# between presses; byte 44 is that button on the interrupt endpoint): bits 6 and 2 low while it is held. A reading,
+# not from the vendor's driver.
+BUTTON_BITS = 0x44
+OUT_MOVES_MOST = 12  # an inch each; a holder is about ten inches long
+
+
+def held(reg31: int) -> bool:
+    """Whether reg 0x31 says the Eject button is held now (see BUTTON_BITS)."""
+    return not reg31 & BUTTON_BITS
+
+
+def after_start_problem(state: tuple) -> str | None:
+    """load.after_start_problem with the button bits of reg 0x31 let through: reason not to make the move, or None
+    if `state` (the values of load.AFTER_START_REGS) is what the cold start with a holder leaves."""
+    from . import load
+    i = load.AFTER_START_REGS.index(0x31)
+    if state[i] | BUTTON_BITS == load.AFTER_START[i]:
+        state = (*state[:i], load.AFTER_START[i], *state[i + 1:])
+    return load.after_start_problem(state)
+
+
+class OutMove(ColdStart):
+    """The start-up move again (FEED_STEPS outwards, BACKSCAN, the same table), then the motor registers back to
+    what the cold start leaves, so that it can be made again. For a holder that the cold start brought an inch out
+    of a place deeper than the home sensor (a pass that stopped on its way), instead of switching the scanner off
+    and on for every inch. Not the vendor's: its driver makes this move once per power-on. `held` in the result:
+    reg 0x31 after the move says the Eject button is held; `holder`: the loader sensor still sees the holder."""
+
+    def steps(self) -> dict:
+        from . import load
+        self.where = BEFORE_ANY_WRITE
+        reason = after_start_problem(tuple(self.read(reg) for reg in load.AFTER_START_REGS))
+        if reason:
+            raise Aborted(f"{BEFORE_ANY_WRITE}: {reason}")
+        self.holder, self.idle_status = True, load.STATUS_IDLE
+        self._startup_move()
+        self.where = "back to idle"
+        self.write(*IDLE_MOTOR_REGS)
+        self.end_access()
+        self.buffer_state()
+        status = self.read(REG_STATUS)
+        if status & MOTORENB:
+            self.stop()
+            raise Aborted(f"{self.where}: reg 0x101 is {status:02x}, the motor bit is set")
+        return {"holder": bool(status & LOADER), "held": held(self.read(0x31)), "move_seconds": self.move_seconds,
+                "status": status}
+
+
+def out_move(io, sleep=time.sleep, clock=time.monotonic) -> dict:
+    return OutMove(io, sleep, clock).run()

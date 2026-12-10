@@ -225,7 +225,8 @@ class Driver:
             why = {"cold": start_seq.cold_state_problem(io.read_gpio(rq), reg01, reg03, reg101)}
             if why["cold"] is None:
                 return {"stage": "cold" if reg101 & start_seq.LOADER else "cold_no_holder", "why": why}
-            why["started"] = load_seq.after_start_problem(tuple(io.read_reg(reg, rq) for reg in load_seq.AFTER_START_REGS))
+            # (a held Eject button changes reg 0x31: start.after_start_problem lets that through; the load checks again itself)
+            why["started"] = start_seq.after_start_problem(tuple(io.read_reg(reg, rq) for reg in load_seq.AFTER_START_REGS))
             if why["started"] is None:
                 return {"stage": "started", "why": why}
             state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
@@ -245,6 +246,32 @@ class Driver:
         self._enter(False)
         try:
             return self.io.read_interrupt(timeout_ms)
+        finally:
+            self._lock.release()
+
+    def out_move(self) -> dict:
+        """The start-up move again (optiscan/start.py, OutMove): from the state the cold start leaves, the holder an
+        inch further out. Made again while the Eject button of the scanner is held after a move (reg 0x31), at most
+        start.OUT_MOVES_MOST times. The bytes the button sent meanwhile are read away. Not the vendor's."""
+        self._enter(True)
+        try:
+            count = 0
+            while True:
+                run = start_seq.OutMove(self.io, self._sleep, self._clock)
+                self._emit("out", "begin")
+                try:
+                    r = run.run()
+                except Aborted as e:
+                    self._emit("out", "stopped")
+                    raise Stopped(str(e), run.status) from e
+                count += 1
+                self._emit("out", "done", moves=count)
+                if not (r["held"] and r["holder"]) or count >= start_seq.OUT_MOVES_MOST:
+                    break
+            for _ in range(16):  # the presses of the button during the moves
+                if self.io.read_interrupt(50) is None:
+                    break
+            return {**r, "moves": count}
         finally:
             self._lock.release()
 
