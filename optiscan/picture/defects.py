@@ -145,7 +145,7 @@ def repair(samples: np.ndarray, columns) -> np.ndarray:
         lo, hi = ok[np.maximum(after - 1, 0)], ok[after]
         t = np.clip((bad - lo) / np.maximum(hi - lo, 1), 0.0, 1.0)
         out[:, bad, c] = samples[:, lo, c] * (1 - t) + samples[:, hi, c] * t
-    return out.astype(samples.dtype) if samples.dtype.kind != "f" else out
+    return out if samples.dtype.kind == "f" else np.rint(out).astype(samples.dtype)
 
 
 def gains_for(columns, width: int, gains: np.ndarray | None = None) -> np.ndarray:

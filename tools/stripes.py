@@ -25,6 +25,8 @@ from optiscan.picture.stripes import EDGE, MOST, streaks  # noqa: E402
 
 
 def load(path: Path) -> tuple[np.ndarray, int]:
+    if frames.pass_width(path) != frames.WIDTH:
+        raise SystemExit("%s: a wide pass is not handled here" % path)
     data = np.memmap(path, "<u2", "r")
     data = data[: len(data) // (frames.WIDTH * 3) * frames.WIDTH * 3].reshape(-1, frames.WIDTH, 3)
     return data, frames.dpi_of(data.reshape(-1))

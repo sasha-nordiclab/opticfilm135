@@ -27,7 +27,7 @@ found:
 - MTF50, MTF10: the fineness at which half and a tenth is left, in cycles per
   pixel and as the resolution of a scanner whose pixels would just hold it.
   MTF10 is about the finest detail there is to see;
-- halo: the light under the blade 4 to 8, 8 to 16 and 16 to 30 pixels from
+- halo: the light under the blade 4 to 8, 8 to 16 and 16 to 26 pixels from
   the edge, in per cent of open light, over the level far under the blade;
 - black: the level far under the blade, where no light arrives.
 

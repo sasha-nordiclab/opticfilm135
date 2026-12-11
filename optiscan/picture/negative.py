@@ -85,6 +85,14 @@ CONTRAST = 1.8         # --contrast by default
 MARGIN = 40            # pixels left out at the edges of a window when measuring
 
 
+def inner(p: np.ndarray) -> np.ndarray:
+    """Every fourth sample of a picture inside the MARGIN; the whole picture
+    when it is too small to have one."""
+    if min(p.shape[:2]) > 2 * MARGIN:
+        return p[MARGIN:-MARGIN:4, MARGIN:-MARGIN:4]
+    return p[::4, ::4]
+
+
 def window(data: np.ndarray, x0: int, x1: int, y0: int, y1: int, dpi: int = frames.DPI, mirror: bool = False,
            gains: np.ndarray | None = None) -> np.ndarray:
     """The window as a picture (rows = sensor pixels, columns = lines), float32,
@@ -114,7 +122,7 @@ def binned(picture: np.ndarray, n: int) -> np.ndarray:
 
 def levels(pictures) -> tuple[np.ndarray, np.ndarray]:
     """(densest, base) per channel over the given pictures."""
-    sample = np.concatenate([p[MARGIN:-MARGIN:4, MARGIN:-MARGIN:4].reshape(-1, 3) for p in pictures])
+    sample = np.concatenate([inner(p).reshape(-1, 3) for p in pictures])
     low, high = np.percentile(sample, [LOW, HIGH], axis=0)
     return low, high
 
@@ -122,7 +130,7 @@ def levels(pictures) -> tuple[np.ndarray, np.ndarray]:
 def density(picture: np.ndarray, low: np.ndarray, high: np.ndarray) -> np.ndarray:
     """0 at the film base, 1 at the densest place, per channel."""
     v = np.clip(picture, 1.0, None)
-    return np.clip((np.log(high) - np.log(v)) / (np.log(high) - np.log(low)), 0.0, 1.0)
+    return np.clip((np.log(high) - np.log(v)) / (np.maximum(np.log(high) - np.log(low), 1e-6)), 0.0, 1.0)
 
 
 def light(d: np.ndarray, scene_range: float) -> np.ndarray:
@@ -143,7 +151,7 @@ def look(pictures, low, high, scene_range: float, middle: float, grey: bool, exp
     power per channel that brings the medians of the densities together, or
     with `curves` the densities of the three channels at the KNOTS, one row
     per knot with 0 and 1 added at the ends."""
-    sample = np.concatenate([p[MARGIN:-MARGIN:4, MARGIN:-MARGIN:4].reshape(-1, 3) for p in pictures])
+    sample = np.concatenate([inner(p).reshape(-1, 3) for p in pictures])
     d = density(sample, low, high)
     medians = np.median(d, axis=0)
     if grey and curves:
@@ -205,7 +213,7 @@ def linear(picture, low, high, scene_range: float, balance, exposure: float, pur
 
 def ends(x: np.ndarray) -> tuple[float, float]:
     """(black, white) of a frame in linear light: the brightness at the ENDS."""
-    black, white = np.percentile(x[MARGIN:-MARGIN:4, MARGIN:-MARGIN:4] @ LUMA, ENDS)
+    black, white = np.percentile(inner(x) @ LUMA, ENDS)
     return float(black), float(max(white, black + 1e-6))
 
 

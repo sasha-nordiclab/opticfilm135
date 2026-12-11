@@ -97,7 +97,7 @@ def picture(strip: np.ndarray, window, dpi: int, margin: int = 0, mirror: bool =
     across, along = (1, 1) if lines else (max(1, down // dpi) if down > frames.DPI else 1, max(1, dpi // down))
     lines_per_pixel = max(1, dpi // frames.DPI)
     x0, x1 = max(0, x0 - margin * lines_per_pixel), min(strip.shape[1], x1 + margin * lines_per_pixel)
-    y0, y1 = max(0, y0 - margin), min(strip.shape[0], y1 + margin)
+    y0, y1 = max(0, y0 - margin * across), min(strip.shape[0], y1 + margin * across)
     out = np.asarray(strip[y0:y1, x0:x1])
     if gains is not None:
         out = np.clip(np.rint(stripes.apply(out.astype(np.float32), gains[y0:y1])), 0, 65535).astype(np.uint16)

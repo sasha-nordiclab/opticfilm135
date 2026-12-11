@@ -68,11 +68,13 @@ def base_level(data, windows, lag, dpi: int, width: int) -> np.ndarray:
     return np.max([np.percentile(_sampled(data, w, lag, dpi, width)[0].reshape(-1, 3), UPPER, axis=0) for w in windows], axis=0)
 
 
-def _stretch(flags, unit: int, scale: int, middle: bool) -> tuple:
+def _stretch(flags, unit: int, scale: float, middle: bool) -> tuple:
     """(first, after the last, cut at the start, cut at the end) of the longest stretch of `flags` (clear or
-    not, one per sample of `unit` lines or pixels; `scale` of them make one of 3600 per inch) that no gap breaks."""
+    not, one per sample of `unit` lines or pixels; `scale` lines or pixels of the pass to one of 3600 per inch: 2 at
+    7200, 1/12 in a preview at 300) that no gap breaks."""
     n = len(flags)
-    reach, end, gap = REACH * scale // unit, max(2, END * scale // unit), max(2, GAP * scale // unit)
+    reach = max(1, round(REACH * scale / unit))
+    end, gap = max(2, round(END * scale / unit)), max(2, round(GAP * scale / unit))
     stops = [(0, 0)]
     for a, b in _runs(flags):
         at_end = a <= reach or b >= n - reach
@@ -88,7 +90,7 @@ def tighten(data, window, lag, dpi: int, width: int, base) -> tuple:
     told from clear film: the window itself and False when no stretch of picture is long enough."""
     x0, x1, y0, y1 = window
     part, sl, sp = _sampled(data, window, lag, dpi, width)
-    kl, kp = max(1, dpi // 3600), max(1, width // 5184)
+    kl, kp = dpi / 3600, width / 5184  # lines and pixels of the pass to one of 3600 per inch
     clear = (part >= CLEAR * np.asarray(base, dtype=np.float32)).all(axis=2)
     first, last, cut0, cut1 = _stretch(clear.mean(axis=1) >= ACROSS, sl, kl, True)
     if last - first < LEAST * clear.shape[0]:
@@ -96,6 +98,6 @@ def tighten(data, window, lag, dpi: int, width: int, base) -> tuple:
     left, right, cut2, cut3 = _stretch(clear[first:last].mean(axis=0) >= ACROSS, sp, kp, False)
     if right - left < LEAST * clear.shape[1]:
         left, right, cut2, cut3 = 0, clear.shape[1], False, False
-    off = lambda cut, k: (INSET if cut else SHADOW) * k
+    off = lambda cut, k: max(1, round((INSET if cut else SHADOW) * k))
     return (int(x0 + first * sl + off(cut0, kl)), int((x0 + last * sl if cut1 else x1) - off(cut1, kl)),
             int(y0 + left * sp + off(cut2, kp)), int((y0 + right * sp if cut3 else y1) - off(cut3, kp))), True

@@ -53,6 +53,15 @@ class Tighten(unittest.TestCase):
         self.assertAlmostEqual(taken[0], 600 + crop.INSET, delta=3)
         self.assertEqual(taken[1], crop.SHADOW)
 
+    def test_a_preview_loses_the_same_length_of_film(self):
+        # every 12th line of the pass: a preview at 300 dpi; the shadow is SHADOW lines of 3600 per inch, one line of it
+        data = a_pass(gap_inside=(400, 800))[::12]
+        window = (WINDOW[0] // 12, WINDOW[1] // 12, WINDOW[2], WINDOW[3])
+        (x0, x1, _, _), found = crop.tighten(data, window, (2, 1, 0), 300, 5184, BASE)
+        self.assertTrue(found)
+        self.assertEqual(window[1] - x1, 1)
+        self.assertAlmostEqual((x0 - window[0]) * 12, 800, delta=24)
+
     def test_a_few_clear_lines_are_no_gap(self):
         self.assertEqual(self.cut(a_pass(gap_at_start=4, gap_inside=(900, 920)))[0][:2], [crop.SHADOW] * 2)
 

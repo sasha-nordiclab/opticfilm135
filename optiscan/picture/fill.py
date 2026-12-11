@@ -107,7 +107,8 @@ def describe(peak, typical, clipped, exposure: int | None, basis: str, allowed=N
 def measure(pictures, exposure: int | None, basis: str = "film", allowed=None) -> dict:
     """The result for pictures (arrays of shape (rows, columns, 3), one per
     frame, as negative.window and negative.binned give them): peak and median
-    over all of them, an edge of MARGIN left out, every second sample read.
+    over all of them, an edge of MARGIN left out, every second sample read
+    (much as meter._lines reads a preview, without its shift between the colours).
     Clipping is counted on the same samples; a picture that is a mean of
     several samples (the previews of the app are means of 3 x 3) is clipped
     only where all of them were."""

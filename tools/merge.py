@@ -409,15 +409,14 @@ def densest(j: Joiner, c: int, size: int = 256) -> tuple | None:
     blocks = lambda z: z[: nb * size, : wb * size].reshape(nb, size, wb, size)
     lvl = blocks(s).mean(axis=(1, 3))
     sd = blocks(s).std(axis=(1, 3))  # a block across an edge of the picture has a large one
-    cf = blocks(j.full[c]).min(axis=(1, 3))
     dark = np.percentile(s, 1)
-    for full in (np.ones_like(cf, bool),):  # not "the most passes in range": that is the holder's bar
-        cand = full & (lvl > dark + 0.15 * (np.percentile(lvl[full], 90) - dark))
-        if cand.any():
-            flat = cand & (sd < 0.1 * lvl)
-            cand = flat if flat.any() else cand & (sd <= np.median(sd[cand]))
-            k = np.argmin(np.where(cand, lvl, np.inf))
-            return (k // wb) * size, (k % wb) * size
+    # not "the most passes in range": that is the holder's bar
+    cand = lvl > dark + 0.15 * (np.percentile(lvl, 90) - dark)
+    if cand.any():
+        flat = cand & (sd < 0.1 * lvl)
+        cand = flat if flat.any() else cand & (sd <= np.median(sd[cand]))
+        k = np.argmin(np.where(cand, lvl, np.inf))
+        return (k // wb) * size, (k % wb) * size
     return None
 
 
@@ -535,7 +534,7 @@ def process(recs: list, out: Path, sheet: bool = False, log=print) -> list:
 
 
 def main(argv) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("dir", type=Path)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--passes", help="numbers of the passes to use, e.g. 1,2,3 (default: all)")
@@ -544,7 +543,10 @@ def main(argv) -> int:
     ap.add_argument("--sheet", action="store_true", help="write compare-<frame>.png: baseline against merged")
     args = ap.parse_args(argv)
     try:
-        passes = [int(x) for x in args.passes.split(",")] if args.passes else None
+        try:
+            passes = [int(x) for x in args.passes.split(",")] if args.passes else None
+        except ValueError as e:
+            raise MergeError("--passes: " + str(e))
         if (args.short is None) != (args.long is None):
             raise MergeError("--short and --long go together")
         if args.short is not None:

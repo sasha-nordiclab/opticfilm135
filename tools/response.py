@@ -65,7 +65,7 @@ def main(argv) -> int:
     means = {e: sum(v) / len(v) for e, v in means.items()}
     shortest = min(means)
     edges = np.arange(0, 64001, STEP)
-    print("gain codes %s; against exposure %d; columns: thousands of counts above the dark level, from"
+    print("gain codes %s; against exposure %g; columns: thousands of counts above the dark level, from"
           % (info["gains"], shortest))
     print("             " + " ".join("%5d" % (lo // 1000) for lo in edges[:-1]))
     for c, name in enumerate(("red", "green", "blue")):
@@ -73,7 +73,7 @@ def main(argv) -> int:
             if e == shortest:
                 continue
             row = curve(means[shortest][:, :, c], means[e][:, :, c], e * info["white"][c] / info["table_level"][c], edges)
-            print("%-5s at %-2d  " % (name, e) + " ".join("  -  " if r is None else "%5.3f" % r for r in row))
+            print("%-5s at %-4g  " % (name, e) + " ".join("  -  " if r is None else "%5.3f" % r for r in row))
     return 0
 
 

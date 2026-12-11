@@ -29,7 +29,7 @@ first the tool prints
   change sign as recorded in a backward pass and stay equal along the holder;
   anything else is a finding.
 
-For a backward pass against a forward one the table has two parts: flipped is
+For a backward pass against a forward one the table has two parts:
 - flipped: the pass turned round along the holder, the shift that best matches
   the first, and the correlation there;
 - unflipped: the best correlation of the pass as it is, so that a pass that
@@ -213,7 +213,7 @@ def main(argv) -> int:
         for i, name in refs:
             if i == j:
                 continue
-            print("\npass %d against %s%s" % (j + 1, name, " (turned round)" if back[j] != back[i] and back[j] else ""))
+            print("\npass %d against %s%s" % (j + 1, name, " (turned round)" if back[j] != back[i] else ""))
             if back[j] and not back[i]:  # the table of the first version of this tool: the pass as it is too
                 table(compare(raw[i], raw[j]))
             else:

@@ -52,7 +52,7 @@ from PIL import Image
 from scipy import ndimage as ndi
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from optiscan import frames, session  # noqa: E402
+from optiscan import frames  # noqa: E402
 
 RED, GREEN = 0, 1
 MARGIN = 40          # pixels left out at the edges of a window
@@ -165,7 +165,10 @@ def main(argv=None) -> int:
 
     with open(args.raw, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
         view = memoryview(m)
-        samples = frames.words(view[: session.SCAN_LINES * session.LINE_BYTES])
+        if frames.pass_width(args.raw) != frames.WIDTH:
+            print("a pass of 5184-pixel lines is needed, not a wide one", file=sys.stderr)
+            return 2
+        samples = frames.words(view)
         try:
             if frames.dpi_of(samples) != frames.DPI:
                 print("a pass at 3600 dpi is needed", file=sys.stderr)

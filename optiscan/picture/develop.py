@@ -127,7 +127,6 @@ def render_float(data, window, dpi, gains, numbers, frame_number, settings, regi
     """The region (or all) of the developed frame as float32 (extended sRGB-encoded, not yet burned) with the detail controls of
     `settings`, before mirror and rotation. With detail on the whole region is rendered
     first and filtered as one piece: no seams between blocks."""
-    r0 = (region or (0, 0, 0, 0))[0]
     parts = [(first, v) for first, last, v in render_region(data, window, dpi, gains, numbers, frame_number, settings, region, block)]
     out = np.concatenate([v for _, v in parts]) if len(parts) > 1 else parts[0][1]
     s = chain.clean(settings)

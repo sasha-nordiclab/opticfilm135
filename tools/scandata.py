@@ -82,6 +82,8 @@ def main() -> int:
     width = three(regs, 0x85) - three(regs, 0x82)
     lincnt = three(regs, 0x25)
     run = chunks  # stored back to back in the bulk file, up to the first chunk not kept
+    if not run:
+        raise SystemExit("no bulk chunk of the last scan was stored in " + str(args.log))
     stored = sum(length for _, length in run)
     raw = np.memmap(bulk, dtype="<u2", mode="r", offset=run[0][0], shape=(stored // 2,))
     img = decode(raw, width)

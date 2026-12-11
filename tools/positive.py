@@ -64,7 +64,7 @@ def main(argv=None) -> int:
 
     with open(args.raw, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
         view = memoryview(m)
-        width = frames.pass_width(args.raw)
+        width = pass_width = frames.pass_width(args.raw)
         samples = frames.words(view, width)
         try:
             dpi = frames.dpi_of(samples, width)
@@ -98,13 +98,13 @@ def main(argv=None) -> int:
         if args.frame_levels:
             low, high, balance, exposure = numbers([picture])
         encoded = positive(picture, low, high, args.scene_range, balance, exposure, args.purity, not args.strip_tone, args.saturation, cmy, args.contrast)
-        height, width = encoded.shape[:2]
+        height, columns = encoded.shape[:2]
         if not args.no_tiff:
             path = out / f"positive-{number}.tif"
             words = np.round(encoded * 65535).astype("<u2")
-            tiff.write(path, width, height, (row.tobytes() for row in words), min(dpi, frames.DPI * width // frames.WIDTH) // args.bin)
-            print(f"{path}: {width} x {height}")
-        step = max(1, round(width / 1200))
+            tiff.write(path, columns, height, (row.tobytes() for row in words), min(dpi, frames.DPI * pass_width // frames.WIDTH) // args.bin)
+            print(f"{path}: {columns} x {height}")
+        step = max(1, round(columns / 1200))
         small.append(binned(encoded, step))
     try:
         from PIL import Image

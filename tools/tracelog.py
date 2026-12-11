@@ -108,8 +108,7 @@ def main() -> int:
     last_t = None
     for t, kind, f in events:
         text = describe(kind, f)
-        # fold polls even when the value read changes: compare without the value
-        key = text if not text.startswith(("R ", "BULK")) else text
+        key = text
         if last_t is not None and t - last_t > args.gap:
             flush()
             prev_text, count = None, 0

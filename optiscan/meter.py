@@ -20,8 +20,7 @@ above). The longest exposure that keeps the thinnest place of a frame below
 HEADROOM of full scale in all three colours is the one named.
 
 The thinnest place is the 99.9th percentile of a window, a strip at each end
-of it left out. Exposures above 2 have not been run on the scanner, and where
-the sensor itself runs out is not known.
+of it left out. Where the sensor itself runs out is not known.
 
 Two answers come out. For one pass over the whole holder (`scan --exposure`)
 the thinnest place of the strip decides, and that is the clear film between
@@ -208,8 +207,8 @@ def channel_balance(base) -> dict:
     least = min(share)
     return {
         "share": tuple(round(v, 3) for v in share),
-        "percent": tuple(max(1, round(100 * least / v)) for v in share),
-        "gain": tuple(round(max(share) / v, 2) for v in share),
+        "percent": tuple(max(1, round(100 * least / max(v, 1e-9))) for v in share),
+        "gain": tuple(round(max(share) / max(v, 1e-9), 2) for v in share),
     }
 
 
@@ -298,4 +297,3 @@ def report(result: dict, say=print) -> None:
     say("exposure per colour that evens them out: %d, %d, %d per cent (calibrate --channel-exposure tells whether the sensor has it);"
         % b["percent"])
     say("  light gained against one exposure for all: x %.2f, %.2f, %.2f" % b["gain"])
-    say("exposures above 2 have not been run on the scanner")

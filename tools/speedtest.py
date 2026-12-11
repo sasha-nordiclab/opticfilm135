@@ -281,6 +281,9 @@ def main(argv) -> int:
     for name in ("--row", "--at"):
         if name in args:
             i = args.index(name)
+            if i + 1 >= len(args):
+                print(f"{name} needs a value")
+                return 1
             options[name] = args[i + 1]
             del args[i : i + 2]
     if len(args) != 1:
@@ -319,6 +322,9 @@ def main(argv) -> int:
         found.append(best)
         say(f"  {COLOURS[c]}: best d = {best} ({curve[best]:.3f}); " + " ".join(f"{d}:{v:.2f}" for d, v in curve.items()))
     d = int(options["--row"]) if "--row" in options else int(np.median(found))
+    if abs(d) > REACH:
+        say(f"--row {d} is outside the range searched, +-{REACH}")
+        return 1
     say(f"  used: d = {d}" + (" (given)" if "--row" in options else ""))
 
     say()

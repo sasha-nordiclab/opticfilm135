@@ -36,7 +36,10 @@ def main() -> None:
     marks = dust.Marks(scan)
     for n in range(1, marks.count + 1):
         if marks.entry(n).get("marks"):
-            marks.mask(n).save(marks.out / f"mask-{n}.png")
+            mask = marks.mask(n)
+            if mask is None:
+                continue
+            mask.save(marks.out / f"mask-{n}.png")
             print(f"{marks.out / f'mask-{n}.png'}: {len(marks.entry(n)['marks'])} marks")
 
 
