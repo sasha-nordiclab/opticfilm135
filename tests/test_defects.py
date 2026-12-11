@@ -1,3 +1,4 @@
+"""Bad pixels of the line sensor (optiscan/picture/defects.py): found, repaired, stored."""
 import json
 import tempfile
 import unittest

@@ -1,3 +1,6 @@
+// The Edit window's entry point: the picture of the frame (renderer, textures, close view, navigator),
+// its corrections and controls, the canvas gestures, the strip and the filmstrip. The other windows
+// live in their own modules: scanner.js and scanview.js (Scan), cut.js (Cut table), export.js (Export).
 import { selfCheck } from "./check.js";
 import { createRenderer } from "./gl.js";
 import { buildCurves, drawCurves } from "./curves.js";

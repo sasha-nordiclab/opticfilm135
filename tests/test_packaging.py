@@ -1,3 +1,4 @@
+"""The package: its version, how the USB backend is found, and the guards of the command line."""
 import contextlib
 import io
 import unittest
