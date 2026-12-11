@@ -1337,6 +1337,47 @@ made the line uneven. With R4 alone, `sweep --no-holder`
 the vendor's period 35819, 48048, 41449, 1.231, 1.233, 1.260 times 2026-12-07,
 max/min along the line 1.27, 1.25, 1.25 as with the factory setting. **[hw]**)
 
+### The raised lamp current against the factory lamp (2026-12-11)
+
+The same strip scanned frame by frame at exposure 3 (`scan --after-pass
+--plan`) with the factory lamp (`local/scans/20261208-eighth-frames`) and
+with R4 at its end and no blue LEDs (`local/scans/20261211-152412`); the
+frames match at 0.955 (green, 32 x 32 blocks). Both passes shading-corrected
+to the same level (frame means 26651, 13057, 7471 and 26179, 12883, 7281). **[hw]**
+
+| | factory lamp | R4 raised | change |
+|---|---|---|---|
+| open light at gain code 0, vendor period (sweeps) | 29090, 38963, 32905 | 35819, 48048, 41449 | +23, +23, +26 % |
+| max/min of the light along the line | 1.26 | 1.25 to 1.27 | none |
+| S/N of open light (sweep, gain 0, period 100 %) | 102, 121, 109 | 113, 138, 124 | +11, +14, +14 % |
+| gain codes of the frame scan | 7, 0, 0 | 0, 0, 0 | |
+| fine noise on film, red (dense to thin quarters) | | | x0.89, 0.94, 0.90, 0.82 |
+| fine noise on film, green | | | x0.95, 1.06, 1.02, 0.97 |
+| fine noise on film, blue | | | x0.85, 0.93, 0.93, 0.89 |
+| finest detail band (0.4 to 0.5 cycles a pixel) | | | red x0.88, green x0.93 to 1.00, blue x0.88 |
+| longest unclipped exposure per colour (prescan) | 3.5, 5.9, 12 | 2.8, 4.7, 10.5 | 15 to 20 % shorter |
+| frame at its exposure per colour | 589 s | 434 s | -26 % |
+
+Fine noise: the standard deviation of a 4-neighbour high-pass in 32 x 32
+blocks, the medians of blocks binned by the factory scan's level (lowest
+tenth, to the median, to nine tenths, above), frames 1 to 6. Detail band:
+the square root of the power ratio along and across the line, frames 2 to 4.
+Green hardly changes although its light rose by 23 %; probably the film's
+grain outweighs the scanner's noise there (not checked).
+
+The raw frames keep the sensor's colour rows apart: red 12 lines before
+green, blue 12 after, the same in both scans; the crops below take that off.
+
+Crops at 100 % (600 x 600 pixels, 3600 dpi) of frames 2 and 1, the vendor's
+QuickScan Plus TIFF of 2026-12-08 (`~/Documents/QuickScanPlus_Doc/`, 8 bit)
+beside the two OptiScan scans; all three inverted the same plain way (white
+of each frame from its 99.7th percentile, 0.5 to 99.5 % stretch, gamma 2.2),
+no other processing. The specks are dust on the film, in all three.
+
+![Frame 2, roof](images/frame-2-vendor-factory-now.jpg)
+
+![Frame 1, glass door](images/frame-1-vendor-factory-now.jpg)
+
 ### The sweep on the scanner (2026-12-07)
 
 `optiscan sweep --gains 0,0,0 --gains 27,12,22 --gains 50,50,50` after `start`
