@@ -1,7 +1,8 @@
 """Motor step-period tables, as captured from the vendor driver.
 
 Generated from captures/2026-12-06-usbtrace-3600/bulk-out (see tests/test_start.py).
-Each table is 256 step periods, sent to the scanner as little-endian uint16; the
+Each captured table is 256 step periods (the eighth-step tables of optiscan/moves.py
+have 1024), sent to the scanner as little-endian uint16; the
 motor accelerates along the table from the first (slowest) entry to the last.
 `curve_table` computes them the way the vendor driver does (docs/protocol.md,
 "Motor tables"); tests/test_motor_tables.py checks it against the captured

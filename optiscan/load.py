@@ -19,7 +19,8 @@ ramp 0xae/0xaf, the feed lengths and the tables change with it, nothing else.
 
 Limits on the moves: the first must end within 3 s with the feed finished and
 the sensor bit clear; in the second the sensor bit must be back within 1.25 s
-and the motor off within 1.6 s. Past a limit the motor stop is sent, which is
+and the motor off within 1.6 s (2.5 s and 3 s after the eject, where the holder
+may stand deeper). Past a limit the motor stop is sent, which is
 not verified on this scanner.
 
 Run on the scanner once (2026-12-07), with the times of the recordings. It is
@@ -113,15 +114,19 @@ def after_eject_problem(state: tuple, holder: bool | None = True) -> str | None:
     return "the scanner is not as the eject leaves it: " + differ if differ else None
 
 
-def wait_for_insert(io, seconds: float, clock=time.monotonic) -> bool:
+def wait_for_insert(io, seconds: float, clock=time.monotonic, drop_others: bool = False) -> bool:
     """Wait for the insert signal on the interrupt endpoint. `io.read_interrupt`
-    returns one byte, or None when nothing came in its timeout."""
+    returns one byte, or None when nothing came in its timeout. Another byte
+    stops the wait, as no recording has one; with `drop_others` (after the
+    eject, where the person may press a button of the scanner) it is let pass."""
     end = clock() + seconds
     while clock() < end:
         got = io.read_interrupt(500)
         if got is None:
             continue
         if got != INSERT_SIGNAL:
+            if drop_others:
+                continue
             raise Aborted(f"interrupt endpoint sent {got:02x}, the recordings have 08")
         return True
     return False

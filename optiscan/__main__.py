@@ -1,4 +1,5 @@
-"""Command line: python -m optiscan status | init | start | load | calibrate | prescan | scan | quit | session | frames | meter
+"""Command line: python -m optiscan status | init | start | eject | load | calibrate | prescan | scan | quit | session |
+frames | meter, and the trials sweep | frametest | backtest | speedtest | steptest | movetest
 
 `status` only reads. `init` writes the vendor's start-up register block and the
 idle values of reg 0x02/0x03; it starts neither the motor nor a scan. `start` is
@@ -26,7 +27,8 @@ dpi and the vendor's exposure that leaves the holder inside and then says the
 longest exposure the film can take (optiscan/meter.py); `meter` does that for a
 stored pass. `scan --after-pass` and `prescan --after-pass` start from the
 state a pass leaves instead of the one the load leaves: not seen in a
-recording and not yet run on the scanner.
+recording; `scan --after-pass` ran on the scanner (2026-12-07 with --plan,
+2026-12-08 a whole pass), `prescan --after-pass` has not.
 
 `init` and `start` write nothing unless the scanner was just powered on; `init`
 also needs a holder at the slot. `load` writes nothing unless the scanner is as
@@ -39,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import mmap
 import sys
 import time
@@ -185,6 +188,8 @@ def _exposure(text: str):
     try:
         value = float(text)
     except ValueError:
+        raise argparse.ArgumentTypeError("a number, e.g. 2 or 2.5")
+    if not math.isfinite(value):
         raise argparse.ArgumentTypeError("a number, e.g. 2 or 2.5")
     return int(value) if value == int(value) else value
 
@@ -399,8 +404,7 @@ def run_scan_frames(io: UsbIo, out: Path, passes: list, after_pass: bool = False
         print(f"nothing sent: {reason}", file=sys.stderr)
         return 7
     io.join()
-    out.mkdir(parents=True, exist_ok=True)
-    files = [open(out / (raw_name % n), "wb") for n in range(1, len(passes) + 1)]
+    files = []  # opened once the run is made: a run its arguments refuse leaves nothing behind
     got = [0] * len(passes)
     r = None
 
@@ -414,7 +418,13 @@ def run_scan_frames(io: UsbIo, out: Path, passes: list, after_pass: bool = False
     if make is framescan.FramePasses:
         kind = widescan.WideFramePasses if wide_run else framescan.FramePasses
         make = lambda io, sink, **more: kind(io, sink, passes, **more)
-    run = make(io, sink, lamp_on=reg03 == 0x30, after_pass=after_pass)
+    try:
+        run = make(io, sink, lamp_on=reg03 == 0x30, after_pass=after_pass)
+    except ValueError as e:
+        print(f"nothing sent: {e}", file=sys.stderr)
+        return 7
+    out.mkdir(parents=True, exist_ok=True)
+    files = [open(out / (raw_name % n), "wb") for n in range(1, len(passes) + 1)]
     try:
         r = run.run()
     except Aborted as e:
@@ -481,9 +491,12 @@ def run_speedtest(io: UsbIo, out: Path, first_line: int, lines: int) -> int:
         print(f"nothing sent: {reason}", file=sys.stderr)
         return 7
     io.join()
-    out.mkdir(parents=True, exist_ok=True)
-    plan = speedtest.passes(first_line, lines)
-    files = [open(out / f"frame-{n}.raw", "wb") for n in range(1, len(plan) + 1)]
+    try:
+        plan = speedtest.passes(first_line, lines)
+    except ValueError as e:
+        print(f"nothing sent: {e}", file=sys.stderr)
+        return 7
+    files = []  # opened once the run is made
     got = [0] * len(plan)
     r = None
 
@@ -494,7 +507,13 @@ def run_speedtest(io: UsbIo, out: Path, first_line: int, lines: int) -> int:
         if got[number] * 10 // total != before * 10 // total:
             print(f"frame {number + 1}: {got[number] * 100 // total} %", flush=True)
 
-    run = speedtest.SpeedTest(io, sink, first_line, lines, lamp_on=reg03 == 0x30)
+    try:
+        run = speedtest.SpeedTest(io, sink, first_line, lines, lamp_on=reg03 == 0x30)
+    except ValueError as e:
+        print(f"nothing sent: {e}", file=sys.stderr)
+        return 7
+    out.mkdir(parents=True, exist_ok=True)
+    files = [open(out / f"frame-{n}.raw", "wb") for n in range(1, len(plan) + 1)]
     try:
         r = run.run()
     except Aborted as e:
@@ -602,7 +621,7 @@ def run_prescan(io: UsbIo, out: Path, after_pass: bool = False) -> int:
         return code
     code = run_meter(out / "pass.raw", out)
     if code == 0:
-        print("the holder is inside; next: scan --after-pass --plan %s (frame by frame, run on the scanner once) or scan --after-pass --exposure N (one pass, not yet run on the scanner)" % out)
+        print("the holder is inside; next: scan --after-pass --plan %s (frame by frame, run on the scanner once) or scan --after-pass --exposure N (one pass, run on the scanner once)" % out)
     return code
 
 
@@ -842,7 +861,7 @@ def _main(argv: list[str] | None = None) -> int:
     sc.add_argument("--vendor-levels", action="store_true", help="calibration levels as the vendor has them (default: white lines kept below full scale, so that the scanner evens out the light across the film)")
     sc.add_argument("--exposure", type=_exposure, help="exposure of a line in the pass, in units of the vendor's, 1 to 8, also in between as 2.5 (a number in between has not been run on the scanner) (default 2: less noise in dense film, a pass of 7 minutes; 1 is the vendor's, 3.5 minutes; above 1 for negatives only)")
     sc.add_argument("--dpi", type=int, choices=session.PASS_DPIS, default=3600, help="lines per inch along the holder (default 3600). Below it the pass is made in half steps, faster: 300 dpi is a pass of 17 s at exposure 1. 7200: twice the lines, twice the time, the pictures average two lines. Not a setting seen in a recording of the vendor's program")
-    sc.add_argument("--sensor-speed", type=int, choices=(1, 2), default=2, help="1 reads 10368 pixels a line, 7200 per inch across, in a pass that is not the vendor's mode and has not run on the scanner yet; only with --dpi 3600 or 7200 (pass.raw gets lines of 10368 pixels, pass.json says so); with --plan the scan frame by frame at 10368 pixels, forward passes only. 2 is the vendor's 5184")
+    sc.add_argument("--sensor-speed", type=int, choices=(1, 2), default=2, help="1 reads 10368 pixels a line, 7200 per inch across, in a pass that is not the vendor's mode (a whole pass and a scan frame by frame ran on the scanner, 2026-12-08); only with --dpi 3600 or 7200 (pass.raw gets lines of 10368 pixels, pass.json says so); with --plan the scan frame by frame at 10368 pixels, forward passes only. 2 is the vendor's 5184")
     sc.add_argument("--open-light", action="store_true", help="for a pass over an empty holder: open light brought to 3/4 of full scale instead of above it (not a vendor setting)")
     sc.add_argument("--mirror", action="store_true", help="mirror the pictures across the film, for a film that lies in the holder the other side up (the .raw files stay as scanned)")
     sc.add_argument("--strip", action="store_true", help="write the whole pass as one picture, strip.tif, instead of cutting the frames; python3 tools/cut.py cuts and turns them afterwards (not with --plan)")
@@ -872,7 +891,7 @@ def _main(argv: list[str] | None = None) -> int:
     stp = sub.add_parser("steptest", help="trial, not a vendor move: 6 mm at the speed of the pass and back, after load")
     stp.add_argument("steps", choices=("full", "half", "quarter", "eighth", "code4"), help="full is step select 0, never written by the vendor and not run; eighth is the finest the scanner does; code4 is step select 4, which only made the motor hum (2026-12-08)")
     stp.add_argument("--current", type=int, choices=(0, 1, 2, 3), help="reference voltage of the forward move (reg 0x3b bits 2-3; the vendor's is 3, which end is less current is not known; not run)")
-    mv = sub.add_parser("movetest", help="trial, not a vendor move and not run on the scanner: the load's forward move at another top speed and back, after load")
+    mv = sub.add_parser("movetest", help="trial, not a vendor move (run on the scanner 2026-12-10): the load's forward move at another top speed and back, after load")
     mv.add_argument("--speed", type=int, default=movetest.VENDOR_PERCENT, metavar="PERCENT", help="top speed in per cent of the motor curve, 50 to 250 (default 80, the vendor's: the figure to compare with)")
     sw = sub.add_parser("sweep", help="trial, not a vendor sequence, run on the scanner once: open light at several gain codes and line periods, 128 lines dark and 128 lit each, after load (no motion, no film needed)")
     sw.add_argument("--gains", type=_triple, action="append", metavar="R,G,B", help="gain codes of a round, 0 to 63; may be given several times (default 0,0,0 and 27,12,22)")
@@ -884,7 +903,7 @@ def _main(argv: list[str] | None = None) -> int:
     ft.add_argument("--first-line", type=int, default=frametest.FIRST_LINE, help="first line of the passes, counted in a whole pass at 3600 dpi (default %d)" % frametest.FIRST_LINE)
     ft.add_argument("--lines", type=int, default=frametest.LINES, help="lines of each pass (default %d; a whole frame is 5549)" % frametest.LINES)
     ft.add_argument("--keep", action="store_true", help="leave the holder inside: do not send the quit move")
-    ft.add_argument("--after-pass", action="store_true", help="start from the state a pass leaves instead of after load (not yet run on the scanner)")
+    ft.add_argument("--after-pass", action="store_true", help="start from the state a pass leaves instead of after load (run on the scanner 2026-12-09)")
     ft.add_argument("--out", type=Path, help="directory for the passes (default local/scans/<time>-frametest)")
     st = sub.add_parser("speedtest", help="trial, not a vendor sequence, run on the scanner once: the same lines read at sensor speed 1 (10368 pixels across) and at speed 2, after load (moves the holder), a blade or film in the holder, then the holder comes out")
     st.add_argument("--first-line", type=int, default=speedtest.FIRST_LINE, help="first line of the passes, counted in a whole pass at 3600 dpi (default %d)" % speedtest.FIRST_LINE)
@@ -929,6 +948,15 @@ def _main(argv: list[str] | None = None) -> int:
             parser.error("--frames goes with --per-channel or --ultra")
         if (args.per_channel or args.ultra) and args.exposures:
             parser.error("--exposures does not go with --per-channel or --ultra (use --channel-exposures)")
+        if args.exposures and not args.plan:
+            parser.error("--exposures goes with --plan")
+        ignored = [name for name, on in (("--dpi", args.dpi != 3600), ("--exposure", args.exposure is not None),
+                                         ("--half-steps", args.half_steps), ("--quarter-steps", args.quarter_steps),
+                                         ("--vendor-levels", args.vendor_levels), ("--open-light", args.open_light)) if on]
+        if args.plan and ignored:
+            parser.error("with --plan the frames are scanned at 3600 dpi in eighth steps, with our levels and the plan's exposures: %s does not go with it" % ", ".join(ignored))
+        if args.open_light and args.vendor_levels:
+            parser.error("--open-light and --vendor-levels are two kinds of levels: give one")
         if args.channel_exposures:
             try:
                 numbers = [int(e) for e in args.channel_exposures.split(",")]
@@ -1000,11 +1028,19 @@ def _main(argv: list[str] | None = None) -> int:
             levels = scan.OPEN_LIGHT if args.open_light else None if args.vendor_levels else scan.FLAT
             if args.per_channel or args.ultra:
                 wanted = [int(e) for e in args.channel_exposures.split(",")] if args.channel_exposures else None
-                passes = plan_sweeps(args.plan, wanted, args.frames, args.ultra, args.repeat)
+                try:
+                    passes = plan_sweeps(args.plan, wanted, args.frames, args.ultra, args.repeat)
+                except ValueError as e:
+                    print(f"nothing sent: {e}", file=sys.stderr)
+                    return 7
                 return run_scan_per_channel(io, out, passes, args.after_pass, args.keep, mirror)
             if args.plan:
                 wanted = list(_exposures(args.exposures)) if args.exposures else None
-                passes = plan_passes(args.plan, wanted)
+                try:
+                    passes = plan_passes(args.plan, wanted)
+                except ValueError as e:
+                    print(f"nothing sent: {e}", file=sys.stderr)
+                    return 7
                 more = {"sensor_speed": 1} if args.sensor_speed == 1 else {}
                 return (run_scan_frames if args.keep else run_scan_frames_and_eject)(io, out, passes, args.after_pass, mirror=mirror, **more)
             more = {key: True for key, on in (("after_pass", args.after_pass), ("mirror", mirror), ("strip", strip)) if on}
@@ -1050,7 +1086,6 @@ def _main(argv: list[str] | None = None) -> int:
             if reason:
                 print(f"nothing sent: {reason}", file=sys.stderr)
                 return 7
-        if args.cmd == "init":
             r = run_init(io)
             hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
             print(f"before: {hx(r['before'])}")

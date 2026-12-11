@@ -2,7 +2,7 @@
 pass with its own exposure, the gain codes fixed (unit gain unless told
 otherwise).
 
-Not a vendor sequence and not run on the scanner. It is the scan frame by
+Not a vendor sequence; run on the scanner 2026-12-07 and 2026-12-09. It is the scan frame by
 frame (optiscan/framescan.py) with every pass over the same lines: one
 calibration, then per pass the shading table of its exposure, the fast move,
 the pass, the chip's own return. What framescan.py says is not known holds

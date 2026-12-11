@@ -57,13 +57,8 @@ Result of `--sweeps 2,2,2,2` (docs/protocol.md "There and back on the
 scanner"): reg 0x101 = d0 after a pass without AGOHOME and the next pass starts
 from there; backward against forward 91 lines, each direction repeats itself;
 channel offsets as in a forward pass. Unknown: other exposures, other runs,
-more than 1600 lines.
-
-What is not known: what reg 0x101 reads after a pass without AGOHOME (the run
-requires the motor and loader bits clear and ends otherwise); whether the motor
-simply stops after the last line; whether the holder coasts past it; whether a
-pass can start from there. Failure: the holder stays inside, switch the scanner
-off and on and run `eject`.
+more than 1600 lines. Failure: the holder stays inside, switch the scanner off
+and on and run `eject`.
 """
 
 from __future__ import annotations

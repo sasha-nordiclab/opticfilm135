@@ -10,8 +10,9 @@ a dict that has "step" ("start", "load", "scan", "quit") and "event" ("begin",
 "state", "waiting", "data", "done", "stopped").
 
 One call at a time: the scanner has one user. A call that finds another one
-running raises Busy. `cancel()` is honoured in two places only (see Stopped
-and Driver.load); everywhere else the running call goes on to the end.
+running raises Busy. `cancel()` is honoured while a pass delivers its lines
+(Driver.scan, Driver.scan_frames; see Stopped) and while a load waits for the
+holder (Driver.load); everywhere else the running call goes on to the end.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import calibrate, framescan, load as load_seq, models, quit as quit_seq, scan as scan_seq, session, start as start_seq, widescan
-from .sequence import Aborted, Cancelled
+from .sequence import BEFORE_ANY_WRITE, Aborted, Cancelled
 from .usbio import UsbIo
 
 # Registers the vendor driver itself reads while idle (config keys in
@@ -66,10 +67,11 @@ class Stopped(Exception):
     brought the holder back to the home sensor; the scanner is as after a
     whole pass and `quit()` can follow.
 
-    Without `home` the driver sends nothing more after a cancelled or an
-    aborted pass, no quit and no eject: the motor stop that the sequence
-    sends itself is the last transfer. The way out is then to switch the
-    scanner off and on and then `eject`."""
+    Without `home` the driver sends nothing more after an aborted pass, no
+    quit and no eject: the motor stop that the sequence sends itself is the
+    last transfer. The way out is then to switch the scanner off and on and
+    then `eject`. (A cancelled pass of a run of frames without the return
+    home is brought home by framescan: FramePasses._cancelled_away.)"""
 
     def __init__(self, reason: str, status=None, after=None, cancelled: bool = False,
                  raw=None, lines=None, of_lines=None, home: bool = False):
@@ -173,8 +175,8 @@ class Driver:
         """While a pass delivers its lines, with `eject_button` set: one look at the interrupt endpoint every
         BUTTON_LOOK_SECONDS (a read that waits 1 ms; nothing is written). True when the Eject button of the scanner
         (byte 44) was pressed: the pass is then ended as a cancel ends it, and the chip brings the holder home. Other
-        bytes are dropped. Not the vendor's (its driver drops every byte that comes during a scan); not yet run on
-        the scanner."""
+        bytes are dropped. Not the vendor's (its driver drops every byte that comes during a scan); run on the
+        scanner 2026-12-10 (a whole pass)."""
         look = getattr(self.io, "read_interrupt", None)
         if not self.eject_button or look is None or self._clock() - self._looked < BUTTON_LOOK_SECONDS:
             return False
@@ -266,6 +268,8 @@ class Driver:
                 try:
                     r = run.run()
                 except Aborted as e:
+                    if run.where == BEFORE_ANY_WRITE and not count:  # the state check: nothing was sent
+                        raise Refused(str(e).removeprefix(BEFORE_ANY_WRITE + ": ")) from e
                     self._emit("out", "stopped")
                     raise Stopped(str(e), run.status) from e
                 count += 1
@@ -309,14 +313,15 @@ class Driver:
         finally:
             self._lock.release()
 
-    def _wait_for_holder(self, seconds: float) -> bool:
+    def _wait_for_holder(self, seconds: float, drop_others: bool = False) -> bool:
         """load.wait_for_insert in slices of one read each: the same reads of
-        the interrupt endpoint, nothing written, and the wait can end early."""
+        the interrupt endpoint, nothing written, and the wait can end early.
+        `drop_others`: a byte other than the insert (a button) is let pass."""
         end = self._clock() + seconds
         while self._clock() < end:
             if self._cancel.is_set():
                 raise Refused("cancelled before anything was sent", "cancelled")
-            if load_seq.wait_for_insert(self.io, WAIT_SLICE_SECONDS, self._clock):
+            if load_seq.wait_for_insert(self.io, WAIT_SLICE_SECONDS, self._clock, drop_others):
                 return True
         return False
 
@@ -337,7 +342,7 @@ class Driver:
             if not signalled:
                 self._emit("load", "waiting", seconds=wait_seconds)
             try:
-                if not signalled and not self._wait_for_holder(wait_seconds):
+                if not signalled and not self._wait_for_holder(wait_seconds, drop_others=after_eject):
                     raise Refused("no insert signal came", "no_signal")
                 self._sleep(load_seq.PAUSE_AFTER_SIGNAL)
                 reason = problem(read_state(), True)
@@ -366,7 +371,7 @@ class Driver:
         lines of the pass in pass.raw; the calibration lines are in
         "calibration_lines"), "of_lines" and "after".
 
-        Cancelling a pass has never been run on the scanner."""
+        Cancelling a pass (the Eject button of the page or the scanner) ran on the scanner 2026-12-10."""
         self._enter(True)
         try:
             io, rq = self.io, start_seq.BREQUEST
@@ -376,6 +381,10 @@ class Driver:
             reason = problem(state, reg03, status)
             if reason:
                 raise Refused(reason)
+            try:
+                of_lines = session.pass_lines(options.dpi)
+            except ValueError as e:
+                raise Refused(str(e)) from e
             io.join()
             out.mkdir(parents=True, exist_ok=True)
             wide = options.sensor_speed == 1
@@ -385,7 +394,6 @@ class Driver:
                 raise Refused("a pass at sensor speed 1 is made at 3600 or 7200 lines per inch and not with the vendor's levels")
             raw = out / ("sensor.raw" if wide else "pass.raw")
             line_bytes = widescan.LINE_BYTES if wide else session.LINE_BYTES
-            of_lines = session.pass_lines(options.dpi)
             total = of_lines * line_bytes
             got = 0
             r = None
@@ -510,9 +518,13 @@ class Driver:
             read_state = lambda: dict(zip(quit_seq.AFTER_SCAN_REGS, (io.read_reg(reg, rq) for reg in quit_seq.AFTER_SCAN_REGS)))
             state = tuple(read_state().values())
             reason = quit_seq.after_scan_problem(state)
-            after_load = bool(reason) and quit_seq.after_load_problem(state) is None  # right after the load, no pass made
+            # right after the load, no pass made: the eject only (the vendor's eject button); the standby quit from
+            # there is in no recording
+            after_load = not standby and bool(reason) and quit_seq.after_load_problem(state) is None
             if reason and not after_load:
                 raise Refused(reason)
+            if standby and start_seq.held(state[quit_seq.AFTER_SCAN_REGS.index(0x31)]):
+                raise Refused("the Eject button of the scanner is held: let it go first")
             io.join()
             run = quit_seq.Quit(io, self._sleep, self._clock, standby=standby, after_load=after_load)
             self._emit("quit", "begin")

@@ -80,6 +80,13 @@ class StateCheck(unittest.TestCase):
         self.assertIn("motor", quit.after_load_problem((*state[:-1], 0xD9)))
         self.assertIn("0x003", quit.after_load_problem((0x22, 0x1C, 0x30, *state[3:])))  # the lamp on (calibrate): no
 
+    def test_a_held_eject_button_is_let_through(self):
+        # reg 0x31 reads b3 while the Eject button of the scanner is held (2026-12-10); the editor ejects on its byte
+        held = tuple(0xB3 if reg == 0x31 else v for reg, v in zip(quit.AFTER_SCAN_REGS, quit.AFTER_SCAN))
+        self.assertIsNone(quit.after_scan_problem(held))
+        self.assertIsNone(quit.after_load_problem(tuple(0xB3 if reg == 0x31 else v for reg, v in zip(quit.AFTER_SCAN_REGS, quit.AFTER_LOAD))))
+        self.assertIn("0x031", quit.after_scan_problem(tuple(0x33 if reg == 0x31 else v for reg, v in zip(quit.AFTER_SCAN_REGS, quit.AFTER_SCAN))))
+
     def test_running_motor_is_refused(self):
         state = (*quit.AFTER_SCAN[:-1], 0xF9)
         self.assertIn("motor", quit.after_scan_problem(state))
@@ -145,6 +152,41 @@ class Faults(unittest.TestCase):
         self.assertNotIn(0x31, [d.data[0] for d in model.sent if d.value == 0x83])
         rest = [d for d in standby.sent if not (d.value == 0x83 and d.data[0] == 0x31)]
         self.assertEqual(model.sent, rest)  # the same transfers but for the two writes of 0x31
+
+    def test_the_eject_while_the_button_is_held(self):
+        model = Model((0xD9, 0xF9, 0xF8))
+        model.regs[0x31] = 0xB3
+        quit.eject(model, sleep=model.sleep, clock=model.clock)
+        self.assertEqual((self.stops(model), model.regs[0x31]), ([], 0xB3))
+
+    def driver(self, model):
+        from optiscan import driver
+        model.read_reg = lambda reg, brequest: model.control_in((reg & 0x100) | 0x8E, (reg & 0xFF) << 8, 2, brequest)[0]
+        model.join = lambda: None
+        return driver.Driver.over(model, sleep=model.sleep, clock=model.clock)
+
+    def test_the_driver_ejects_after_the_load_but_does_not_quit_from_there(self):
+        from optiscan import driver
+        for standby in (True, False):
+            model = Model((0xD9, 0xF9, 0xF8))
+            model.idle = 0xD8
+            model.regs.update({0x01: 0x22, 0x02: 0x1C, 0x03: 0x00, 0x09: 0x00, 0x33: 0x0E, 0x100: 0xF0})
+            d = self.driver(model)
+            if standby:  # the standby quit from the state the load leaves is in no recording
+                with self.assertRaises(driver.Refused):
+                    d.quit()
+                self.assertEqual(model.sent, [])
+            else:
+                d.eject()
+                self.assertEqual((self.stops(model), model.regs[0x31]), ([], 0xF7))
+
+    def test_the_standby_quit_waits_for_the_button(self):
+        from optiscan import driver
+        model = Model((0xD9, 0xF9, 0xF8))
+        model.regs.update({0x01: 0x22, 0x02: 0x30, 0x03: 0x20, 0x09: 0x00, 0x31: 0xB3, 0x33: 0x0E, 0x100: 0xF0})
+        with self.assertRaises(driver.Refused):
+            self.driver(model).quit()
+        self.assertEqual(model.sent, [])
 
     def test_the_eject_right_after_the_load(self):
         model = Model((0xD9, 0xF9, 0xF8))

@@ -123,9 +123,8 @@ def chain_sweeps(frames, dpi: int = 3600) -> list:
     `frames` as for preview_sweeps at 300 dpi ("window", lines of a whole pass at 3600 dpi) and as for frame_sweeps
     at 3600 ("first_line", "lines"); "sweep", "pixels" and "number" as there. Every pass has "frame",
     "pass_of_frame" and "at_line" (its first line in a whole pass at `dpi`); within a run all passes but the last
-    "stay" and all but the first are "here". Not the vendor's; a forward pass that starts where a forward pass
-    stopped has not run on the scanner (a forward one after a backward one has: docs/protocol.md, "There and back on
-    the scanner")."""
+    "stay" and all but the first are "here". Not the vendor's; ran on the scanner 2026-12-10 (the preview of six
+    frames in one run, frames 2 and 3 at 3600 in one run)."""
     per_line = 3600 // dpi
     spans = []
     for number, f in enumerate(frames, 1):

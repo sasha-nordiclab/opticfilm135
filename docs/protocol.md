@@ -1649,7 +1649,7 @@ Command `backtest --sweeps 2,2,2 --pause 5`, run once, output
 
 ### Joining a short and a long exposure (written 2026-12-07)
 
-`python3 tools/merge.py <backtest dir> [--out DIR] [--short N --long N] [--force]`
+`python3 tools/merge.py <backtest dir> [--out DIR] [--short N --long N]`
 joins two stored passes of one stretch, one with a short and one with a long
 line exposure, into `merged.raw` (format of `frame-1.raw`, on the short pass's
 lines) and `merged.json`. Nothing here talks to the scanner. Method: the
@@ -2596,6 +2596,11 @@ whole pass and the scan frame by frame each ran on the scanner once (below).
   pairs of pixels averaged, a pass at 7200 pictures of 7200 with nothing
   averaged. A frame cut from the trial's pass at speed 1 this way correlates
   0.98 to 0.99 with the same frame of its pass at speed 2.
+- A cancelled pass at speed 1 (the Eject button of the page or the scanner)
+  ends as at speed 2, the chip bringing the holder home, and then writes the
+  registers of speed 2 back as the end of a whole pass does, so that the
+  eject can follow (it reads reg 0x32 = 9d). Written 2026-12-11; not run on
+  the scanner.
 - The stripe correction of the pictures smooths over a number of pixels, so
   on a pass at 7200 across it reaches half as far over the film. Not
   adjusted.
@@ -3379,6 +3384,16 @@ What was changed after it (not run on the scanner):
   00, 0x101 = d8, the rest as after a scan; the status before the move d8 for
   f8). Before, the editor refused Eject after Connect ("not as a whole scan
   leaves it", 2026-12-10 23:17).
+- From the state the load leaves only the eject goes: the quit with the
+  standby from there is in no recording and is refused (2026-12-11).
+- A held Eject button clears bits 6 and 2 of reg 0x31 (b3 for f7), and the
+  editor ejects on that button's byte while it may still be held: the
+  checks of the eject (`quit.after_scan_problem`, `after_load_problem` and
+  the read of reg 0x31 in the sequence) let those two bits through, as the
+  cold start's checks do. The quit with the standby refuses a held button
+  before anything is sent: its write of reg 0x31 would carry the bits back.
+  While the editor waits for the holder after the eject, a button's byte no
+  longer stops the wait. Written 2026-12-11; not run on the scanner.
 
 ### Same film or a new strip after Eject (the editor, written 2026-12-10, not run on the scanner)
 

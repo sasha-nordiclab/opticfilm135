@@ -1,6 +1,7 @@
 """A whole pass at sensor speed 1: 10368 pixels a line, 7200 per inch across,
-for the vendor's 5184. Not a vendor sequence and not run on the scanner as a
-whole; its parts have been, one by one:
+for the vendor's 5184. Not a vendor sequence. A whole pass ran on the scanner
+once (2026-12-08: 36219 lines in 405.6 s, the quit after it), the scan frame by
+frame once (2026-12-08, six frames). Its parts had run before, one by one:
 
 - the set-up and the front-end calibration with the config's registers of
   sensor speed 1 (`calibrate --sensor-speed 1`, 2026-12-07);
@@ -11,18 +12,14 @@ whole; its parts have been, one by one:
   (Scan._still_lines: optiscan/sweep.py and the dark lines of a longer exposure,
   2026-12-07, all at speed 2).
 
-What no run has had yet: the lines without the motor at speed 1 (64 lines of
-62208 bytes; the same 3981312 bytes in one read as the vendor's 128 lines), a
-pass at speed 1 longer than 1600 lines or at a longer line period, and `quit`
-right after the registers of speed 2 are written back.
+What no run has had yet: a cancelled pass at speed 1 (Wide._cancelled_home).
 
 `WideFramePasses` is the scan frame by frame (optiscan/framescan.py) made the
 same way: one calibration, the dark lines once for every exposure of the plan,
 the open light once, then per frame the fast move, the pass and the chip's
 return, and the registers of speed 2 at the end. Forward passes with the
 chip's return only: a pass backwards would see the two rows in the other
-order. Not run on the scanner; optiscan/speedtest.py ran one such pass of 1600
-lines.
+order. Ran on the scanner once (2026-12-08).
 
 The chip's shading table has 5184 entries, and where it would keep one of
 twice the length is not known. So nothing is uploaded and every scan is read
@@ -48,7 +45,7 @@ from . import afe, session
 from .calibrate import PAUSE_SETTLE, STATUS_IDLE
 from .framescan import FramePasses
 from .scan import DEFAULT_STEPS, FLAT, LINEDARK, LPERIOD, PAUSE_LAMP_DARK, Scan, divided, exposure_ticks
-from .sequence import REG_STATUS
+from .sequence import REG_STATUS, Aborted, Cancelled
 from .speedtest import REG32_SPEED1, REG32_SPEED2, SPEED2_BACK, WIDE
 
 LINE_PIXELS = session.SPEED1_LINE_PIXELS
@@ -89,6 +86,16 @@ class Wide:
         self.expect(REG_STATUS, self.lit)
         _, seconds["white"] = self._still_lines(WHITE, LPERIOD, offsets, self.lit)
         return {"dark_offsets": offsets, "scan_offsets": offsets, "still_seconds": seconds}
+
+    def _cancelled_home(self) -> None:
+        """As scan.Scan's, then the registers of sensor speed 2 as at the end of a whole pass: the quit reads reg
+        0x32 = 9d. Not run on the scanner."""
+        super()._cancelled_home()
+        try:
+            self._to_speed2()
+        except Aborted as e:
+            self.home = False
+            raise Cancelled(f"cancelled; {e}") from e
 
     def _to_speed2(self) -> None:
         self.where = "registers of sensor speed 2"

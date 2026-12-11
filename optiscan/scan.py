@@ -215,15 +215,15 @@ class Scan(FrontEnd):
         holder moves half a line of the sensor per line, in quarter steps
         (two a line); a line is as wide and as long exposed as at 3600, and
         the pass takes twice the time. Not a resolution of the vendor's
-        (PhysicalDpi 3600) and not run.
+        (PhysicalDpi 3600); run on the scanner once (2026-12-07).
         `levels`: OPEN_LIGHT, FLAT or None for the vendor's.
         `exposure`: line period of the pass in units of the vendor's; above 1
         only with `levels`, whose table level is divided by it, so that the
-        pictures stay as bright (1 to 8, also in between, as 2.5: exposure_ticks; a number
-        in between has not been run on the scanner). For film only: what lets through more than
+        pictures stay as bright (1 to 8, also in between, as 2.5: exposure_ticks; numbers in
+        between ran on the scanner in frametest, 2026-12-09). For film only: what lets through more than
         about 1 / exposure of the open light is cut off. Above 1 the dark
         lines are taken a second time at the line period of the pass
-        (_dark_lines; not the vendor's, not run)."""
+        (_dark_lines; not the vendor's, run on the scanner 2026-12-07)."""
         if step_select not in REG_A0:
             raise ValueError("step select must be 1 (half), 2 (quarter) or 3 (eighth)")
         super().__init__(io, sleep, clock, lamp_on, after_pass)
@@ -241,7 +241,7 @@ class Scan(FrontEnd):
         if dpi < 3600 and step_select != HALF:
             raise ValueError("below 3600 dpi the pass is made in half steps")
         if dpi > 3600 and step_select == HALF:
-            raise ValueError("above 3600 dpi the pass is made in quarter steps")
+            raise ValueError("above 3600 dpi the pass is not made in half steps")
         self.dpi = dpi
         # The vendor raises the black level by PIXELDARK after the dark lines.
         # The shading table does not take that out again but multiplies it by
@@ -273,12 +273,15 @@ class Scan(FrontEnd):
         self.send([session._setup(shading.ADDRESS, announced, True)])
         self.io.bulk_out(wire[:split])
         self.io.bulk_out(wire[split:])
-        reply = self.io.control_in(0x8E, 0x0018, 1)
+        for _ in range(256):  # the chip busy with the write: read again, as Sequence.upload (EndWriteTransaction)
+            reply = self.io.control_in(0x8E, 0x0018, 1)
+            if not reply[0] & 0x0C:
+                break
         if reply != b"\x02":
             raise Aborted(f"{self.where}: table upload answered {reply.hex()}")
 
     def _dark_lines(self, exposure: int, offsets) -> tuple[list[int], float]:
-        """Not the vendor's and not run: the dark lines once more with the
+        """Not the vendor's (run on the scanner 2026-12-07): the dark lines once more with the
         line period of a pass of `exposure`, because the dark current of the
         sensor grows with the exposure. The vendor's dark scan again, set-up
         and all, with LPERIOD written after its registers and put back after
@@ -428,7 +431,7 @@ class Scan(FrontEnd):
         line. `home` is set when the holder is back and the scanner reads as
         after a whole pass; anything else raises Aborted, with the motor stop
         sent if the holder did not come back in time. Not in the recordings;
-        not yet run on the scanner."""
+        run on the scanner 2026-12-10 (the Eject button during a whole pass)."""
         self.home = False
         self.where = "pass, cancelled"
         self.data_end = self.clock()

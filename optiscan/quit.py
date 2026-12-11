@@ -6,8 +6,9 @@ Written from the two recordings of a scan; tests/test_quit.py replays both,
 reads and pauses included. The move is the driver's `HolderHomeCarriage`, the
 same as the start-up move of optiscan/start.py, with the step count and the table
 the driver has after a scan. It follows a whole scan (optiscan/scan.py);
-`after_scan_problem` checks that. The three clear-halt requests the vendor
-sends last are left out.
+`after_scan_problem` checks that. The eject (no standby) may also follow the
+load (`after_load_problem`), as the vendor's eject button. The three
+clear-halt requests the vendor sends last are left out.
 
 The move is made in the step of optiscan/moves.py (half steps as recorded, eighth
 steps in the commands; `--half-step-moves`).
@@ -53,8 +54,18 @@ AFTER_CUT_SCAN = {0x33: (0x2E,), 0x101: (STATUS_BACK_CUT, STATUS_BACK_AT_ONCE)}
 AFTER_LOAD = (0x22, 0x1C, 0x00, 0x00, REG31, REG32, 0x0E, 0xF0, STATUS_IDLE)
 
 
+def _released(state: tuple) -> tuple:
+    """`state` (the values of AFTER_SCAN_REGS) with reg 0x31 as if the Eject button were let go: a held button clears
+    two bits of it (start.BUTTON_BITS), and the editor ejects on that button's byte while it is still held."""
+    from .start import BUTTON_BITS
+    i = AFTER_SCAN_REGS.index(0x31)
+    return (*state[:i], REG31, *state[i + 1:]) if state[i] | BUTTON_BITS == REG31 else state
+
+
 def after_load_problem(state: tuple) -> str | None:
-    """Reason not to eject, or None if `state` (the values of AFTER_SCAN_REGS) is what the holder load leaves."""
+    """Reason not to eject, or None if `state` (the values of AFTER_SCAN_REGS) is what the holder load leaves. The
+    button bits of reg 0x31 are let through."""
+    state = _released(state)
     if state[-1] & MOTORENB:
         return "the motor is running (reg 0x101 bit 0)"
     differ = ", ".join(f"{reg:#05x} = {got:02x} (want {want:02x})" for reg, got, want in zip(AFTER_SCAN_REGS, state, AFTER_LOAD) if got != want)
@@ -63,7 +74,9 @@ def after_load_problem(state: tuple) -> str | None:
 
 def after_scan_problem(state: tuple) -> str | None:
     """Reason not to start, or None if `state` (the values of AFTER_SCAN_REGS)
-    is what a whole scan leaves, or a pass ended early."""
+    is what a whole scan leaves, or a pass ended early. The button bits of reg 0x31 are let through: the standby
+    quit refuses a held button itself (Driver.quit), the eject reads it as it is."""
+    state = _released(state)
     if state[-1] & MOTORENB:
         return "the motor is running (reg 0x101 bit 0)"
     differ = ", ".join(
@@ -90,8 +103,9 @@ class Quit(Sequence):
         self.write((0x03, 0x00))
         if self.standby:
             self.set_bit(STANDBY, False, REG31)
-        else:
-            self.expect(0x31, REG31)  # read as the standby write reads it, nothing written
+        else:  # read as the standby write reads it, nothing written; the Eject button may still be held
+            from .start import BUTTON_BITS
+            self.expect(0x31, *sorted({REG31 & ~bits for bits in (0, BUTTON_BITS & 0x40, BUTTON_BITS & 0x04, BUTTON_BITS)}))
         self.where = "sensors"
         self.expect(REG_STATUS, *back)
         self.set_bit(HOME_SENSOR, False, REG32)
