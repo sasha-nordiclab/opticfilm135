@@ -138,9 +138,28 @@ def menu() -> list:
     return [Menu("Settings", actions)]
 
 
+def window_size() -> tuple[int, int]:
+    """The window's first size: 1500 x 950 at most, and no larger than the screen leaves beside the menu bar and the
+    Dock (a 13-inch MacBook leaves about 1470 x 860), so that the page is whole without moving the window."""
+    width, height = 1500, 950
+    try:
+        import AppKit  # pywebview's Cocoa needs pyobjc, so it is there
+
+        free = AppKit.NSScreen.mainScreen().visibleFrame().size
+        width = min(width, int(free.width) - 24)
+        height = min(height, int(free.height) - 28 - 12)  # the size is the page's: the title bar comes on top
+    except Exception:
+        pass
+    return max(MIN_SIZE[0], width), max(MIN_SIZE[1], height)
+
+
+MIN_SIZE = (1100, 680)
+
+
 def main() -> int:
     httpd, url = serve()
-    window = webview.create_window(NAME, url, width=1500, height=950, min_size=(1100, 700), confirm_close=False, menu=menu())
+    width, height = window_size()
+    window = webview.create_window(NAME, url, width=width, height=height, min_size=MIN_SIZE, confirm_close=False, menu=menu())
     storage = Path.home() / "Library" / "Application Support" / "OptiScan"
     storage.mkdir(parents=True, exist_ok=True)
     if os.environ.get("OPTISCAN_SELFTEST"):

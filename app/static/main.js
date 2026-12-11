@@ -365,7 +365,7 @@ function buildKeys() {
   action("rotate-left", "Rotate left", "BracketLeft", click("#rot-left"));
   action("rotate-right", "Rotate right", "BracketRight", click("#rot-right"));
   action("reset", "Reset frame", "", click("#reset"));
-  action("export", "Export this frame", "", click("#export"));
+  action("export", "Export this frame", "", () => window.optiscanExport?.([state.frame]));
   window.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.plain && !document.querySelector("dialog[open]")) setPlain(false); });
 }
 
@@ -583,7 +583,6 @@ window.optiscanSave = async () => {
   clearTimeout(saveTimer);
   if (dirty.size) await save();  // the server develops with the saved settings
 };
-$("export").onclick = (e) => window.optiscanExport?.(e.shiftKey ? null : [state.frame]);
 
 // ---------- the check of the shader against the server's numpy render ----------
 async function runCheck() {

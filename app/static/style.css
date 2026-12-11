@@ -81,7 +81,7 @@ h3 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: u
 #app.tab-export { grid-template-columns: 280px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 #app.tab-export #export-section { display: block; }
 #app.tab-export #export-view { display: block; grid-column: 2; grid-row: 1; overflow-y: auto; background: #333; padding: 16px; }
-#app.tab-export > :not(#controls, #export-view), #app.tab-export #controls > section:not(#export-section), #app.tab-export #side-tabs, #app.tab-export #export { display: none !important; }
+#app.tab-export > :not(#controls, #export-view), #app.tab-export #controls > section:not(#export-section), #app.tab-export #side-tabs { display: none !important; }
 #export-section h3.step { margin: 12px 0 4px; color: #cfcfcf; }
 #ex-frames { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
 .ex-card { position: relative; aspect-ratio: 3 / 2; border: 2px solid #3a3a3a; border-radius: 3px; background: #222; cursor: pointer; }
@@ -105,10 +105,12 @@ h3 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: u
 .cut-x { position: absolute; right: 4px; top: 4px; width: 16px; height: 16px; padding: 0; line-height: 14px; font-size: 13px; }
 #viewbar { position: absolute; left: 10px; top: 6px; display: flex; align-items: center; gap: 10px; }
 #zoom-now { color: #999; font-size: 12px; font-variant-numeric: tabular-nums; }
-.yn { display: flex; justify-content: space-between; margin: 2px 0; }
-.yn b { font-weight: 600; color: #999; }
-.yn b.yes { color: #7fc77f; }
-.yn b.no { color: #e8a0a0; }
+/* the state of the scanner beside the heading of step 1: a dot each, green yes, red no, grey not known */
+.yn { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: #8a8a8a; }
+.yn::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #555; }
+.yn.yes { color: #cfcfcf; }
+.yn.yes::before { background: #7fc77f; }
+.yn.no::before { background: #e07a7a; }
 .off { display: none !important; }
 #app:has(#strip.off) { grid-template-columns: 280px 0 minmax(0, 1fr); }
 #app:has(#filmstrip.off) { grid-template-rows: minmax(0, 1fr) 0; }
@@ -168,7 +170,7 @@ body:has(#tabs) #app.bare { height: 100vh; }
 #app.tab-cut .win span { font-size: 14px; left: 5px; top: 2px; }
 #app.tab-cut #filmstrip { grid-column: 2; display: flex !important; }
 #app.tab-scan .win, #app.tab-scan #filmstrip { display: none !important; }
-#app:is(.tab-scan, .tab-cut) :is(#editor, #frame-section, #detail-section, #steps-section, #view-section, #export) { display: none !important; }
+#app:is(.tab-scan, .tab-cut) :is(#editor, #frame-section, #detail-section, #steps-section, #view-section) { display: none !important; }
 #app.tab-scan #frames-cut, #app.tab-cut :is(#scanner, #quality, #calibration) { display: none !important; }
 #app.tab-edit :is(#scanner, #quality, #calibration, #frames-cut) { display: none !important; }
 /* The frames of a preview as a table: tick, number, exposure, OptiScan, time, and a button that scans the frame alone */
@@ -177,7 +179,7 @@ body:has(#tabs) #app.bare { height: 100vh; }
 .frame-head { height: 22px; font-size: 10px; letter-spacing: 0; white-space: nowrap; text-transform: uppercase; color: #8a8a8a; background: #2f2f2f; border-bottom: 1px solid #1e1e1e; }
 .frame-head .wide { grid-column: 1 / 3; }
 .frame-head span:nth-child(3), .frame-head span:nth-child(4) { text-align: center; }
-.frame-row { height: 26px; border-top: 1px solid #202020; font-variant-numeric: tabular-nums; }
+.frame-row { height: 23px; border-top: 1px solid #202020; font-variant-numeric: tabular-nums; }
 .frame-row:nth-child(2) { border-top: 0; }
 .frame-row.shown { background: #3a3027; box-shadow: inset 2px 0 0 #ed6b21; }
 .frame-row.out > :not(.on):not(.one) { opacity: .4; }
@@ -242,20 +244,65 @@ body:has(#tabs) #app.bare { height: 100vh; }
 #side-tabs { display: none; margin: 8px 10px 0; }
 #app.tab-scan #side-tabs { display: flex; }
 #side-tabs button { flex: 1; }
-#app.tab-scan:not(.side-more) #calibration { display: none !important; }
-#app.tab-scan.side-more :is(#scanner, #scans, #quality) { display: none !important; }
-#scanner h3.step { margin-top: 12px; color: #cfcfcf; }
+#app.tab-scan:not(.side-calibration) #calibration, #app.tab-scan:not(.side-scans) #scans { display: none !important; }
+#app.tab-scan:is(.side-scans, .side-calibration) :is(#scanner, #quality) { display: none !important; }
+#app.tab-scan #scanner > h2 { display: none; }  /* the side tab says it */
+#scanner h3.step { margin-top: 9px; color: #cfcfcf; }
 #sc-where a { color: #ed6b21; text-decoration: none; }
-/* Places of fixed height for what comes and goes, so that the panel does not jump: the message or the activity of a
-   job (#sc-slot), the folder of the pass (#sc-where), the sharpness line (#q-sharp) */
-#sc-slot { height: 96px; overflow: hidden; }  /* the activity of a scan of frames, with its cells, is 87 px high */
-#sc-msg { margin: 4px 0 0; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+/* What the scanner does or did last (the message, the activity of a job, the question after Eject): a card over the
+   bottom of the pass, beside the column, so that nothing in the column moves when it comes or goes */
+#sc-slot { display: none; }
+#app.tab-scan #sc-slot { display: block; grid-column: 3; grid-row: 1; align-self: end; justify-self: start; position: relative; z-index: 5;
+  width: min(400px, calc(100% - 24px)); margin: 0 0 12px 12px; padding: 6px 10px; background: rgba(30, 30, 30, .94);
+  border: 1px solid #1a1a1a; border-radius: 6px; box-shadow: 0 4px 16px rgba(0, 0, 0, .45); }
+#app.tab-scan #sc-slot:not(:has(> :not([hidden]):not(:empty))) { display: none; }
+#sc-msg { margin: 0; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 #sc-msg[hidden] { display: none; }
-#sc-slot #sc-activity { margin-top: 4px; }
+#sc-slot #sc-activity { margin: 0; padding: 0; background: none; border: 0; }
 #sc-slot .act-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#sc-where { height: 2.7em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+/* places of fixed height for what comes and goes in the column: the folder of the pass, the sharpness line */
+#sc-where { height: 1.4em; margin: 2px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #sc-where.empty { visibility: hidden; }
-#q-sharp { min-height: 2.7em; }
+#q-sharp { height: 1.4em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #sc-next[hidden] { display: none; }
-#sc-next { margin: 4px 0; padding: 2px 8px; border: 1px solid #ed6b21; border-radius: 5px; background: #33291f; }
+#sc-next { margin: 2px 0; }
 #sc-next .note { color: #e0e0e0; }
+
+/* The step's main button is large; the one to press now is orange (scanner.js nextStep; Export in its tab) */
+#controls .row button.big { flex: 1 1 auto; height: 34px; font-size: 14px; font-weight: 600; }
+button.primary:not(:disabled), #ex-go:not(:disabled) { background: #c85a1c; border-color: #7a3510; color: #fff; }
+button.primary:hover:not(:disabled), #ex-go:hover:not(:disabled) { background: #d6692b; }
+#sc-status { display: flex; gap: 12px; }
+/* the options of the pass, three to a line, a label over each */
+#sc-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 4px 0 2px; }
+#sc-options > * { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+#sc-options > * > span:first-child { font-size: 11px; color: #8a8a8a; }
+#sc-options select { width: 100%; min-width: 0; height: 26px; padding: 0 4px; }
+#sc-options .wide { grid-column: span 2; }
+#sc-options .seg { display: flex; }
+#sc-options .seg button { flex: 1; height: 26px; }
+/* the footer says whether the corrections are saved: of no use where none are made */
+#app:is(.tab-scan, .tab-export) footer { display: none; }
+/* the fill of every frame, two to a line */
+#q-sets { display: grid; grid-template-columns: 1fr 1fr; column-gap: 14px; }
+#q-sets > .note { grid-column: 1 / -1; }
+#q-sets .q-set .q-num { width: 36px; }
+/* a step's heading with its small buttons on the right */
+.step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 9px; }
+.step-head h3.step { margin: 0 !important; white-space: nowrap; }
+.step-head .seg.small { flex: none; }
+.step-head .seg.small button { height: 20px; padding: 0 7px; font-size: 11px; white-space: nowrap; }
+/* a MacBook's window with the Dock: the panel of the Scan tab tighter, so that it is whole without scrolling */
+@media (max-height: 840px) {
+  #scanner h3.step, .step-head { margin-top: 6px; }
+  #controls .row button.big { height: 30px; }
+  #sc-options { gap: 4px; }
+  .frame-row { height: 21px; }
+  #controls > section { padding-bottom: 5px; }
+  section > h2 { margin: 6px 0 5px; }
+  .row, .field, .slider { margin: 4px 0; }
+  .pack { margin: 5px 0 3px; gap: 3px; }
+  footer { padding-top: 4px; }
+}
+/* where the scans live is said in the Scan tab's list of scans; in the other tabs the list only picks the scan */
+#app:is(.tab-cut, .tab-edit) #scan-folder { display: none; }

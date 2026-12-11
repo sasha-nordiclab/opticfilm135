@@ -107,10 +107,12 @@ function setScanning(on) {
 // ---------- the sharpness of the frame shown ----------
 const sharpCache = new Map();
 let wanted = 0;
-function describe(r) {
+function describe(r) {  // [the line, its hint]
   const axis = (a) => (a.status === "cutoff" ? `~${a.detail_dpi} dpi` : a.status === "full" ? `full ${r.nominal_dpi} dpi` : "no detail above the noise");
-  if (r.across.status === "flat" && r.along.status === "flat") return "Sharpness: flat picture, nothing to measure";
-  return `Sharpness: detail to ${axis(r.across)} across, ${axis(r.along)} along (of ${r.nominal_dpi})`;
+  const short = (a) => (a.status === "cutoff" ? `~${a.detail_dpi}` : a.status === "full" ? "full" : "none");
+  if (r.across.status === "flat" && r.along.status === "flat") return ["Sharpness: flat picture", "A flat picture: nothing to measure"];
+  return [`Sharpness: ${short(r.across)} dpi across, ${short(r.along)} along`,
+    `Detail to ${axis(r.across)} across the film and ${axis(r.along)} along it, of the ${r.nominal_dpi} dpi of the scan; measured from the grain`];
 }
 async function sharpness(n) {
   wanted = n;
@@ -121,7 +123,7 @@ async function sharpness(n) {
   }
   try {
     const r = await sharpCache.get(n);
-    if (wanted === n) line.textContent = describe(r);
+    if (wanted === n) [line.textContent, line.title] = describe(r);
   } catch (e) {
     sharpCache.delete(n);
     if (wanted === n) line.textContent = "Sharpness: not measured";

@@ -50,7 +50,7 @@ $("sc-next-same").onclick = async () => {
 // ---------- where the files of the pass go: the folder of the job running, or of the last one ----------
 function showWhere(s) {
   const box = $("sc-where"), writing = !!s.busy && !!s.pass;
-  const text = s.folder ? `${writing ? "Writing into" : "Last pass in"} ${s.folder_text || s.folder}` : "";
+  const text = s.folder ? `${writing ? "Writing into" : "Last pass in"} ${s.folder.split("/").filter(Boolean).pop()}` : "";
   box.classList.toggle("empty", !text);  // its place stays: the frames below do not move
   if (box.firstElementChild.textContent !== text) {
     box.firstElementChild.textContent = text;
@@ -145,7 +145,15 @@ const wanted = () => frameRows().map((r) => ({
   exposure: r.querySelector(".on").checked ? Math.round(10 * +r.querySelector(".exp").value) / 10 : 0,
   colours: r.querySelector(".colours").checked,
 }));
+// One orange button, the next thing to do: Connect till the scanner is ready with a holder in, then Preview till the
+// frames are found, then Scan these frames
+function nextStep() {
+  const ready = !!snap?.connected && snap?.holder === true;
+  const next = !ready ? "sc-connect" : !plan ? "sc-preview" : "sc-frames-go";
+  for (const id of ["sc-connect", "sc-preview", "sc-frames-go"]) $(id).classList.toggle("primary", id === next);
+}
 function framesNote() {
+  nextStep();
   if (!plan) return;
   const picks = wanted();
   let seconds = 60, n = 0, bad = false;
@@ -253,7 +261,6 @@ window.addEventListener("optiscan:frame", (e) => {
   const same = document.querySelectorAll("#strip-box .win").length === frameRows().length;  // a scan of some frames only numbers them anew
   for (const r of frameRows()) r.classList.toggle("shown", same && +r.dataset.n === e.detail?.frame);
 });
-$("sc-cancel").onclick = () => press("cancel");
 $("sc-eject").onclick = () => press(STOPPABLE.includes(snap?.busy) ? "cancel" : "eject");  // during a pass: stop it; the holder then comes out
 const STOPPABLE = ["load", "prepare", "scan", "calibrate"];
 
@@ -318,8 +325,9 @@ function apply(s) {
   const yn = (v) => (v === true ? ["Yes", "yes"] : v === false ? ["No", "no"] : ["?", ""]);
   for (const [label, v] of [["Connected", !!s.connected], ["Holder in", s.connected ? s.holder : s.holder === false ? false : null]]) {
     const row = document.createElement("div"), [text, cls] = yn(v);
-    row.className = "yn";
-    row.innerHTML = `<span>${label}</span><b class="${cls}">${text}</b>`;
+    row.className = `yn ${cls}`;
+    row.textContent = label;
+    row.title = `${label}: ${text}`;
     if (redraw) status.append(row);
   }
   // the one line of what went on (or wrong) shares a place of fixed height with the activity of a job (#sc-slot), so
@@ -335,8 +343,11 @@ function apply(s) {
   framesNote();
   if (plan) for (const s of document.querySelectorAll("#sc-frame-list input, #sc-frames-best, #sc-frames-colours")) s.disabled = !!busy || s.dataset.none === "1";
   for (const id of ["connect", "preview", "scan"]) $(`sc-${id}`).disabled = !!busy;
-  $("sc-cancel").disabled = !STOPPABLE.includes(busy);
-  $("sc-eject").disabled = !!busy && !STOPPABLE.includes(busy);
+  // Eject stops what runs and brings the holder out: while a job can be stopped, the button says so
+  const stop = STOPPABLE.includes(busy), eject = $("sc-eject");
+  eject.disabled = !!busy && !stop;
+  if (eject.textContent !== (stop ? "Stop" : "Eject")) eject.textContent = stop ? "Stop" : "Eject";
+  nextStep();
   for (const id of ["sc-dpi", "sc-side", "sc-width"]) $(id).disabled = !!busy;
   syncOptions();
   // The raw rows show while a pass runs, and stay after one that ended with nothing to open (stopped, cancelled); a
@@ -694,11 +705,12 @@ function redrawLive() {
 loadList().catch(() => {});
 get("/api/scanner").then(({ data }) => { apply(data); schedule(false); }).catch(() => {});
 
-// The panel of the Scan tab: the scanner step by step, or the rest ("More"); kept between starts.
+// The panel of the Scan tab: the scanner step by step, the scans made before, or the calibration; kept between starts.
 {
   const SIDE = "optiscan-side", seg = document.getElementById("side-tabs");
   const set = (v) => {
-    document.getElementById("app").classList.toggle("side-more", v === "more");
+    if (!seg.querySelector(`[data-v="${v}"]`)) v = "scanner";  // "more" of before: the scans and the calibration were one
+    for (const name of ["scans", "calibration"]) document.getElementById("app").classList.toggle(`side-${name}`, v === name);
     for (const b of seg.querySelectorAll("button")) b.classList.toggle("on", b.dataset.v === v);
     try { localStorage.setItem(SIDE, v); } catch (e) {}
   };

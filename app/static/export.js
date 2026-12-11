@@ -151,7 +151,7 @@ async function run(numbers) {
     return;
   }
   running = true;
-  for (const id of ["ex-go", "export"]) $(id).disabled = true;
+  $("ex-go").disabled = true;
   const done = [];
   try {
     await window.optiscanSave?.();
@@ -175,7 +175,7 @@ async function run(numbers) {
     $("saved").textContent = `Export failed: ${e.message}`;
   } finally {
     running = false;
-    $("export").disabled = false;
+    $("ex-go").disabled = false;
     count();
   }
 }
