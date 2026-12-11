@@ -253,9 +253,6 @@ new MutationObserver(watch).observe($("app"), { attributes: true, attributeFilte
 document.addEventListener("click", (e) => { const card = e.target.closest("#filmstrip .card"); if (card && layer) { selected = numbers().indexOf(+card.dataset.n); draw(); } });
 watch();
 
-$("cut-start").hidden = true;  // no mode to enter: the boxes can always be moved
-$("cut-apply").hidden = $("cut-cancel").hidden = true;
-$("cut-edit").hidden = false;
 // Auto crop: the server finds the picture inside every window of the holder and keeps that as the cut.
 const trimmedWindow = ([x0, x1, y0, y1], trim) => { const dx = Math.round(((x1 - x0) * trim) / 100), dy = Math.round(((y1 - y0) * trim) / 100); return [x0 + dx, x1 - dx, y0 + dy, y1 - dy]; };
 $("cut-auto").onclick = () => { pending = { trim: +$("cut-trim").value }; send(); };

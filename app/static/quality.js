@@ -18,9 +18,9 @@ const stops = (a, b) => (a > 0 && b > 0 ? Math.log2(a / b).toFixed(1) : "–");
 // The bars of a frame show how full the sensor is: the share of the converter's scale or of the pixel's well,
 // whichever is fuller (at the gain of the long exposures red, green and blue fill the pixel before the converter).
 const sensor = (f, e) => (f.well && f.basis === "film" ? f.well[e > 2 ? 1 : 0].map((w) => Math.max(1, w)) : [1, 1, 1]);
-function onSensor(f, each, k = [1, 1, 1]) {  // each: the exposure of every colour
+function onSensor(f, each) {  // each: the exposure of every colour
   return f.channels.map((ch, i) => {
-    const w = sensor(f, each[i])[i] * k[i];
+    const w = sensor(f, each[i])[i];
     return { ...ch, peak: ch.peak * w, typical: ch.typical * w, floor: (ch.floor ?? 0) * w };
   });
 }
@@ -35,10 +35,9 @@ function hint(n, f) {
     + "\nThe bars show how full the sensor is: the pixel or the converter, whichever fills first.";
   return `Frame ${window.optiscanLabel?.(n) ?? n}, as scanned at exposure ${f.exposure ?? "?"}\n${lines.join("\n")}\nNoise is that of the scanner and the grain of the film together.${then}`;
 }
-function frameSets(on) {
+function show() {
   const box = $("q-sets");
   box.replaceChildren();
-  if (!on) return;
   const head = document.createElement("div");
   head.className = "note";
   const none = !Object.keys(frameFills).length;
@@ -68,8 +67,6 @@ function frameSets(on) {
     box.append(set);
   }
 }
-
-function show() { frameSets(true); }
 
 // ---------- the opened scan ----------
 async function loadFill() {

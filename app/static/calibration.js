@@ -10,8 +10,18 @@ async function load() {
   show();
 }
 
+let shown = "";
 function show() {
   const box = $("cal-state");
+  // the text and its button are built anew only when what they say changes: a snapshot comes every half second, and a
+  // button replaced under the pointer loses the click
+  const key = JSON.stringify([state?.date, state?.applied, state?.columns?.length, scanName]);
+  if (key !== shown) { shown = key; draw(box); }
+  const busy = !!snap?.busy;
+  $("cal-run").disabled = busy || !snap?.connected;
+  $("cal-scan").disabled = busy || !scanName;
+}
+function draw(box) {
   box.replaceChildren();
   const line = (text) => { const d = document.createElement("div"); d.textContent = text; box.append(d); return d; };
   if (!state || !state.date) {
@@ -35,9 +45,6 @@ function show() {
       again.append(b);
     }
   }
-  const busy = !!snap?.busy;
-  $("cal-run").disabled = busy || !snap?.connected;
-  $("cal-scan").disabled = busy || !scanName;
 }
 
 $("cal-run").onclick = async () => {
@@ -50,7 +57,7 @@ $("cal-run").onclick = async () => {
 $("cal-scan").onclick = async () => {
   const res = await fetch("/api/calibration/from-scan", { method: "POST", body: JSON.stringify(target) });
   const data = await res.json();
-  if (!res.ok) { $("cal-state").textContent = data.error || "Could not calibrate from this scan"; return; }
+  if (!res.ok) { $("cal-state").textContent = data.error || "Could not calibrate from this scan"; return; }  // stays until what it shows changes
   location.reload();
 };
 

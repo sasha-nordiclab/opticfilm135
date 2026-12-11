@@ -92,6 +92,18 @@ BUTTONS = {0x44: "eject", 0x20: "positive", 0x40: "negative", 0x04: "custom"}
 LISTEN_SECONDS = 0.2  # between two looks at the buttons while nothing else runs
 
 
+def write_atomic(path: Path, text: str) -> None:
+    """`text` into `path` through a file beside it: a crash leaves the old file or the new one, never half of one."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+def plain_name(name) -> bool:
+    """Whether `name` is the name of a folder right inside the scans folder: no path, not "." or ".."."""
+    return isinstance(name, str) and name not in ("", ".", "..") and Path(name).name == name
+
+
 class Station:
     def __init__(self, make_driver=None, scans: Path = SCANS, load_seconds: float = LOAD_WAIT_SECONDS):
         """make_driver(report) -> a driver; called on the first Connect, never
@@ -272,7 +284,10 @@ class Station:
         return self._submit("start", lambda: self._call("start", lambda d: d.start(), "Started."))
 
     def load(self) -> bool:
-        return self._submit("load", lambda: self._call("load", lambda d: d.load(self.load_seconds), "Ready."))
+        def job() -> None:
+            if self._call("load", lambda d: d.load(self.load_seconds), "Ready.") is not None:
+                self._loaded()
+        return self._submit("load", job)
 
     def eject(self) -> bool:
         return self._submit("eject", self._eject)
@@ -281,7 +296,8 @@ class Station:
         """The holder goes back in with the same film, as it lay (it was only taken out): the next load keeps the
         frames of the preview before, where a load otherwise asks for a new preview."""
         with self._lock:
-            self._same_film = True
+            if self._holder is not True:  # an answer that comes late, with a holder in already, changes nothing
+                self._same_film = True
 
     def new_strip(self) -> bool:
         """Another strip of film next: the frames, the preview and the live picture of the one before are forgotten, so
@@ -293,8 +309,16 @@ class Station:
             self._plan, self._previewed, self._same_film, self._loaded_at = None, {}, False, time.time()
             self._rows, self._fine, self._pending, self._lines = [], [], bytearray(), 0
             self._revision, self._changes = 0, {"coarse": [], "fine": []}
-            self._pass, self._error, self._folder = None, None, None
+            self._pass, self._error, self._folder, self._raw = None, None, None, None
             self._message = "New strip: Preview finds its frames."
+        return True
+
+    def set_scans(self, folder: Path) -> bool:
+        """Another scans folder for the jobs to come. False while a job runs: a job reads the folder as it goes."""
+        with self._lock:
+            if self._busy:
+                return False
+            self.scans = folder
         return True
 
     def scan(self, options: dict) -> bool:
@@ -381,7 +405,7 @@ class Station:
         try:
             name, mirror = options.get("name"), options.get("mirror", False)
             wanted = options.get("frames", [{"exposure": e} for e in options["exposures"]] if isinstance(options.get("exposures"), list) else None)
-            if not isinstance(name, str) or Path(name).name != name or not isinstance(mirror, bool):
+            if not plain_name(name) or not isinstance(mirror, bool):
                 raise ValueError("Which preview, and which side of the film?")
             plan = self.plan(self.scans / name)
             if "error" in plan:
@@ -469,7 +493,10 @@ class Station:
             try:
                 fn = self._jobs.get(timeout=LISTEN_SECONDS)
             except queue.Empty:
-                self._listen()
+                try:
+                    self._listen()
+                except Exception as e:  # nothing here may kill the worker
+                    self._fail("usb", f"{type(e).__name__}: {e}")
                 continue
             self._heard = False  # a button pressed during a job is dropped, as the vendor's driver drops it
             try:
@@ -642,7 +669,7 @@ class Station:
             except Exception:  # a handle of a device that is gone
                 driver.io = None
             with self._lock:
-                self._connected, self._stale, self._status = False, False, None
+                self._connected, self._stale, self._status, self._ejected = False, False, None, False
         try:
             status = driver.connect()
         except Exception as e:
@@ -665,6 +692,8 @@ class Station:
         except Exception as e:
             self._problem(e)
             return
+        if stage != "ejected":  # switched off and on, or loaded some other way: no holder is loaded by itself
+            self._ejected = False
         if self._inside and stage != "cold_no_holder":
             self._fail("refused", "The holder is still inside after the stopped pass. " + ("Press Eject." if stage == "cold" else WAY_OUT))
         elif stage == "cold_no_holder":
@@ -807,7 +836,7 @@ class Station:
                     if calibration or not (out / "pass.raw").exists():  # the pass of a calibration is not shown on
                         self._pass = None
             if (out / "pass.raw").exists() and not calibration:
-                (out / "scan.json").write_text(json.dumps(
+                write_atomic(out / "scan.json", json.dumps(
                     {"dpi": dpi, "exposure": exposure, "mirror": mirror, **({"sensor_speed": 1} if speed == 1 else {})}, indent=1))
 
         whole, seen = session.pass_lines(dpi) * self._line_bytes, [0]
@@ -824,7 +853,7 @@ class Station:
             # editor starts on the scan now. A pass at sensor speed 1 has its rows to join first.
             if seen[0] >= whole > seen[0] - len(data) and not calibration and speed == 2 and self.on_lines_in:
                 try:
-                    (out / "scan.json").write_text(json.dumps({"dpi": dpi, "exposure": exposure, "mirror": mirror}, indent=1))
+                    write_atomic(out / "scan.json", json.dumps({"dpi": dpi, "exposure": exposure, "mirror": mirror}, indent=1))
                     self.on_lines_in(out)
                 except Exception:
                     pass  # only a head start: the scan is opened as before when the pass is over
@@ -889,7 +918,7 @@ class Station:
             except (OSError, ValueError):
                 break
             up = about.get("of") if isinstance(about, dict) else None
-            if not isinstance(up, str) or Path(up).name != up:
+            if not plain_name(up):
                 break
             name = up
         return name
@@ -1037,7 +1066,7 @@ class Station:
                         self._previewed[(name, dpi)] = out
                         self._rows.extend(between(self._rows, -(-whole // k), k, STRIP_PIXELS, STRIP_WIDTH))
                         self._fine.extend(between(self._fine, -(-whole // kf), kf, FINE_PIXELS, FINE_WIDTH))
-                (out / "scan.json").write_text(json.dumps({**about, "frames": said}, indent=1))
+                write_atomic(out / "scan.json", json.dumps({**about, "frames": said}, indent=1))
                 with self._lock:
                     if self._raw is not None and self._raw["out"] == out:
                         self._raw["joined"] = True  # the frame files are gone: the lines are in pass.raw

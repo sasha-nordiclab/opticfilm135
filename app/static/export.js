@@ -46,7 +46,7 @@ function drawTargets() {
   box.replaceChildren();
   list.forEach((t, i) => {
     const el = document.createElement("div");
-    el.className = `ex-target${t.on ? "" : " off"}`;
+    el.className = `ex-target${t.on ? "" : " idle"}`;
     el.innerHTML = `<div class="row"><input type="checkbox" class="on" title="Write this format at Export"${t.on ? " checked" : ""}>`
       + `<select class="fmt" title="Format">${Object.entries(FORMATS).map(([v, n]) => `<option value="${v}"${v === t.format ? " selected" : ""}>${n}</option>`).join("")}</select>`
       + `<button class="del" title="Remove this format"${list.length > 1 ? "" : " disabled"}>&times;</button></div>`
@@ -102,7 +102,7 @@ async function loadFrames() {
   const s = r.ok ? await r.json() : null;
   if (!s?.ready) { scan = null; drawFrames(); return; }
   const fresh = !scan || scan.name !== s.name || scan.frames.length !== s.frames.length;
-  scan = { name: s.name, path: s.path, frames: s.frames };
+  scan = { name: s.name, path: s.path, frames: s.frames, at: fresh || !scan ? Date.now() : scan.at };  // at: the thumbnails' version
   if (fresh) ticked = new Set(s.frames.map((f) => f.number));
   drawFrames();
 }
@@ -110,13 +110,19 @@ function drawFrames() {
   const grid = $("ex-frames");
   grid.replaceChildren();
   $("ex-empty").textContent = scan ? "" : "No scan is open. Scan, or open one in the Scan window.";
-  const v = Date.now();
+  const v = scan?.at;
   for (const f of scan?.frames || []) {
     const card = document.createElement("div");
     card.className = `ex-card${ticked.has(f.number) ? " on" : ""}`;
     card.title = `Frame ${f.label ?? f.number}: click to tick or untick`;
     card.innerHTML = `<img alt="" src="/api/frame/${f.number}/thumb.jpg?v=${v}"><span>${f.label ?? f.number}</span><input type="checkbox"${ticked.has(f.number) ? " checked" : ""}>`;
-    card.onclick = () => { ticked.has(f.number) ? ticked.delete(f.number) : ticked.add(f.number); drawFrames(); };
+    card.onclick = () => {
+      const on = !ticked.has(f.number);
+      on ? ticked.add(f.number) : ticked.delete(f.number);
+      card.classList.toggle("on", on);
+      card.querySelector("input").checked = on;
+      count();
+    };
     grid.append(card);
   }
   count();

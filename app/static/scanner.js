@@ -34,7 +34,7 @@ function askNext(s, before) {
 }
 async function newStrip() {
   const { status, data } = await post("/api/scanner/new-strip");
-  if (status !== 200) { $("sc-next").hidden = true; return; }
+  if (status !== 200) { $("sc-next").hidden = true; $("sc-msg").hidden = !$("sc-activity").hidden; return; }
   sessionStorage.removeItem("optiscan-frame-picks");
   sessionStorage.setItem("optiscan-tab", "scan");
   location.reload();  // every window anew, with nothing open
@@ -44,6 +44,7 @@ $("sc-next-new").onclick = newStrip;
 $("sc-next-same").onclick = async () => {
   await post("/api/scanner/same-film");
   $("sc-next").hidden = true;
+  $("sc-msg").hidden = !$("sc-activity").hidden;
 };
 
 // ---------- where the files of the pass go: the folder of the job running, or of the last one ----------
@@ -105,7 +106,7 @@ $("open-folder").onclick = async () => {
   if (status >= 400) { $("scan-folder").textContent = data.error || "Could not open that folder"; return; }
   location.reload();
 };
-// Where the scans are kept, and a button that shows the folder in the Finder (macOS).
+// Where the scans are kept (the folder is chosen in the Settings menu of the Mac app).
 fetch("/api/scans/folder").then((x) => x.json()).then((f) => {
   if (!$("scan-folder").textContent) $("scan-folder").textContent = `Kept in ${f.path}`;
   if (f.problem) $("scan-folder").textContent = `Cannot list the scans in ${f.path} (${f.problem}). On a Mac: System Settings, Privacy & Security, Files and Folders, allow OptiScan 135 the folder.`;
@@ -329,6 +330,7 @@ function apply(s) {
   const p = s.pass;
   if ($("sc-progress").textContent) $("sc-progress").textContent = "";  // what it showed is in the activity block now
   showActivity(s, before);
+  askNext(s, before);
   msg.hidden = !$("sc-activity").hidden || !$("sc-next").hidden;  // the question after Eject takes the message's place
   framesNote();
   if (plan) for (const s of document.querySelectorAll("#sc-frame-list input, #sc-frames-best, #sc-frames-colours")) s.disabled = !!busy || s.dataset.none === "1";

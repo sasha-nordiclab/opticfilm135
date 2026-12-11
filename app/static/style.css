@@ -91,7 +91,7 @@ h3 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: u
 .ex-card.on { border-color: #ed6b21; }
 .ex-card:not(.on) img { opacity: .45; }
 .ex-target { border: 1px solid #1e1e1e; border-radius: 5px; background: #262626; padding: 2px 6px; margin: 6px 0; }
-.ex-target.off { opacity: .55; }
+.ex-target.idle { opacity: .55; }  /* not .off: that hides a panel */
 .ex-target .row { margin: 4px 0; align-items: center; }
 .ex-target .row[hidden], .ex-target button[hidden] { display: none; }
 .ex-target .row select { flex: 1; min-width: 0; }

@@ -195,7 +195,7 @@ class Scan:
             kept = json.loads((self.dir / "scan.json").read_text())
         except (OSError, ValueError):
             kept = {}
-        (self.dir / "scan.json").write_text(json.dumps({**(kept if isinstance(kept, dict) else {}), "bw": bw}, indent=1))
+        scanner.write_atomic(self.dir / "scan.json", json.dumps({**(kept if isinstance(kept, dict) else {}), "bw": bw}, indent=1))
         with self.detail_lock:
             self.bw = bw
             self.fit_cache.clear()
@@ -284,8 +284,8 @@ class Scan:
         with self.lock:
             moved = {str(i): self.edits[str(n)] for i, n in enumerate(origin, 1) if n is not None and str(n) in self.edits}
             self.edits = moved
-            (self.dir / "edit.json").write_text(json.dumps({"frames": moved}, indent=1))
-            (self.dir / CUT_FILE).write_text(json.dumps({"windows": [list(w) for w in windows]}))
+            scanner.write_atomic(self.dir / "edit.json", json.dumps({"frames": moved}, indent=1))
+            scanner.write_atomic(self.dir / CUT_FILE, json.dumps({"windows": [list(w) for w in windows]}))
 
     def auto_cut(self, trim: float = 0.0) -> dict:
         """The windows of the holder found anew (frames.find_windows), each brought in to its picture
@@ -1144,7 +1144,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(text) > PREFS_LIMIT:
                 return self.json({"error": "too large"}, 400)
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
+            scanner.write_atomic(path, text)
             return self.json({"ok": True})
         try:
             doc = json.loads(path.read_text())
@@ -1158,8 +1158,9 @@ class Handler(BaseHTTPRequestHandler):
         of its own; the scans stay where they are. Kept in SETTINGS_FILE for the next start. Not while the scanner works."""
         global SCANS
         station = Handler.station
+        busy = {"error": "The scanner is busy: choose the folder when it is done."}
         if station is not None and station.snapshot()["busy"]:
-            return self.json({"error": "The scanner is busy: choose the folder when it is done."}, 409)
+            return self.json(busy, 409)
         if body.get("default"):
             if DEFAULT_SCANS is None:
                 return self.json({"error": "no default folder here"}, 400)
@@ -1184,15 +1185,18 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as e:
             return self.json({"error": f"Cannot write into {folder_text(folder)}: {e.strerror or e}"}, 400)
         folder = folder.resolve()
+        if station is not None and not station.set_scans(folder):  # a job began while the dialog was open
+            return self.json(busy, 409)
+        missed = []
         for name in (PREFS_FILE, scanner.CALIBRATION_FILE):  # the page's choices and the calibration go along
             if (SCANS / name).is_file() and not (folder / name).exists():
+                tmp = folder / (name + ".tmp")
                 try:
-                    shutil.copy2(SCANS / name, folder / name)
+                    shutil.copy2(SCANS / name, tmp)
+                    tmp.replace(folder / name)
                 except OSError:
-                    pass
+                    missed.append(name)
         SCANS = scanner.SCANS = folder
-        if station is not None:
-            station.scans = folder
         kept = False
         if SETTINGS_FILE is not None:
             try:
@@ -1200,11 +1204,11 @@ class Handler(BaseHTTPRequestHandler):
                 doc = json.loads(SETTINGS_FILE.read_text()) if SETTINGS_FILE.is_file() else {}
                 doc = doc if isinstance(doc, dict) else {}
                 doc["scans"] = str(folder)
-                SETTINGS_FILE.write_text(json.dumps(doc, indent=1))
+                scanner.write_atomic(SETTINGS_FILE, json.dumps(doc, indent=1))
                 kept = True
             except (OSError, ValueError):
                 pass
-        return self.json({"path": folder_text(folder), "full": str(folder), "kept": kept})
+        return self.json({"path": folder_text(folder), "full": str(folder), "kept": kept, "not_copied": missed})
 
     def reveal(self, body: dict | None = None):
         """Shows a folder in the Finder (macOS only): body["path"] (a scan, a folder of the export), else the scans folder."""
@@ -1214,6 +1218,8 @@ class Handler(BaseHTTPRequestHandler):
             d = Path(str(body["path"])).expanduser()
             if not d.is_absolute() or not d.is_dir():
                 return self.json({"error": "not there (yet): " + str(body["path"])}, 404)
+            if (d / "Contents" / "Info.plist").exists():  # an application or another bundle: open would start it
+                return self.json({"error": "not a folder to show: " + str(d)}, 400)
         else:
             d = SCANS
             if not d.is_dir():
@@ -1341,7 +1347,7 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 kept = {}
             if kept.get("mirror") != bool(mirror):
-                (d / "scan.json").write_text(json.dumps({**kept, "mirror": bool(mirror)}, indent=1))
+                scanner.write_atomic(d / "scan.json", json.dumps({**kept, "mirror": bool(mirror)}, indent=1))
         early, Handler.early = Handler.early, None
         if early is not None and early.dir == d.resolve() and early.mirror == bool(mirror) and not early.error:
             Handler.scan = early  # made while the holder was on its way back: ready, or nearly
@@ -1372,6 +1378,11 @@ class Handler(BaseHTTPRequestHandler):
             self.route(method)
         except (KeyError, ValueError, TypeError, AttributeError, IndexError) as e:
             self.json({"error": str(e)}, 400)
+        except OSError as e:  # a folder that cannot be written or read: said, not a connection dropped
+            try:
+                self.json({"error": f"{e.strerror or type(e).__name__}: {e.filename or e}"}, 500)
+            except OSError:
+                pass  # the page went away
 
 
 def main(argv=None) -> int:

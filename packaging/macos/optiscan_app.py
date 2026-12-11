@@ -49,8 +49,9 @@ def scans_folder() -> Path:
     except (OSError, ValueError, AttributeError):
         pass
     for folder in (os.environ.get("OPTISCAN_SCANS"), chosen, DEFAULT_SCANS):
-        if not folder:
+        if not folder or not isinstance(folder, (str, Path)) or not Path(folder).expanduser().is_absolute():
             continue
+        folder = Path(folder).expanduser()
         try:
             Path(folder).mkdir(parents=True, exist_ok=True)
             return Path(folder)

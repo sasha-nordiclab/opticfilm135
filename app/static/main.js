@@ -548,9 +548,17 @@ async function openScan() {
   while (!scan.ready) {
     if (scan.error) { $("message").textContent = scan.error; return; }
     const p = scan.progress;
-    $("message").textContent = `${p.stage} (${p.done}/${p.total})`;
+    $("message").textContent = p ? `${p.stage} (${p.done}/${p.total})` : "Opening the scan…";
     await new Promise((r) => setTimeout(r, 700));
     scan = await json("/api/scan");
+  }
+  if (state.scan) {  // another scan in place of the open one: nothing of the old one may stay
+    clearTimeout(saveTimer);  // the server has the new scan open already: an edit still unsent would land on its frames
+    dirty.clear();
+    for (const e of textures.values()) if (e.tex) renderer.free(e.tex);
+    textures.clear();
+    if (fine.tex) renderer.free(fine.tex);
+    Object.assign(fine, { frame: 0, rect: null, tex: null, wanted: "" });
   }
   state.scan = scan;
   version = Date.now();
