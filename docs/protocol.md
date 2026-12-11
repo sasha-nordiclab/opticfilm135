@@ -1319,6 +1319,14 @@ Against the sweep with the holder loaded an hour before, same lamp
 noise and S/N the same. So the light the calibration sees does not depend on
 the holder: the sensor and lamp can be measured without one. **[hw]**
 
+`optiscan calibrate --no-holder` after a new `start` with the slot empty ran
+to its end as well (2026-12-11 14:34, `local/captures/calibrate-20261211-143446-noholder`),
+left 0x01 = 02, 0x02 = 00, 0x31 = ff, 0x32 = 9d, 0x33 = 0e, 0x100 = f0,
+0x03 = 20, 0x101 = d8: offsets +3, -1, 0, white 33184, 45271, 51948, gain
+codes 44, 33, 27 (the trace of 2026-12-06: 47, 37, 43). Whole white line
+27858, 37925, 40358 against 28843, 38287, 32373 in `calibrate-20261207-112252`:
+0.966, 0.991, 1.247 with the lamp changed by hand. **[hw]**
+
 (The lamp of these sweeps was changed by hand on 2026-12-11: lamp-board trimmer
 R4 turned to its end, white current 25.4 to 31.9 mA, and five blue 3 mm LEDs
 on the empty IR footprints D1, D3, D5, D7, D9; the log is in
