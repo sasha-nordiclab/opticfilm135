@@ -378,7 +378,7 @@ class Station:
             if self._plan and self._plan[0] == key:
                 return self._plan[1]
         data = np.fromfile(raw, dtype="<u2")
-        result = meter.measure(frames.words(memoryview(data).cast("B")))
+        result = meter.measure(frames.words(memoryview(data).cast("B")), white_line=folder / meter.WHITE_LINE)
         out = {"name": folder.name, "frames": [
             {"number": n, "first_line": f["pass"]["first_line"], "lines": f["pass"]["lines"],
              "window": [f["lines"][0] * PLAN_SCALE, f["lines"][1] * PLAN_SCALE, *f["pixels"]],
@@ -387,7 +387,7 @@ class Station:
              "pixels": list(f["pass"]["pixels"]), "seconds": round(f["pass"]["lines"] * meter.SECONDS_PER_LINE, 1),
              # "advised": the longest exposure the frame's film takes in all three colours; "sweep": the passes
              # of the mode that gives green and blue a pass of their own (meter.frame_plan)
-             **{{"exposure": "advised"}.get(k, k): v for k, v in meter.frame_plan(f["picture_peak"], FRAME_MOST).items()}}
+             **{{"exposure": "advised"}.get(k, k): v for k, v in meter.frame_plan(f["picture_peak"], FRAME_MOST, result["open_light"]).items()}}
             for n, f in enumerate(result["frames"], 1)]}
         with self._lock:
             self._plan = (key, out)

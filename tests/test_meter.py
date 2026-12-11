@@ -120,6 +120,34 @@ class PerChannel(unittest.TestCase):
         self.assertEqual(meter.channel_exposures(peak), (3, 4, 8))
         self.assertEqual(meter.channel_exposures(tuple(v * 2 for v in level)), (1, 1, 1))  # twice open light: nothing fits, 1
 
+    def test_open_light_of_a_brighter_lamp_shortens_that_colour(self):
+        level = scan.FLAT[1]
+        peak = (level[0] * 0.48, level[1] * 0.22, level[2] * 0.111)
+        self.assertEqual(meter.channel_exposures(peak)[2], 12)
+        brighter = (meter.OPEN_UNIT[0], meter.OPEN_UNIT[1], 40500)  # blue LEDs added, 2026-12-11
+        self.assertEqual(meter.channel_exposures(peak, brighter), (3, 4, 8))
+        self.assertLess(meter.channel_limits(peak, open_unit=brighter)[2], meter.channel_limits(peak)[2])
+
+    def test_open_light_from_a_white_line(self):
+        import os, tempfile
+        factory = [round(u / k) for u, k in zip(meter.OPEN_UNIT, meter.WHITE_LINE_SCALE)]
+        line = array("H", [0, 0, 0] * 100 + factory * 5000 + [0, 0, 0] * 84)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, meter.WHITE_LINE)
+            with open(path, "wb") as f:
+                f.write(line.tobytes())
+            light = meter.open_light(path, (200, 4000))
+            want = [meter.HEADROOM * u for u in meter.OPEN_UNIT]   # an even line: its level, under the well itself
+            self.assertTrue(all(abs(a - b) <= 2 for a, b in zip(light, want)))
+            hump = array("H", line)
+            for i in range(2000, 2100):
+                hump[3 * i + 2] = factory[2] * 3 // 2               # blue half as bright again over 100 pixels
+            with open(path, "wb") as f:
+                f.write(hump.tobytes())
+            self.assertGreater(meter.open_light(path, (200, 4000))[2], 1.45 * want[2])  # the hump sets blue's
+            self.assertIsNone(meter.open_light(os.path.join(d, "none.bin")))
+            self.assertIsNone(meter.open_light(path, (10, 20)))  # too few pixels
+
     def test_sweep_exposures(self):
         self.assertEqual(meter.sweep_exposures((8, 3, 8)), [3, 8])
         self.assertEqual(meter.sweep_exposures((4, 4, 4)), [4])

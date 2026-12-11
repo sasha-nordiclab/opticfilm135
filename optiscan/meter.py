@@ -63,7 +63,13 @@ LINES = 400        # about this many lines of a window are measured
 FULL_SCALE = 0x10000
 CHANNELS = ("red", "green", "blue")
 CHANNEL_EXPOSURES = (1, 2, 3, 4, 6, 8, 12)  # 12 was run on the scanner (frametest); 16 was not
-OPEN_UNIT = (28900, 38700, 32600)  # raw level of open light per colour at gain code 0 and the vendor's line period
+OPEN_UNIT = (28900, 38700, 32600)  # raw level of open light per colour at gain code 0 and the vendor's line period;
+# the factory lamp, 2026-12-07. A pass's own calibration white line gives it for the lamp as it is (open_light).
+WHITE_LINE = "white-line.bin"  # the calibration's white line, kept with the pass (optiscan/calibrate.py)
+# The white line reads higher than the sweep's 128 lit lines less dark, by which OPEN_UNIT was taken: in the prescan of
+# 2026-12-07 22:05 its mean over the frames' pixels was 29839, 39726, 33723 against OPEN_UNIT. Measured light is
+# scaled by this to stay on the measure the exposures were tried with (frametest).
+WHITE_LINE_SCALE = (28900 / 29839, 38700 / 39726, 32600 / 33723)
 WELL = 50000       # counts at unit gain at which a pixel runs full
 SECONDS_PER_LINE = 0.0056  # quarter-step pass at 3600 dpi (optiscan/frametest.seconds)
 
@@ -86,16 +92,56 @@ def longest_exposure(peak) -> int:
     return max(fit, default=1)
 
 
-def channel_exposures(peak) -> tuple[int, int, int]:
+SMOOTH = 21  # pixels a white line is averaged over before its brightest place is taken
+
+
+def open_light(path, pixels=None):
+    """Open light per colour at gain code 0 and the vendor's line period, as
+    the exposures per colour use it, from the white line the calibration of a
+    pass reads at gain code 0 (WHITE_LINE, one line of 16-bit red, green,
+    blue). The brightest place of the line over `pixels` (first, last), the
+    part the frames lie in, averaged over SMOOTH pixels and put on the measure
+    of OPEN_UNIT (WHITE_LINE_SCALE), times HEADROOM: the thinnest place of the
+    film under the brightest place of the lamp has to stay below the well
+    itself. A lamp with humps along the line (blue LEDs added by hand,
+    2026-12-11) gets the exposure its humps allow; the factory lamp, even to a
+    few per cent, gets what OPEN_UNIT gives (blue at 12 ran on the scanner
+    unclipped, 2026-12-07). None if the file is missing or is no such line."""
+    try:
+        data = memoryview(open(path, "rb").read())
+    except OSError:
+        return None
+    if len(data) < 6 * 64 or len(data) % 6:
+        return None
+    words = data.cast("H")
+    count = len(words) // 3
+    first, last = pixels or (0, count)
+    first, last = max(0, first), min(count, last)
+    if last - first < 64:
+        return None
+    out = []
+    for c in range(3):
+        line = [words[3 * i + c] for i in range(first, last)]
+        window = sum(line[:SMOOTH])
+        best = window
+        for i in range(SMOOTH, len(line)):
+            window += line[i] - line[i - SMOOTH]
+            best = max(best, window)
+        out.append(round(HEADROOM * WHITE_LINE_SCALE[c] * best / SMOOTH))
+    return tuple(out)
+
+
+def channel_exposures(peak, open_unit=OPEN_UNIT) -> tuple[int, int, int]:
     """Longest of CHANNEL_EXPOSURES each colour can take on its own: the
     thinnest place of the picture (`peak`, red, green, blue samples of a pass
     made with the default levels) lets through `peak / scan.FLAT[1]` of the
-    open light, which is OPEN_UNIT at unit exposure; it has to stay below
+    open light, which is `open_unit` (OPEN_UNIT unless the pass's own
+    calibration gave it, open_light) at unit exposure; it has to stay below
     HEADROOM of WELL. 1 for a colour where none fits."""
     out = []
     for c, v in enumerate(peak):
         share = v / scan.FLAT[1][c]
-        out.append(max((n for n in CHANNEL_EXPOSURES if share * n * OPEN_UNIT[c] <= HEADROOM * WELL), default=1))
+        out.append(max((n for n in CHANNEL_EXPOSURES if share * n * open_unit[c] <= HEADROOM * WELL), default=1))
     return tuple(out)
 
 
@@ -103,26 +149,26 @@ STEP_BETWEEN = 0.1  # exposures between the whole ones are given in these steps 
 APART = 1.3         # a longer pass for a colour is worth its time only if it is this much longer than the one before
 
 
-def channel_limits(peak, most: float = max(CHANNEL_EXPOSURES)) -> tuple:
+def channel_limits(peak, most: float = max(CHANNEL_EXPOSURES), open_unit=OPEN_UNIT) -> tuple:
     """Longest exposure each colour can take in a pass frame by frame, as a number between the whole ones (down to
     STEP_BETWEEN, 1 to `most`): the thinnest place of the picture (`peak`, as for channel_exposures) has to stay
     below HEADROOM of the pixel's well and of the converter's scale, whichever ends first."""
     out = []
     for c, v in enumerate(peak):
         share = max(v, 1) / scan.FLAT[1][c]
-        well = HEADROOM * WELL / (share * OPEN_UNIT[c])
+        well = HEADROOM * WELL / (share * open_unit[c])
         converter = HEADROOM * FULL_SCALE / (share * PASS_LINE_GAIN)
         steps = int(min(well, converter) / STEP_BETWEEN + 1e-9)
         out.append(min(most, max(1, round(steps * STEP_BETWEEN, 1))))
     return tuple(int(e) if e == int(e) else e for e in out)
 
 
-def frame_plan(peak, most: float = max(scan.EXPOSURES)) -> dict:
+def frame_plan(peak, most: float = max(scan.EXPOSURES), open_unit=OPEN_UNIT) -> dict:
     """For a frame scanned on its own: "exposure", the longest all three colours can take (channel_limits, at
     most `most`), and "sweep", the passes that give each colour its own light: that one, then one at the limit of
     each colour that can take at least APART times the pass before (red runs full first on colour negative film,
     so these are the passes for green and for blue)."""
-    limits = channel_limits(peak)
+    limits = channel_limits(peak, open_unit=open_unit)
     base = min(most, min(limits))
     sweep = [base]
     for e in sorted(set(limits)):
@@ -222,15 +268,20 @@ def to_3600(line: float, dpi: int) -> int:
     return round((line - late) * frames.DPI / dpi)
 
 
-def measure(samples, dpi: int | None = None) -> dict:
+def measure(samples, dpi: int | None = None, white_line=None) -> dict:
     """Every whole window of the pass: its levels, the exposure a pass over
     the whole holder can have, and for a pass frame by frame the exposure and
-    the lines of each frame."""
+    the lines of each frame. `white_line`: path of the pass's calibration
+    white line; the open light for the exposures per colour is taken from it
+    over the frames' pixels when it is there (open_light), else OPEN_UNIT."""
     dpi = dpi or frames.dpi_of(samples)
     windows = frames.find_windows(samples, dpi)
     measured = [_lines(samples, *w, dpi) for w in windows]
     whole = [[_levels([v for line in lines for v in line]) for lines in m] for m in measured]
     base = [max(w[c][2] for w in whole) for c in range(3)] if whole else None
+    span = (min(w[2] for w in windows), max(w[3] for w in windows)) if windows else None
+    measured_light = open_light(white_line, span) if white_line and span else None
+    open_unit = measured_light or OPEN_UNIT
     found = []
     for (x0, x1, y0, y1), m, levels in zip(windows, measured, whole):
         f = {"lines": (x0, x1), "pixels": (y0, y1)}
@@ -254,12 +305,13 @@ def measure(samples, dpi: int | None = None) -> dict:
             "pixels": (max(0, y0 - 20), min(frames.WIDTH, y1 + 20)),
             "exposure": f["frame_exposure"],
         }
-        f["channel_exposures"] = channel_exposures(f["picture_peak"])
+        f["channel_exposures"] = channel_exposures(f["picture_peak"], open_unit)
         f["pass"]["channel_exposures"] = list(f["channel_exposures"])
         f["pass"]["sweep"] = sweep_exposures(f["channel_exposures"])
         found.append(f)
     return {
         "dpi": dpi, "base": base, "frames": found,
+        "open_light": list(open_unit), "open_light_measured": bool(measured_light),
         "balance": channel_balance(base) if base else None,
         "exposure": min((f["exposure"] for f in found), default=None),
     }
@@ -276,6 +328,9 @@ def report(result: dict, say=print) -> None:
             "%d, %d, %d" % f["picture_peak"], f["clear_lines"] * 100, f["frame_exposure"],
         ))
     say("frame by frame (scan --plan): exposures %s" % ", ".join(str(f["frame_exposure"]) for f in result["frames"]))
+    if "open_light" in result:
+        say("open light for the exposures per colour (r, g, b): %d, %d, %d, %s" % (
+            *result["open_light"], "the lamp's brightest place in this pass's calibration, x %.1f" % HEADROOM if result.get("open_light_measured") else "the factory lamp's (no white line with this pass)"))
     say("per colour, there and back (scan --plan <dir> --per-channel): exposure r, g, b -> passes, time of the frame")
     total = 0.0
     for number, f in enumerate(result["frames"], 1):

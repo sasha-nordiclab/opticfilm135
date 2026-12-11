@@ -300,15 +300,15 @@ def run_meter(raw: Path, out: Path | None = None) -> int:
         view = memoryview(m)
         samples = frames.words(view[: session.MOST_LINES * session.LINE_BYTES])
         try:
-            code = _measured(samples, out)
+            code = _measured(samples, out, raw.parent / meter.WHITE_LINE)
         finally:
             samples.release()
             view.release()
     return code
 
 
-def _measured(samples, out: Path | None) -> int:
-    result = meter.measure(samples)
+def _measured(samples, out: Path | None, white_line: Path | None = None) -> int:
+    result = meter.measure(samples, white_line=white_line)
     meter.report(result)
     if not result["frames"]:
         return 6
