@@ -1304,6 +1304,26 @@ Both are tested against the model of the scanner only
 (`tests/test_experiments.py`); the two tools were tried on made-up data with
 a known noise, a known full pixel and a pass moved by one line.
 
+### The sweep with the slot empty (2026-12-11)
+
+`optiscan start` with no holder (no move), then `optiscan sweep --no-holder`:
+no load; in its place the load's last writes (`36 = fc`, `3a = 00`,
+`36 = fc`, `33 = 0e`, no motor), then the sweep as always, the reads of
+0x101, 0x31 and 0x32 taking the empty slot's holder bits (no loader bit in
+0x101, 0x31 ff, 0x32 bit 2 clear). It ran to its end, 24 blocks, and left
+0x01 = 02, 0x02 = 00, 0x03 = 20, 0x31 = ff, 0x32 = 9d, 0x33 = 2e,
+0x100 = f0, 0x101 = d8. Blocks in `local/captures/sweep-20261211-noholder`.
+Against the sweep with the holder loaded an hour before, same lamp
+(`sweep-20261211-matte`): open light at gain code 0 and the vendor's period
+1.005, 0.997, 0.986 of it (red, green, blue), pixel by pixel 0.98 to 1.01;
+noise and S/N the same. So the light the calibration sees does not depend on
+the holder: the sensor and lamp can be measured without one. **[hw]**
+
+(The lamp of these sweeps was changed by hand on 2026-12-11: lamp-board trimmer
+R4 turned to its end, white current 25.4 to 31.9 mA, and five blue 3 mm LEDs
+on the empty IR footprints D1, D3, D5, D7, D9; the log is in
+`local/photos/2026-12-11/lamp-measurements.md`.)
+
 ### The sweep on the scanner (2026-12-07)
 
 `optiscan sweep --gains 0,0,0 --gains 27,12,22 --gains 50,50,50` after `start`

@@ -25,6 +25,27 @@ class OpenLightSweep(unittest.TestCase):
             model.image_data += FRONT_END + [block(DARK)] * len(periods) + [block(WHITE)] * len(periods)
         return model, sweep.sweep(model, gain_sets, periods, sleep=model.sleep, clock=model.clock)
 
+    def test_with_the_slot_empty_no_load_and_nothing_moves(self):
+        model = Model(long_darks=())
+        model.place = -1                                  # no holder: the loader bit stays clear
+        model.regs.update({0x02: 0x78, 0x31: 0xFF, 0x32: 0x9B, 0x33: 0x8E})
+        model.image_data = FRONT_END + [block(DARK)] + [block(WHITE)]
+        run = sweep.Sweep(model, [(0, 0, 0)], [100], sleep=model.sleep, clock=model.clock)
+        run.no_holder = True
+        result = run.run()
+        self.assertEqual((model.moves, model.passes, model.tables), ([], [], 0))
+        self.assertEqual(model.image_data, [])
+        self.assertEqual(model.regs[0x33], 0x0E)          # the load's last writes stood in for it
+        self.assertEqual((model.regs[0x03], model.regs[0x02]), (0x20, 0x00))
+        self.assertEqual(sorted(result["blocks"]), sorted(sweep.block_name((0, 0, 0), 100, lit) for lit in (False, True)))
+
+    def test_the_slot_empty_state_is_checked(self):
+        from optiscan import calibrate
+        self.assertIsNone(calibrate.no_holder_problem((0x22, 0x78, 0x00, 0xFF, 0x9B), 0x00, 0xD0))
+        self.assertIsNone(calibrate.no_holder_problem((0x22, 0x78, 0x00, 0xFF, 0x9B), 0x30, 0xD4))
+        self.assertIn("0x101", calibrate.no_holder_problem((0x22, 0x78, 0x00, 0xFF, 0x9B), 0x00, 0xD8))
+        self.assertIn("0x002", calibrate.no_holder_problem((0x22, 0x1C, 0x00, 0xF7, 0x9D), 0x00, 0xD0))
+
     def test_every_block_at_its_line_period_and_nothing_moves(self):
         model, result = self.run_sweep([(0, 0, 0), (27, 12, 22)], [100, 150, 250])
         full = [(s["lperiod"], s["lamp"], s["shading"]) for s in model.still if s["lines"] == session.SHADING_LINES]
@@ -95,9 +116,10 @@ class Commands(unittest.TestCase):
         return calls
 
     def test_sweep(self):
-        self.assertEqual(self.asked("sweep"), [("sweep", sweep.GAINS, sweep.PERIODS)])
+        self.assertEqual(self.asked("sweep"), [("sweep", sweep.GAINS, sweep.PERIODS, False)])
         self.assertEqual(self.asked("sweep", "--gains", "0,0,0", "--gains", "10,5,8", "--periods", "100,300"),
-                         [("sweep", [(0, 0, 0), (10, 5, 8)], (100, 300))])
+                         [("sweep", [(0, 0, 0), (10, 5, 8)], (100, 300), False)])
+        self.assertEqual(self.asked("sweep", "--no-holder"), [("sweep", sweep.GAINS, sweep.PERIODS, True)])
 
     def test_frametest_brings_the_holder_out_unless_told_to_keep_it(self):
         default = ("frametest", frametest.DEFAULT, frametest.FIRST_LINE, frametest.LINES, (0, 0, 0), False)

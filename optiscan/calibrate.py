@@ -140,6 +140,34 @@ def after_pass_problem(state: tuple, reg03: int, status: int) -> str | None:
     return "the scanner is not as a pass leaves it: " + differ if differ else None
 
 
+# State the vendor's cold start leaves with no holder in (`start` with the slot
+# empty): (0x01, 0x02, 0x09, 0x31, 0x32), read on the scanner 2026-12-11 three
+# times. No holder load has run: reg 0x02 holds the base table's 78, 0x31 and
+# 0x32 read with the holder bits as an empty slot gives them (ff, 9b against
+# f7, 9d) and 0x101 without the loader bit (d0, d4 with the lamp on).
+NO_HOLDER_REGS = (0x01, 0x02, 0x09, 0x31, 0x32)
+NO_HOLDER = (0x22, 0x78, 0x00, 0xFF, 0x9B)
+# The load's last writes, sent first in place of the load: no motor in them.
+LOAD_LIGHTS = ((0x36, 0xFC), (0x3A, 0x00), (0x36, 0xFC), (0x33, 0x0E))
+
+
+def no_holder_problem(state: tuple, reg03: int, status: int) -> str | None:
+    """Reason not to calibrate with the slot empty, or None if the scanner is
+    as `start` leaves it with no holder. `state` holds the values of
+    NO_HOLDER_REGS."""
+    lamp = {0x00: 0, 0x30: LAMP}.get(reg03)
+    if lamp is None:
+        return "reg 0x03 reads %02x, after start it is 00 or 30" % reg03
+    if status != (STATUS_IDLE & ~LOADER) | lamp:
+        return "reg 0x101 reads %02x, after start with no holder it is %02x" % (status, (STATUS_IDLE & ~LOADER) | lamp)
+    differ = ", ".join(
+        f"{reg:#05x} = {got:02x} (want {want:02x})"
+        for reg, got, want in zip(NO_HOLDER_REGS, state, NO_HOLDER)
+        if got != want
+    )
+    return "the scanner is not as start leaves it with no holder: " + differ if differ else None
+
+
 def pixels(data: bytes) -> list[tuple[int, int, int]]:
     """Image bytes -> (red, green, blue) per pixel."""
     return list(struct.iter_unpack("<HHH", data))
@@ -187,9 +215,22 @@ class FrontEnd(Sequence):
 
     # transfers
 
+    no_holder = False  # set by the caller: the slot is empty, no load has run
+
     def expect(self, reg: int, *known: int) -> int:
         if reg == REG_STATUS and self.after_pass:
             known += tuple(k | FEEDFSH for k in known)
+        if self.no_holder:
+            # an empty slot: no loader bit in 0x101, holder bits of 0x31 (0x08)
+            # and 0x32 (0x04, and 0x02 as start leaves it) read the other way
+            if reg == REG_STATUS:
+                known += tuple(k & ~LOADER for k in known)
+            elif reg == 0x31:
+                known += tuple(k | 0x08 for k in known)
+            elif reg == 0x32:
+                got = self.read(reg)
+                if any(got & ~0x06 == k & ~0x06 for k in known):
+                    return got
         return super().expect(reg, *known)
 
     def send(self, ops) -> None:
@@ -270,6 +311,9 @@ class FrontEnd(Sequence):
         return {**result, "lines": self.lines, "status": self.status}
 
     def _setup(self) -> None:
+        if self.no_holder:
+            self.where = "in place of the load"
+            self.write(*LOAD_LIGHTS)
         self.expect(REG_STATUS, self.idle)
         self.sleep(0.022)
         self.expect(REG_STATUS, self.idle)

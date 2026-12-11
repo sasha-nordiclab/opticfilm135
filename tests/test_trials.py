@@ -86,7 +86,7 @@ class Flags(unittest.TestCase):
         saved = {name: getattr(cli, name) for name in names}
         cli._vendor_app_running, cli.UsbIo = (lambda: False), Io
         cli.run_scan_and_eject = lambda io, out, *a, **k: calls.append(("scan", *a)) or 0
-        cli.run_calibrate = lambda io, out, speed, tg=None: calls.append(("calibrate", out.name[-7:], speed, *([tg] if tg else []))) or 0
+        cli.run_calibrate = lambda io, out, speed, tg=None, no_holder=False: calls.append(("calibrate", out.name[-7:], speed, *([tg] if tg else []))) or 0
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 cli.main(list(argv))

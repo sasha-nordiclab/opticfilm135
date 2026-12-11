@@ -205,16 +205,18 @@ def _triple(text: str) -> tuple:
     return values
 
 
-def run_calibrate(io: UsbIo, out: Path, sensor_speed: int = 2, channel_exposure=None) -> int:
+def run_calibrate(io: UsbIo, out: Path, sensor_speed: int = 2, channel_exposure=None, no_holder: bool = False) -> int:
     rq = start.BREQUEST
-    state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
+    regs = calibrate.NO_HOLDER_REGS if no_holder else calibrate.AFTER_LOAD_REGS
+    state = tuple(io.read_reg(reg, rq) for reg in regs)
     reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
-    reason = calibrate.after_load_problem(state, reg03, status)
+    reason = (calibrate.no_holder_problem if no_holder else calibrate.after_load_problem)(state, reg03, status)
     if reason:
         print(f"nothing sent: {reason}", file=sys.stderr)
         return 7
     io.join()
     run = calibrate.FrontEnd(io, lamp_on=reg03 == 0x30, sensor_speed=sensor_speed, channel_exposure=channel_exposure)
+    run.no_holder = no_holder
     for name, register in zip(("red", "green", "blue"), run.channel_exposure or ()):
         if calibrate.in_readout(register):
             print(f"{name}: register {register} is inside the readout of the line "
@@ -553,18 +555,20 @@ def run_backtest(io: UsbIo, out: Path, first_line: int, lines: int, exposure: in
     return code
 
 
-def run_sweep(io: UsbIo, out: Path, gain_sets, periods) -> int:
+def run_sweep(io: UsbIo, out: Path, gain_sets, periods, no_holder: bool = False) -> int:
     """The trial of optiscan/sweep.py: one .bin of 128 lines per block and
     sweep.json."""
     rq = start.BREQUEST
-    state = tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
+    regs = calibrate.NO_HOLDER_REGS if no_holder else calibrate.AFTER_LOAD_REGS
+    state = tuple(io.read_reg(reg, rq) for reg in regs)
     reg03, status = io.read_reg(0x03, rq), io.read_reg(0x101, rq)
-    reason = calibrate.after_load_problem(state, reg03, status)
+    reason = (calibrate.no_holder_problem if no_holder else calibrate.after_load_problem)(state, reg03, status)
     if reason:
         print(f"nothing sent: {reason}", file=sys.stderr)
         return 7
     io.join()
     run = sweep.Sweep(io, gain_sets, periods, lamp_on=reg03 == 0x30)
+    run.no_holder = no_holder
     try:
         r = run.run()
     except Aborted as e:
@@ -852,6 +856,7 @@ def _main(argv: list[str] | None = None) -> int:
     cal = sub.add_parser("calibrate", help="the vendor's front-end calibration, after load (no motion)")
     cal.add_argument("--sensor-speed", type=int, choices=(1, 2), default=2, help="1: a trial with the config's register set for sensor speed 1 and a white line of twice the pixels, to see whether the sensor gives 7200 per inch across (never sent by the vendor, run on the scanner once; 2 is the vendor's)")
     cal.add_argument("--channel-exposure", type=_percents, metavar="R,G,B", help="a trial: one more white line with the chip's exposure per colour switched on (TGMODE 1, EXPR/EXPG/EXPB), per cent for red, green, blue, e.g. 100,50,100; tells whether the sensor has a shutter per colour (never sent by the vendor, run on the scanner twice)")
+    cal.add_argument("--no-holder", action="store_true", help="a trial, not the vendor's: after start with the slot empty, no load; the load's last register writes (no motor) are sent in its place")
     sc = sub.add_parser("scan", help="the vendor's whole scan, after load (moves the holder through and back), then the holder comes out")
     sc.add_argument("--out", type=Path, help="directory for pass.raw and the pictures (default local/scans/<time>)")
     sc.add_argument("--half-steps", action="store_true", help="the pass in half steps as the vendor makes it (default: eighth steps, a quieter motor)")
@@ -897,6 +902,7 @@ def _main(argv: list[str] | None = None) -> int:
     sw.add_argument("--gains", type=_triple, action="append", metavar="R,G,B", help="gain codes of a round, 0 to 63; may be given several times (default 0,0,0 and 27,12,22)")
     sw.add_argument("--periods", type=_numbers, default=sweep.PERIODS, help="line periods in per cent of the vendor's (default 100,125,150,175,200,250)")
     sw.add_argument("--out", type=Path, help="directory for the blocks (default local/captures/sweep-<time>)")
+    sw.add_argument("--no-holder", action="store_true", help="a trial, not the vendor's: after start with the slot empty, no load; the load's last register writes (no motor) are sent in its place")
     ft = sub.add_parser("frametest", help="trial, not a vendor sequence, run on the scanner once: the start of the first frame scanned several times with different exposures at fixed gain codes, after load (moves the holder), then the holder comes out")
     ft.add_argument("--exposures", type=_exposures, default=frametest.DEFAULT, help="exposure of each pass in units of the vendor's, from %s; the same twice gives the noise (default %s)" % (frametest.EXPOSURES, ",".join(map(str, frametest.DEFAULT))))
     ft.add_argument("--gains", type=_triple, default=frametest.UNIT_GAIN, metavar="R,G,B", help="gain codes, 0 to 63 (default 0,0,0: unit gain)")
@@ -1021,7 +1027,9 @@ def _main(argv: list[str] | None = None) -> int:
         if args.cmd == "calibrate":
             stamp = time.strftime("%Y%m%d-%H%M%S")
             name = f"calibrate-{stamp}" + ("-speed1" if args.sensor_speed == 1 else "") + ("-tg" if args.channel_exposure else "")
-            return run_calibrate(io, Path("local/captures") / name, args.sensor_speed, args.channel_exposure)
+            if args.no_holder:
+                name += "-noholder"
+            return run_calibrate(io, Path("local/captures") / name, args.sensor_speed, args.channel_exposure, args.no_holder)
         if args.cmd == "scan":
             out = args.out or Path("local/scans") / time.strftime("%Y%m%d-%H%M%S")
             select = scan.HALF if args.half_steps or args.dpi < 3600 else scan.QUARTER if args.quarter_steps else scan.DEFAULT_STEPS
@@ -1051,7 +1059,7 @@ def _main(argv: list[str] | None = None) -> int:
             return (run_scan if args.keep else run_scan_and_eject)(io, out, select, levels, args.exposure, args.dpi, **more)
         if args.cmd == "sweep":
             out = args.out or Path("local/captures") / ("sweep-" + time.strftime("%Y%m%d-%H%M%S"))
-            return run_sweep(io, out, args.gains or sweep.GAINS, args.periods)
+            return run_sweep(io, out, args.gains or sweep.GAINS, args.periods, args.no_holder)
         if args.cmd == "frametest":
             out = args.out or Path("local/scans") / (time.strftime("%Y%m%d-%H%M%S") + "-frametest")
             code = run_frametest(io, out, args.exposures, args.first_line, args.lines, args.gains, args.after_pass)
