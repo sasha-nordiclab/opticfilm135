@@ -1,8 +1,8 @@
-"""The editing screen of the film scanner application (prototype).
+"""The editing screen of the film scanner application.
 
     python3 app/server.py [<scan dir>] [--mirror] [--port 8135] [--simulate PASS_RAW]
 
-Serves 127.0.0.1 only. Needs numpy and Pillow (the system python3 has them).
+Serves 127.0.0.1 only. Scans live in scanner.SCANS (~/Documents/OptiScan, or OPTISCAN_SCANS, or --scans). Needs numpy and Pillow (the system python3 has them).
 Opens pass.raw of the scan, cuts the frames as tools/positive.py does, and
 serves them as balanced densities for the WebGL page in app/static. Writes
 full-size frames on request (POST /api/export).
@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import threading
 import time
+import traceback
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -55,6 +56,32 @@ def jpeg(rgb: np.ndarray, quality: int = 85) -> bytes:
     out = io.BytesIO()
     Image.fromarray(chain.to_bytes(rgb)).save(out, "JPEG", quality=quality)
     return out.getvalue()
+
+
+BODY_LIMIT = 1 << 20  # largest JSON body a request may carry
+
+
+def qint(query: dict, key: str, default: int | None, lo: int, hi: int) -> int:
+    """An integer query value, clamped to lo..hi; a ValueError that names the key when it is not a number."""
+    if key not in query and default is not None:
+        return default
+    try:
+        return min(hi, max(lo, int(query[key])))
+    except (KeyError, ValueError):
+        raise ValueError(f"bad or missing '{key}': a whole number is wanted") from None
+
+
+def qfloat(query: dict, key: str, default: float | None) -> float:
+    """A number from the query; a ValueError that names the key when it is not one."""
+    if key not in query and default is not None:
+        return default
+    try:
+        v = float(query[key])
+    except (KeyError, ValueError):
+        raise ValueError(f"bad or missing '{key}': a number is wanted") from None
+    if v != v or v in (float("inf"), float("-inf")):
+        raise ValueError(f"bad '{key}': a finite number is wanted")
+    return v
 
 
 PREFS_FILE = "editor.json"  # in SCANS: the person's choices in the page
@@ -883,6 +910,10 @@ def scan_list() -> list:
     return out
 
 
+class BodyTooLarge(ValueError):
+    """A request body outside the allowed size (answered 413)."""
+
+
 class Handler(BaseHTTPRequestHandler):
     scan: Scan | None = None
     station: scanner.Station
@@ -908,7 +939,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def body(self) -> dict:
         """The JSON object a request carries ({} for none)."""
-        obj = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            raise ValueError("bad Content-Length") from None
+        if length < 0 or length > BODY_LIMIT:
+            self.close_connection = True  # the body is not read: the connection cannot be reused
+            raise BodyTooLarge(f"the body must be 0 to {BODY_LIMIT} bytes")
+        obj = json.loads(self.rfile.read(length) or b"{}")
         if not isinstance(obj, dict):
             raise ValueError("the body must be a JSON object")
         return obj
@@ -979,7 +1017,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = np.round(np.clip(d, 0, 1) * 65535).astype("<u2").tobytes()
                 return self.send(body, "application/octet-stream", headers={"X-Width": d.shape[1], "X-Height": d.shape[0], "X-Rect": ",".join(repr(v) for v in rect)})
             if what == "density":
-                d = scan.level(n, min(3, max(0, int(query.get("level", 0)))))
+                d = scan.level(n, qint(query, "level", 0, 0, 3))
                 body = np.round(d * 65535).astype("<u2").tobytes()
                 return self.send(body, "application/octet-stream", headers={"X-Width": d.shape[1], "X-Height": d.shape[0]})
             if what == "sharpness":
@@ -987,7 +1025,7 @@ class Handler(BaseHTTPRequestHandler):
             if what == "noise":
                 return self.json(scan.noise(n))
             if what == "thumb.jpg":
-                return self.send(scan.thumb(n, max(60, min(4096, int(query.get("size", 240))))), "image/jpeg")
+                return self.send(scan.thumb(n, qint(query, "size", 240, 60, 4096)), "image/jpeg")
             if what == "settings":
                 if method == "PUT":
                     return self.json(scan.put_settings(n, self.body()))
@@ -996,17 +1034,17 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     settings = json.loads(query["settings"]) if "settings" in query else scan.settings(n)
                     if "fit" in query:
-                        body = scan.detail_fit(n, settings, max(16, min(16384, int(query["fit"]))))
+                        body = scan.detail_fit(n, settings, qint(query, "fit", None, 16, 16384))
                     else:
-                        body = scan.detail_crop(n, settings, float(query.get("x", 0.5)), float(query.get("y", 0.5)),
-                                                max(16, min(4096, int(query.get("w", 900)))), max(16, min(4096, int(query.get("h", 900)))))
+                        body = scan.detail_crop(n, settings, qfloat(query, "x", 0.5), qfloat(query, "y", 0.5),
+                                                qint(query, "w", 900, 16, 4096), qint(query, "h", 900, 16, 4096))
                 except (ValueError, KeyError) as e:
                     return self.json({"error": str(e)}, 400)
                 return self.send(body, "image/jpeg")
             if what == "pixel":
-                d = scan.level(n, min(3, max(0, int(query.get("level", 0)))))
+                d = scan.level(n, qint(query, "level", 0, 0, 3))
                 # x, y in texel units of that level, a texel's centre at +0.5: bilinear, as the GPU samples
-                x, y = float(query["x"]), float(query["y"])
+                x, y = qfloat(query, "x", None), qfloat(query, "y", None)
                 settings = json.loads(query["settings"]) if "settings" in query else None  # instead of the saved ones
                 if not (0 <= y <= d.shape[0] and 0 <= x <= d.shape[1]):
                     return self.json({"error": "outside"}, 400)
@@ -1372,17 +1410,26 @@ class Handler(BaseHTTPRequestHandler):
     def guarded(self, method):
         # Only this machine's own page: a page of another site open in a browser could otherwise post to the scanner.
         host, origin = self.headers.get("Host", ""), self.headers.get("Origin")
-        if host.rsplit(":", 1)[0] not in ("127.0.0.1", "localhost") or (origin and urlparse(origin).netloc != host):
+        port = self.server.server_address[1]
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}") or (origin and urlparse(origin).netloc != host):
             return self.json({"error": "not from this page"}, 403)
         try:
             self.route(method)
-        except (KeyError, ValueError, TypeError, AttributeError, IndexError) as e:
-            self.json({"error": str(e)}, 400)
+        except BodyTooLarge as e:
+            self.reply_error(str(e), 413)
+        except (KeyError, ValueError, TypeError, IndexError, AttributeError) as e:  # what the request carried was not usable
+            self.reply_error(str(e) or type(e).__name__, 400)
         except OSError as e:  # a folder that cannot be written or read: said, not a connection dropped
-            try:
-                self.json({"error": f"{e.strerror or type(e).__name__}: {e.filename or e}"}, 500)
-            except OSError:
-                pass  # the page went away
+            self.reply_error(f"{e.strerror or type(e).__name__}: {e.filename or e}", 500)
+        except Exception as e:  # a fault of the server: answered and written to stderr, not a dropped connection
+            traceback.print_exc()
+            self.reply_error(f"{type(e).__name__}: {e}", 500)
+
+    def reply_error(self, message: str, status: int):
+        try:
+            self.json({"error": message}, status)
+        except OSError:
+            pass  # the page went away
 
 
 def main(argv=None) -> int:
@@ -1392,7 +1439,7 @@ def main(argv=None) -> int:
     parser.add_argument("--port", type=int, default=8135)
     parser.add_argument("--simulate", type=Path, metavar="PASS_RAW", help="no scanner: replay this stored pass instead")
     parser.add_argument("--simulate-preview", type=Path, metavar="PASS_RAW", help="with --simulate: the stored 300 dpi pass that a Preview replays")
-    parser.add_argument("--scans", type=Path, metavar="DIR", help="keep and list the scans in this folder instead of local/scans (for a simulation: its scans are copies)")
+    parser.add_argument("--scans", type=Path, metavar="DIR", help="keep and list the scans in this folder instead of the default scans folder (scanner.SCANS, OPTISCAN_SCANS) (for a simulation: its scans are copies)")
     args = parser.parse_args(argv)
     if args.scans:
         global SCANS

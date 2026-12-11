@@ -15,4 +15,4 @@ fi
 mkdir -p "$ROOT/local/captures"
 OUT="$ROOT/local/captures/usb-$(date +%Y%m%d-%H%M%S)-${1:-scan}.log"
 echo "$OUT"
-DYLD_INSERT_LIBRARIES="$LIB" OF135_TRACE="$OUT" exec "$APP"
+DYLD_INSERT_LIBRARIES="$LIB" OPTISCAN_TRACE="$OUT" exec "$APP"

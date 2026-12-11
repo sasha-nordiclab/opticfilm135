@@ -4,6 +4,8 @@ not at hand; they are not part of the repository)."""
 
 import contextlib
 import io
+import plistlib
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -90,6 +92,87 @@ class WhichScanner(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("OpticFilm 135  07b3:1422", out)
         self.assertNotIn("read only", out)
+
+
+SYNTHETIC = {"Plustek": {
+    "0": bytes([0x01, 0x11, 0x02, 0x22, 0x35, 0xF0]),    # the base table: (register, value) pairs
+    "@": bytes([0x02, 0x1C, 0x05, 0x80]),                # the front end
+    "7d": bytes([0xA1, 0xA2]),                           # top level: 0x7d and the next one
+    "Colour": "Yes",                                      # a named setting, any case
+    "Speed1": {"0b": bytes([0x6C]), "Mode": "fast"},     # included by name, as the vendor's files do
+    "Negative": {
+        "0f": bytes([0x07]),
+        "Color": {
+            "#INCLUDE": "Settings\\Speed1",
+            "3600": {
+                "35.80": bytes([0xFF]),                   # only the bit of the mask
+                "90": bytes([0x00, 0x2A, 0xF8]),          # three registers from 0x90
+                "SHADING": "0,0,10400",
+                "Ignored": bytes([1, 2]),                 # not a register: dropped
+            },
+        },
+    },
+}}
+
+
+class FromASyntheticFile(unittest.TestCase):
+    """models.load, resolve and _apply on a file built here, so that they are tested where the vendor's files
+    (local/vendor-copy) are not at hand."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        path = Path(cls.tmp.name) / "model.plist"
+        path.write_bytes(plistlib.dumps(SYNTHETIC))
+        cls.config = models.load(path)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_load_gives_the_one_section(self):
+        self.assertEqual(self.config, SYNTHETIC["Plustek"])
+
+    def test_start_up_tables_and_the_top_level(self):
+        got = models.resolve(self.config)
+        self.assertEqual(got.regs, {0x01: 0x11, 0x02: 0x22, 0x35: 0xF0, 0x7D: 0xA1, 0x7E: 0xA2})
+        self.assertEqual(got.afe, {0x02: 0x1C, 0x05: 0x80})
+        self.assertEqual(got.named, {"COLOUR": "Yes"})
+
+    def test_a_mode_takes_its_include_then_its_own_keys(self):
+        got = models.resolve(self.config, "Negative", "Color", "3600")
+        self.assertEqual(got.regs[0x0B], 0x6C)                           # from the included section
+        self.assertEqual(got.regs[0x0F], 0x07)                           # from Negative
+        self.assertEqual({r: got.regs[r] for r in (0x90, 0x91, 0x92)}, {0x90: 0x00, 0x91: 0x2A, 0x92: 0xF8})
+        self.assertEqual(got.regs[0x35], 0xF0 & ~0x80 | 0xFF & 0x80)     # 0xF0: the bit 7 was set already
+        self.assertEqual(got.named, {"COLOUR": "Yes", "MODE": "fast", "SHADING": "0,0,10400"})
+        self.assertNotIn("IGNORED", got.named)
+
+    def test_a_mask_changes_only_its_bits(self):
+        config = {"0": bytes([0x35, 0x0F]), "35.80": bytes([0xFF]), "36.0f": bytes([0x05])}
+        got = models.resolve(config)
+        self.assertEqual(got.regs, {0x35: 0x8F, 0x36: 0x05})   # a mask on a register not set before starts from 0
+        self.assertEqual(models.resolve({"0": bytes([0x35, 0xFF]), "35.80": bytes([0x00])}).regs, {0x35: 0x7F})
+
+    def test_names_of_sections_do_not_depend_on_case(self):
+        self.assertEqual(models.resolve(self.config, "negative", "COLOR", "3600").regs,
+                         models.resolve(self.config, "Negative", "Color", "3600").regs)
+
+    def test_the_path_does_not_change_the_start_up_result(self):
+        before = models.resolve(self.config)
+        models.resolve(self.config, "Negative")
+        self.assertEqual(models.resolve(self.config), before)
+        self.assertEqual(self.config, SYNTHETIC["Plustek"])    # the file's dict is not changed
+
+    def test_a_mode_that_is_not_there(self):
+        # what the code does: next() on nothing, so StopIteration (not a KeyError or a message)
+        with self.assertRaises(StopIteration):
+            models.resolve(self.config, "Positive")
+
+    def test_an_odd_table_drops_its_last_byte(self):
+        out = models.Settings({}, {}, {})
+        models._apply(out, {"0": bytes([1, 2, 3]), "@": bytes([9, 8])})   # an odd table: the last register has no value
+        self.assertEqual((out.regs, out.afe), ({1: 2}, {9: 8}))
 
 
 @unittest.skipUnless(HAVE_FILES, "the vendor's settings files are not at hand")

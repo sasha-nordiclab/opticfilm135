@@ -24,17 +24,16 @@ from __future__ import annotations
 import time
 
 from . import moves
-from .load import STATUS_IDLE
 from .scan import STATUS_BACK, STATUS_BACK_ANY_CUT, STATUS_BACK_AT_ONCE, STATUS_BACK_CUT
 from .sequence import (
-    FEEDFSH, HOME_SENSOR, LOADER, MOTORENB, PAUSE_AFTER_STOP, REG_STATUS, STANDBY,
-    TABLE_ADDRESSES, Aborted, Sequence,
+    FEEDFSH, HOME_SENSOR, LOADER, MOTORENB, PAUSE_AFTER_STOP, REG31, REG_STATUS, STANDBY, STATUS_IDLE,
+    TABLE_ADDRESSES, Aborted, Sequence, differences,
 )
 
 STEPS = 3090
 MOVE_SECONDS = 0.92       # in the recordings
 TIME_LIMIT_SECONDS = 2.0
-REG31, REG32 = 0xF7, 0x9D  # what these read after a scan
+REG32 = 0x9D  # what reg 0x32 reads after a scan
 
 # State a whole scan leaves, read on the scanner 2026-12-07 and the same in
 # both recordings where the vendor read it.
@@ -68,7 +67,7 @@ def after_load_problem(state: tuple) -> str | None:
     state = _released(state)
     if state[-1] & MOTORENB:
         return "the motor is running (reg 0x101 bit 0)"
-    differ = ", ".join(f"{reg:#05x} = {got:02x} (want {want:02x})" for reg, got, want in zip(AFTER_SCAN_REGS, state, AFTER_LOAD) if got != want)
+    differ = differences(AFTER_SCAN_REGS, state, AFTER_LOAD)
     return "the scanner is not as the holder load leaves it: " + differ if differ else None
 
 
@@ -79,11 +78,7 @@ def after_scan_problem(state: tuple) -> str | None:
     state = _released(state)
     if state[-1] & MOTORENB:
         return "the motor is running (reg 0x101 bit 0)"
-    differ = ", ".join(
-        f"{reg:#05x} = {got:02x} (want {want:02x})"
-        for reg, got, want in zip(AFTER_SCAN_REGS, state, AFTER_SCAN)
-        if got != want and got not in AFTER_CUT_SCAN.get(reg, ())
-    )
+    differ = differences(AFTER_SCAN_REGS, state, AFTER_SCAN, AFTER_CUT_SCAN)
     return "the scanner is not as a whole scan leaves it: " + differ if differ else None
 
 
@@ -150,5 +145,7 @@ def eject(io, sleep=time.sleep, clock=time.monotonic, after_load: bool = False) 
     "Interrupt bytes and the eject": the same half inch out with BACKSCAN, no standby, nothing initialised again;
     the driver goes on waiting for the next holder and loads it the same way). The chip stays out of standby
     (reg 0x31 = f7), so optiscan/load.py can load the next holder without the scanner being switched off and on
-    (`load.after_eject_problem`). Written 2026-12-10; not run on the scanner."""
+    (`load.after_eject_problem`). Written 2026-12-10. The eject itself has run on the scanner (2026-12-10: about 1 s,
+    reg 0x31 stayed f7); the load that follows it is not settled (docs/protocol.md, "The eject without the standby, and
+    the next holder loaded")."""
     return Quit(io, sleep, clock, standby=False, after_load=after_load).run()

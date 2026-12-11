@@ -70,8 +70,6 @@ PAUSE_BETWEEN_PASSES = 0.100
 PAUSE_FLASH_READ = 0.013       # the vendor reads six flash blocks here
 PAUSE_STANDBY = 0.011
 
-StartAborted = Aborted
-
 
 def cold_state_problem(gpio: int, reg01: int, reg03: int, reg101: int) -> str | None:
     """Reason not to send the cold start, or None right after power-on.

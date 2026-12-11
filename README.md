@@ -3,12 +3,17 @@
 NordicLab OptiScan 135: work towards an open macOS driver for the Plustek OpticFilm 135 film scanner
 (USB `07b3:1422`), written on macOS with Python, pyusb and libusb.
 
-**State: experimental.** One whole session (start, holder load, scan, eject)
-has been run on one scanner, once, on 2026-12-07, and gave six pictures of a
-strip of negatives. Every step repeats what Plustek's own driver sends, transfer
-for transfer, and is tested against recordings of the vendor application; the
-exceptions are the step size of the motor during the pass, the white level of
-the calibration and the exposure of the pass (see "A session").
+**State: experimental.** On one scanner, since 2026-12-07, these have run: start,
+holder load, calibration, a whole pass (six frames), frame-by-frame scans with
+`scan --after-pass` (no new load), `prescan` (300 dpi), `scan --dpi 7200`,
+`scan --sensor-speed 1`, extra passes merged with `tools/merge.py`, eject and
+quit, and the local editor (`app/`: connect, preview, scan frames, eject). Every step
+repeats what Plustek's own driver sends, transfer for transfer, and is tested
+against recordings of the vendor application; the exceptions are the step size
+of the motor, the white level of the calibration and the exposure of the pass
+(see "A session"). Not run on the scanner: `scan --dpi` 600 to 1800,
+`scan --strip`, the slide holder, and the OpticFilm 135i (`07b3:1436`, no
+access to one; `status` names the model and the rest refuses).
 
 This is not a finished scanning program. It runs the scanner's motor without
 the maker's software; a fault could leave the holder stuck or strain the
@@ -21,16 +26,14 @@ transport. Use it at your own risk. The project is not affiliated with Plustek.
   back
 - `scan --dpi 300|600|900|1200|1800`: a faster pass with fewer lines (17 s at
   300 dpi and `--exposure 1`), for a quick look at a strip. Written from the
-  arithmetic of Plustek's driver; not yet run on the scanner
+  arithmetic of Plustek's driver; 300 dpi has run, 600 to 1800 have not
 - `pass.raw` (1.1 GB, the data as the scanner sends it) and six 16-bit TIFF
   files, one per window of the holder, about 5100 x 3490 pixels each
 - the pictures hold the raw linear values: no tone curve, no colour
   management, and a negative stays a negative; `tools/positive.py` makes
   positives of a stored pass (a first version, tried on one strip)
 
-Not done: single frames, the slide holder (untested),
-a second scan without loading the holder again, a SANE
-or ICA backend.
+Not done: a SANE or ICA backend; the 135i; the slide holder (untested).
 
 ## Requirements
 
@@ -49,7 +52,9 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 # .[bundled-libusb] (a libusb inside Python, instead of Homebrew's)
 ```
 
-Once the tap is published: `brew install sasha-nordiclab/optiscan/optiscan`.
+No release is tagged yet, so `packaging/homebrew/optiscan.rb` is a draft with placeholder
+checksums and cannot be used for a release. Until then install from a checkout
+(above); once a tag and a tap exist, `brew install --HEAD` or a normal install will work.
 
 ## A session
 
@@ -117,11 +122,11 @@ scans frame by frame instead, each frame with the exposure of the plan
 every frame a fast move to it, a pass over it alone and the return of the
 holder (`optiscan/framescan.py`; not a sequence of Plustek's). On the one strip
 measured so far the exposure that cuts nothing off is the same for every
-frame, because the deep shadows of every picture are clear film. Neither `prescan` nor a second scan without a
-new load has been run on the scanner yet, and no recording has a second scan.
+frame, because the deep shadows of every picture are clear film. `prescan`, `scan --after-pass` and the frame-by-frame scan have run on the scanner.
 
-Two trials beyond what Plustek's program does, both written from its driver
-and its config and not yet run:
+Two trials beyond what Plustek's program does, written from its driver
+and its config (`scan --dpi 7200` and `calibrate --sensor-speed 1` have run; the
+latter is only a calibration, no scan has followed it):
 
 - `scan --dpi 7200`: twice the lines along the holder (the holder moves half a
   line of the sensor per line, with the motor table of the pass with twice the
@@ -157,7 +162,7 @@ Other commands:
 .venv/bin/python -m optiscan calibrate  # after load: front-end calibration only, nothing moves; no scan can follow it
 .venv/bin/python -m optiscan frames local/scans/<time>/pass.raw   # cut a stored pass again, no scanner
 .venv/bin/python -m optiscan meter local/scans/<time>/pass.raw    # frames of a stored pass and the exposure they can take, no scanner
-.venv/bin/python -m unittest discover -s tests
+.venv/bin/python -m unittest discover -s tests   # needs the editor extra: pip install -e '.[editor]'
 ```
 
 If a command stops with a message, read it, look at the scanner, and switch the

@@ -45,8 +45,9 @@ on film beyond the frame test.
 from __future__ import annotations
 
 import bisect
+from pathlib import Path
 
-from . import frames, scan
+from . import frames, scan, session
 
 PRESCAN_DPI = 300
 HEADROOM = 0.9     # share of the converter's full scale the thinnest place may reach
@@ -71,7 +72,7 @@ WHITE_LINE = "white-line.bin"  # the calibration's white line, kept with the pas
 # scaled by this to stay on the measure the exposures were tried with (frametest).
 WHITE_LINE_SCALE = (28900 / 29839, 38700 / 39726, 32600 / 33723)
 WELL = 50000       # counts at unit gain at which a pixel runs full
-SECONDS_PER_LINE = 0.0056  # quarter-step pass at 3600 dpi (optiscan/frametest.seconds)
+SECONDS_PER_LINE = session.SECONDS_PER_LINE  # per unit of exposure
 
 
 def line_gain(exposure: int) -> int:
@@ -108,7 +109,7 @@ def open_light(path, pixels=None):
     few per cent, gets what OPEN_UNIT gives (blue at 12 ran on the scanner
     unclipped, 2026-12-07). None if the file is missing or is no such line."""
     try:
-        data = memoryview(open(path, "rb").read())
+        data = memoryview(Path(path).read_bytes())
     except OSError:
         return None
     if len(data) < 6 * 64 or len(data) % 6:

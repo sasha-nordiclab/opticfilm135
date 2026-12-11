@@ -7,7 +7,7 @@
 // copies whose transfer functions log and then call the originals. It changes
 // nothing the program sends or receives.
 //
-// Output: text log at $OF135_TRACE, bulk payloads in $OF135_TRACE.bulk.
+// Output: text log at $OPTISCAN_TRACE (old name OF135_TRACE also read), bulk payloads in <log>.bulk.
 //   t=<s> CTL OUT|IN rt= rq= val= idx= len= ret= data=<hex>
 //   t=<s> BULK OUT|IN pipe= len= ret= off=<offset in .bulk, or - if not kept>
 //   t=<s> ASYNC OUT|IN pipe= len=
@@ -25,13 +25,14 @@
 #include <unistd.h>
 
 // Image data after this many bytes is not stored. 64 MB unless the environment
-// has OF135_TRACE_KEEP_MB (a full 3600 dpi pass is 1.1 GB: use 2048).
+// has OPTISCAN_TRACE_KEEP_MB (old name OF135_TRACE_KEEP_MB also read) (a full 3600 dpi pass is 1.1 GB: use 2048).
 #define BULK_IN_KEEP_DEFAULT_MB 64u
 
 static uint64_t bulk_in_keep_limit(void) {
     static uint64_t limit;
     if (!limit) {
-        const char *e = getenv("OF135_TRACE_KEEP_MB");
+        const char *e = getenv("OPTISCAN_TRACE_KEEP_MB");
+        if (!e || !*e) e = getenv("OF135_TRACE_KEEP_MB");
         unsigned long mb = e ? strtoul(e, NULL, 10) : 0;
         limit = (uint64_t)(mb ? mb : BULK_IN_KEEP_DEFAULT_MB) * 1024u * 1024u;
     }
@@ -337,7 +338,8 @@ __attribute__((used)) static struct {
 };
 
 __attribute__((constructor)) static void init(void) {
-    const char *path = getenv("OF135_TRACE");
+    const char *path = getenv("OPTISCAN_TRACE");
+    if (!path || !*path) path = getenv("OF135_TRACE");
     if (!path || !*path) return;
     char bulk[1024];
     snprintf(bulk, sizeof bulk, "%s.bulk", path);

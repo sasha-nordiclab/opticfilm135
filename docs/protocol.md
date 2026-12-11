@@ -350,7 +350,7 @@ of that pass. Across, 5184 pixels are 36.6 mm, of which 3456 are kept.
 
 The first recording kept only the first 64 MB of image data (1888 lines, the
 leading edge of the holder). The second, `captures/2026-12-07-full-strip-3600`
-(`OF135_TRACE_KEEP_MB=2048`, colour negative scanned in the application's
+(`OPTISCAN_TRACE_KEEP_MB=2048`, colour negative scanned in the application's
 positive mode), has the whole pass; its 1.1 GB of bulk data is not in the
 repository. Same geometry: 5184 pixels, 36219 lines. **[trace]**
 
@@ -3411,7 +3411,7 @@ bring the holder home; "scan finished" may read clear before that pass, as
 after a cancelled whole pass. Each step ran on the scanner within the runs of
 2026-12-10; the cancel followed by them has run only on the model.
 
-### The eject without the standby, and the next holder loaded (written 2026-12-10, not run on the scanner)
+### The eject without the standby, and the next holder loaded (written 2026-12-10; the eject ran on the scanner 2026-12-10, the load after it stopped once and its change has not run)
 
 The editor's Eject used the quit of `optiscan/quit.py`, which is what the
 vendor driver does when the application quits: the half inch out, and the

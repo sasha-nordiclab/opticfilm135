@@ -13,7 +13,7 @@ export const DEFAULTS = {
 };
 export const LIMITS = { brightness: [-60, 60], contrast: [1, 3], saturation: [0, 2], grain: [-100, 100], sharpen: [0, 100], microcontrast: [0, 100] };
 export const PATCH_SIZE = [0.05, 1.5];  // 1.5: a 3:2 frame fits the square in both rotations
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const round4 = (v) => Math.round(v * 1e4) / 1e4;
 const num = (v) => { v = Number(v); return Number.isFinite(v) ? v : 0; };
 

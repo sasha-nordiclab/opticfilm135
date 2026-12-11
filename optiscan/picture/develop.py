@@ -75,9 +75,7 @@ def tiff_profile(space: str | None) -> bytes | None:
     return None
 
 
-def pitch_dpi(dpi: int, width: int) -> int:
-    """The resolution of a developed frame: what the pass has along and across."""
-    return min(dpi, frames.DPI * max(1, width // frames.WIDTH))
+pitch_dpi = frames.pitch_dpi
 
 
 def frame_size(window, dpi: int, width: int) -> tuple[int, int]:
@@ -179,7 +177,7 @@ def export_frame(data: np.ndarray, window, dpi: int, mirror: bool, gains: np.nda
         out = out[::-1]
     out = np.rot90(out, -chain.clean(settings)["rotation"] // 90)
     height, width = out.shape[:2]
-    tiff.write(Path(path), width, height, (np.ascontiguousarray(row).tobytes() for row in out), min(dpi, frames.DPI * max(1, data.shape[1] // frames.WIDTH)), None, icc)
+    tiff.write(Path(path), width, height, (np.ascontiguousarray(row).tobytes() for row in out), pitch_dpi(dpi, data.shape[1]), None, icc)
     return width, height
 
 

@@ -1,4 +1,5 @@
 # Draft formula for the tap sasha-nordiclab/homebrew-optiscan (goes to Formula/optiscan.rb).
+# NOT USABLE FOR A RELEASE YET: the url, sha256 and resource blocks are placeholders.
 # Not tested: nothing was installed. See README.md next to this file.
 class Optiscan < Formula
   include Language::Python::Virtualenv

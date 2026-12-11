@@ -32,6 +32,8 @@ def load(path: Path) -> dict[int, int]:
 
 
 def vendor_base() -> dict[int, int]:
+    if not VENDOR_PLIST.exists():
+        sys.exit(f"Plustek's driver config not found: {VENDOR_PLIST} (install the vendor application)")
     with VENDOR_PLIST.open("rb") as f:
         node = next(iter(plistlib.load(f).values()))
     blob = node["0"]

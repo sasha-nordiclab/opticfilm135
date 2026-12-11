@@ -15,7 +15,8 @@ import scanner  # noqa: E402
 import server  # noqa: E402
 from optiscan import frames, session  # noqa: E402
 
-from test_scanner import Base, FrameByFrame, LINES, OPTS, wait  # noqa: E402
+import test_scanner  # noqa: E402  (the module, not its test classes: they would be collected here a second time)
+from test_scanner import Base, LINES, OPTS, wait  # noqa: E402
 
 W = frames.WIDTH
 
@@ -79,9 +80,9 @@ class RawLinesOfAPlainScan(Base):
         self.assertIsNone(station.raw_pass())
 
 
-class RawLinesOfAFramesJob(FrameByFrame):
-    def station(self):
-        station = self.simulated(seconds=1.0)
+class RawLinesOfAFramesJob(test_scanner.FrameByFrame):
+    def station(self, seconds=0.5):  # the inherited tests need no time to look in; those that look while it runs ask for 1 s
+        station = self.simulated(seconds=seconds)
         station.plan = lambda folder: {"name": "preview", "frames": self.FRAMES}
         for button in (station.connect, station.start, station.load):
             button(); wait(station)
@@ -97,7 +98,7 @@ class RawLinesOfAFramesJob(FrameByFrame):
         return out
 
     def test_frames_at_their_lines_and_zeros_between_while_it_runs(self):
-        station = self.station()
+        station = self.station(1.0)
         station.scan_frames({"name": "preview", "exposures": [3, 0, 2], "mirror": False})
         looks = during(station, lambda: station.raw_lines(0, 400))
         partial = 0
@@ -118,7 +119,7 @@ class RawLinesOfAFramesJob(FrameByFrame):
         self.assertTrue((rows[:2] == 0).all() and (rows[2:] == self.data[101:115:3]).all())
 
     def test_a_later_pass_of_a_frame_is_not_served(self):
-        station = self.station()
+        station = self.station(1.0)
         station.scan_frames({"name": "preview", "frames": [{"exposure": 2.5, "colours": True}, {"exposure": 0}, {"exposure": 0}], "mirror": False})
         looks = during(station, lambda: station.raw_lines(0, 400))
         for rows, have in looks:

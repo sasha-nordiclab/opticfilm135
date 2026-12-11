@@ -440,6 +440,67 @@ class Scanning(Base):
         self.assertIn("Cancelled", s["message"])
 
 
+class CancelKept(Base):
+    def test_cancel_before_the_first_driver_call_stops_the_job(self):
+        gate = threading.Event()
+
+        class Late(Recording):
+            cancelled = False
+            slow = False
+
+            def connect(self):
+                if self.slow:
+                    gate.wait(5)  # the Cancel comes while the job is still before its first real call
+                return super().connect()
+
+            def stage(self): self.calls.append("stage"); return {"stage": "started"}
+            def cancel(self): self.cancelled = True
+            def reset_cancel(self): self.cancelled = False
+
+        made = []
+        station = scanner.Station(lambda report: made.append(Late()) or made[0], self.scans)
+        station.connect(); wait(station)
+        made[0].slow = True
+        made[0].calls.clear()
+        self.assertTrue(station.prepare())
+        time.sleep(0.1)
+        station.cancel()
+        gate.set()
+        s = wait(station)
+        self.assertEqual(made[0].calls[:1], ["connect"])
+        self.assertNotIn("stage", made[0].calls)  # prepare stopped before its next step
+        self.assertNotIn("start", made[0].calls)
+        self.assertNotIn("load", made[0].calls)
+        self.assertEqual(s["message"], "Cancelled.")
+
+    def test_a_cancel_of_an_earlier_job_does_not_stop_the_next(self):
+        station = self.simulated(seconds=30)
+        station.connect(); wait(station)
+        station._driver.cancel()
+        station.start(); s = wait(station)
+        self.assertIsNone(s["error"])
+        self.assertEqual(station._driver.state, "started")
+
+    def test_a_cancelled_pass_that_ends_at_home_still_ejects(self):
+        class Strict(scanner.SimulatedDriver):
+            def eject(self):
+                if self._cancel.is_set():
+                    raise driver.Refused("cancelled")
+                return super().eject()
+
+        station = scanner.Station(lambda report: Strict(self.dir / "stored.raw", report, 30, 0.05), self.scans)
+        for button in (station.connect, station.start, station.load):
+            button(); wait(station)
+        station.scan(OPTS)
+        while not (station.snapshot()["pass"] or {}).get("got"):
+            time.sleep(0.01)
+        station.cancel()
+        s = wait(station)
+        self.assertIsNone(s["error"])
+        self.assertIn("Holder out", s["message"])
+        self.assertEqual(station._driver.state, "out")
+
+
 if __name__ == "__main__":
     unittest.main()
 

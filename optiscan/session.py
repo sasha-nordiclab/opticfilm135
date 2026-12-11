@@ -28,6 +28,7 @@ from .sequence import START, Bulk, Write
 
 LINE_PIXELS = 5184
 LINE_BYTES = LINE_PIXELS * 6
+SECONDS_PER_LINE = 0.0056  # one line of a pass at 3600 dpi and exposure 1 (a pass of eighth steps; the vendor line period)
 SCAN_LINES = 36219          # one pass over the whole holder at 3600 dpi
 READ_CHUNK = 16 * LINE_BYTES  # 497664 bytes per read request during the pass
 CAL_PIXELS = 512            # width of the short front-end scans

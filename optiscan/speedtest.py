@@ -5,10 +5,10 @@ whether the pixels the vendor's mode never reads add resolution across.
 Not a vendor sequence. Run on the scanner once, 2026-12-08 (docs/protocol.md,
 "A pass at sensor speed 1 on the scanner"). What is not the vendor's in it:
 
-- a pass at sensor speed 1. Only one white line without the motor has been
-  read that way (docs/protocol.md, "Sensor speed 1 on the scanner");
+- a pass at sensor speed 1, which the vendor's driver never makes (the trial ran on the scanner 2026-12-08;
+  docs/protocol.md, "Sensor speed 1 on the scanner");
 - both passes are read without the shading table (scan mode 03, as every
-  calibration scan, for the 23 of a pass): the chip's table is 5184 entries
+  calibration scan, in place of the mode 23 of a pass): the chip's table is 5184 entries
   long, and where it keeps one of twice the length has not been read. So the
   pictures hold the sensor's own unevenness and its black level, the same in
   both passes; tools/speedtest.py takes them out from the pass itself;
@@ -109,4 +109,4 @@ class SpeedTest(FramePasses):
 
 def seconds(lines: int = LINES) -> float:
     """Time the two passes themselves take (moves and returns not counted)."""
-    return len(SPEEDS) * lines * 0.0056
+    return len(SPEEDS) * lines * session.SECONDS_PER_LINE

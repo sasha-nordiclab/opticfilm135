@@ -1,7 +1,8 @@
 """The scanners this driver knows, and their settings as the vendor's driver
 resolves them from its per-model file.
 
-Two models share the vendor's driver, the chip and the line of 10400 pixels:
+Two models share the vendor's driver, the chip and the sensor (a line of 5184 pixels at the
+vendor's sensor speed 2, 10368 at speed 1):
 
     OpticFilm 135    07b3:1422   everything in this package was written from
                                  recordings of this model and run on it

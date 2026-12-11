@@ -33,6 +33,7 @@ import usb.core
 import usb.util
 
 from . import models
+from .sequence import BREQUEST
 
 try:  # optional: bundles its own libusb (extra "bundled-libusb")
     import libusb_package
@@ -82,7 +83,7 @@ _ACK = 0x55
 _TIMEOUT_MS = 1000
 
 _OUT = 0x40
-_BREQUEST_OUT = 0xA0  # what the vendor macOS driver sends; traced on this model
+_BREQUEST_OUT = BREQUEST  # what the vendor macOS driver sends; traced on this model
 _VALUE_SET_REGISTER = 0x83
 _VALUE_BULK_SETUP = 0x82  # 8 bytes: address and length of the bulk data to come
 _VALUE_BUF_ENDACCESS = 0x8C
@@ -157,7 +158,10 @@ def why_not_writable(gpio: int, reg01: int, reg101: int) -> str | None:
 class UsbIo:
     def __init__(self, dev: usb.core.Device):
         self.dev = dev
-        self.model = models.by_product(dev.idProduct)
+        try:
+            self.model = models.by_product(dev.idProduct)
+        except KeyError:
+            raise ScannerNotFound(f"USB device {dev.idVendor:04x}:{dev.idProduct:04x} is not a scanner this driver knows") from None
 
     def _writable(self) -> None:
         if not self.model.writable:
@@ -211,7 +215,7 @@ class UsbIo:
             raise ProtocolError(f"gpio: unexpected reply {reply.hex()}")
         return reply[0]
 
-    def control_in(self, value: int, index: int, length: int, brequest: int = 0xA0) -> bytes:
+    def control_in(self, value: int, index: int, length: int, brequest: int = BREQUEST) -> bytes:
         """One vendor control-IN transfer of the register-read family (wValue 0x8E)."""
         if value & 0xFF != _VALUE_GET_REGISTER:
             raise ValueError(f"read wValue={value:#06x} is not allowed")

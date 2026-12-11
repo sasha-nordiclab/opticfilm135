@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from optiscan import motor_tables, start
+from optiscan.sequence import Aborted
 from optiscan.usbio import MotionRefused, check_no_motion
 from trace_io import TraceIo
 
@@ -74,7 +75,7 @@ class Refusals(unittest.TestCase):
     def test_initialised_scanner_gets_no_write(self):
         # the vendor application restarted after the holder was pulled out
         io = TraceIo(CAPTURES / RESTART_AFTER_HOLDER_REMOVED)
-        with self.assertRaises(start.StartAborted) as raised:
+        with self.assertRaises(Aborted) as raised:
             start.cold_start(io, sleep=io.sleep, clock=io.clock)
         self.assertIn("before any write", str(raised.exception))
         self.assertEqual(io.sent, [])
@@ -148,7 +149,7 @@ class Aborts(unittest.TestCase):
 
     def run_model(self, **how):
         model = Model(**how)
-        with self.assertRaises(start.StartAborted) as raised:
+        with self.assertRaises(Aborted) as raised:
             start.cold_start(model, sleep=model.sleep, clock=model.clock)
         return model, str(raised.exception)
 
@@ -277,7 +278,7 @@ class OutMoveAgain(unittest.TestCase):
     def test_from_any_other_state_nothing_is_written(self):
         m = self.model()
         m.regs[0x02] = 0x30  # after a pass
-        with self.assertRaises(start.StartAborted) as raised:
+        with self.assertRaises(Aborted) as raised:
             start.out_move(m, sleep=m.sleep, clock=m.clock)
         self.assertIn("before any write", str(raised.exception))
         self.assertEqual(m.sent, [])

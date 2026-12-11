@@ -39,7 +39,6 @@ from . import motor_tables, moves
 from .calibrate import REG32_HOME
 from .load import FORWARD_LIMIT_SECONDS, FORWARD_STEPS, STATUS_IDLE, Load
 from .sequence import BUFEMPTY, FEEDFSH, PAUSE_AFTER_STOP, PWRBIT, REG_STATUS, SCANFSH, TABLE_ADDRESSES, Aborted
-from .steptest import after_load_problem  # noqa: F401  (the same start state; the command checks it)
 
 VENDOR_PERCENT = motor_tables.BACK_RATIO
 LEAST_PERCENT, MOST_PERCENT = 50, 250

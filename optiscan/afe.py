@@ -27,6 +27,8 @@ def code_gain(code: int) -> float:
 
 def gain_code(gain: float) -> int:
     """Largest code whose gain does not exceed `gain`."""
+    if gain <= 0:
+        return 0  # no gain at all: the lowest code (a gain below 1 gives 0 as well)
     return max(0, min(GAIN_CODE_MAX, int(75.6 - 75.6 / gain)))
 
 

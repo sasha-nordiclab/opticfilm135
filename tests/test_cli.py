@@ -267,5 +267,35 @@ class PlanAtSensorSpeed1(unittest.TestCase):
             cli.main(["scan", "--sensor-speed", "1", "--after-pass"])
 
 
+class BadInput(unittest.TestCase):
+    def run_main(self, *argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                code = cli.main(list(argv))
+            except SystemExit as e:
+                code = e.code
+        return code, err.getvalue()
+
+    def test_a_mistyped_exposure_list_is_a_usage_error(self):
+        code, text = self.run_main("scan", "--plan", "x", "--exposures", "3,x,6")
+        self.assertEqual(code, 2)
+        self.assertIn("--exposures", text)
+
+    def test_ctrl_c_prints_one_line_and_sends_nothing(self):
+        def interrupted(argv=None):
+            raise KeyboardInterrupt
+
+        saved = cli._main
+        cli._main = interrupted
+        try:
+            code, text = self.run_main()
+        finally:
+            cli._main = saved
+        self.assertEqual(code, 130)
+        self.assertEqual(text.count("\n"), 1)
+        self.assertIn("switch it off", text)
+
+
 if __name__ == "__main__":
     unittest.main()

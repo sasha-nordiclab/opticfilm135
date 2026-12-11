@@ -53,11 +53,7 @@ PLANE = 1          # green
 TINY = 1e-12
 
 
-def pitch_dpi(dpi: int, width: int) -> int:
-    """Pixels per inch of the picture of a frame (both axes): what
-    develop.export_frame writes. A pass at 7200 along is averaged in pairs
-    (3600 on a normal sensor line); a wide pass has 7200 across."""
-    return min(dpi, frames.DPI * max(1, width // frames.WIDTH))
+pitch_dpi = frames.pitch_dpi
 
 
 def power(plane: np.ndarray, tile: int = TILE) -> np.ndarray | None:

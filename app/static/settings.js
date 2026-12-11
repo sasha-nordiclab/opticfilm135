@@ -152,7 +152,11 @@ document.querySelectorAll("#set-tabs button").forEach((b) => (b.onclick = () => 
 // The scans folder: where the passes are written and the list of scans comes from (server.py scans_folder). The Mac
 // app's Settings menu asks for it through window.optiscanMenu.
 async function chooseScans(body) {
-  const r = await fetch("/api/scans/folder", { method: "POST", body: JSON.stringify(body) }), out = await r.json();
+  let r, out;
+  try {
+    r = await fetch("/api/scans/folder", { method: "POST", body: JSON.stringify(body) });
+    out = await r.json().catch(() => ({}));
+  } catch { alert("The editor did not answer"); return; }
   if (out.cancelled) return;
   if (!r.ok) { alert(out.error || String(r.status)); return; }
   sessionStorage.setItem("optiscan-tab", "scan");

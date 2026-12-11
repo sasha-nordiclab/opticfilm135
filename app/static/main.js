@@ -1,7 +1,6 @@
 // The Edit window's entry point: the picture of the frame (renderer, textures, close view, navigator),
 // its corrections and controls, the canvas gestures, the strip and the filmstrip. The other windows
 // live in their own modules: scanner.js and scanview.js (Scan), cut.js (Cut table), export.js (Export).
-import { selfCheck } from "./check.js";
 import { createRenderer } from "./gl.js";
 import { buildCurves, drawCurves } from "./curves.js";
 import { createDetail } from "./detail.js";
@@ -37,7 +36,9 @@ function setBw(on) {
   if (on === bw) return;
   bw = on;
   setPref("bw", bw);
-  fetch("/api/bw", { method: "POST", body: JSON.stringify({ bw }) });
+  fetch("/api/bw", { method: "POST", body: JSON.stringify({ bw }) })
+    .then((r) => { if (!r.ok) throw new Error(String(r.status)); })
+    .catch(() => { $("message").textContent = "The server did not take the black and white mode"; });
   showBw();
   if (!state.scan?.ready) return;
   state.hover = -1;
@@ -193,12 +194,14 @@ function loadFrame(n) {
   entry = { tex: null };
   entry.promise = Promise.all([0, 1, 2, 3].map((level) =>
     fetch(`/api/frame/${n}/density?level=${level}`).then(async (r) => {
+      if (!r.ok) throw new Error(`Frame ${n}: the server answered ${r.status}`);
       const w = +r.headers.get("X-Width"), h = +r.headers.get("X-Height");
       const u16 = new Uint16Array(await r.arrayBuffer());
       const data = new Float32Array(u16.length);
       for (let i = 0; i < u16.length; i++) data[i] = u16[i] / 65535;
       return { w, h, data };
     }))).then((levels) => { entry.tex = renderer.makeTexture(levels); return entry; });
+  entry.promise.catch(() => { if (textures.get(n) === entry) textures.delete(n); });  // a failed load is tried again next time
   textures.set(n, entry);
   while (textures.size > 4) {
     const [old, e] = textures.entries().next().value;
@@ -238,7 +241,16 @@ function changed(flush = false) {
 async function save() {
   const todo = [...dirty];
   dirty.clear();
-  await Promise.all(todo.map((n) => fetch(`/api/frame/${n}/settings`, { method: "PUT", body: JSON.stringify(state.settings[n]) })));
+  try {
+    await Promise.all(todo.map(async (n) => {
+      const r = await fetch(`/api/frame/${n}/settings`, { method: "PUT", body: JSON.stringify(state.settings[n]) });
+      if (!r.ok) throw new Error(String(r.status));
+    }));
+  } catch {
+    for (const n of todo) dirty.add(n);
+    $("saved").textContent = "Not saved";
+    return;
+  }
   if (!dirty.size) $("saved").textContent = "Saved";
   version = Date.now();
   for (const n of todo) {
@@ -590,12 +602,13 @@ window.optiscanSave = async () => {
 // ---------- the check of the shader against the server's numpy render ----------
 async function runCheck() {
   $("message").textContent = "Checking the shader…";
-  const result = await selfCheck();
+  const result = await window.selfCheck();
   console.log(JSON.stringify(result));
   $("message").textContent = `Shader check: ${result.points} points, worst difference ${result.worst}, ${result.off_by_more_than_1} off by more than 1`;
   return result;
 }
-window.selfCheck = selfCheck;
+// check.js is loaded only when the check is asked for (the console, /?check, the app self-test).
+window.selfCheck = async (count) => (await import("./check.js")).selfCheck(count);
 
 // Debugging: the colour of a canvas pixel (CSS pixels), compared in the checks with /api/frame/<n>/pixel.
 window.debugPixel = (x, y) => {

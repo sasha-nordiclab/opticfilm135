@@ -76,6 +76,7 @@ STOP_LIMIT_SECONDS = 3.0  # for the motor to stop after the last data of a pass 
 HOME_LINES = 64  # the short pass with AGOHOME that brings the holder home after a cancel in a pass that stays
 PASS_DPIS = (300, 3600)  # of the passes of a scan frame by frame
 PREVIEW_DPI = 300
+LEAST_PREVIEW_ROW = -(-(LEAST_FIRST_LINE + 3600 // PREVIEW_DPI * 9) // (3600 // PREVIEW_DPI))  # the move to it is still a move
 PREVIEW_MARGIN = 32  # lines of the preview before and after a frame's window (the one run on the scanner, 2026-12-10, came 13 lines late with 16)
 
 
@@ -93,16 +94,23 @@ def preview_start(row: int, exposure: float) -> int:
     return round(3600 // PREVIEW_DPI * (row + late))
 
 
+def preview_span(window) -> tuple:
+    """The lines of a 300 dpi pass over a frame's `window` (lines of a whole pass at 3600 dpi): from, up to."""
+    per_line = 3600 // PREVIEW_DPI
+    return (max(LEAST_PREVIEW_ROW, window[0] // per_line - PREVIEW_MARGIN),
+            min(session.pass_lines(PREVIEW_DPI), -(-window[1] // per_line) + PREVIEW_MARGIN))
+
+
 def preview_sweeps(frames) -> list:
     """The passes of `frame_sweeps(frames, forward=True)` as passes at 300 dpi: `frames` have "window" (lines
     of a whole pass at 3600 dpi, as app/scanner.py's plan gives it) and "sweep". Each pass covers the window
     and PREVIEW_MARGIN lines around it; "at_line" is its first line in a whole pass at 300 dpi."""
-    per_line, out = 3600 // PREVIEW_DPI, []
+    out = []
     for number, f in enumerate(frames, 1):
         if not f["sweep"]:
             raise ValueError("frame %d has no exposure" % number)
-        row = max(LEAST_PREVIEW_ROW, f["window"][0] // per_line - PREVIEW_MARGIN)
-        lines = min(session.pass_lines(PREVIEW_DPI), -(-f["window"][1] // per_line) + PREVIEW_MARGIN) - row
+        row, hi = preview_span(f["window"])
+        lines = hi - row
         for i, e in enumerate(f["sweep"]):
             p = {"first_line": preview_start(row, e), "lines": lines, "exposure": e, "frame": number, "pass_of_frame": i, "at_line": row}
             if "pixels" in f:
@@ -131,8 +139,7 @@ def chain_sweeps(frames, dpi: int = 3600) -> list:
         if not f["sweep"]:
             raise ValueError("frame %d has no exposure" % number)
         if dpi == PREVIEW_DPI:
-            lo = max(LEAST_PREVIEW_ROW, f["window"][0] // per_line - PREVIEW_MARGIN)
-            hi = min(session.pass_lines(dpi), -(-f["window"][1] // per_line) + PREVIEW_MARGIN)
+            lo, hi = preview_span(f["window"])
         else:
             lo, hi = f["first_line"], f["first_line"] + f["lines"]
         spans.append((lo, hi))
@@ -168,9 +175,6 @@ def chain_sweeps(frames, dpi: int = 3600) -> list:
         if "pixels" in frames[p["frame"] - 1]:
             p["window_pixels"] = list(frames[p["frame"] - 1]["pixels"])
     return out
-
-
-LEAST_PREVIEW_ROW = -(-(LEAST_FIRST_LINE + 3600 // PREVIEW_DPI * 9) // (3600 // PREVIEW_DPI))  # the move to it is still a move
 
 
 def feed_steps(first_line: int) -> int:
@@ -422,7 +426,7 @@ def frame_sweeps(frames, forward: bool = False) -> list:
 
 def sweep_seconds(passes) -> float:
     """Time the passes themselves take (moves and returns not counted)."""
-    return sum(p["exposure"] * p["lines"] for p in passes) * 0.0056
+    return sum(p["exposure"] * p["lines"] for p in passes) * session.SECONDS_PER_LINE
 
 
 def scan_frames(io, sink, passes, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,

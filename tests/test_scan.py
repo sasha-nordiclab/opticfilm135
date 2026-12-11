@@ -5,6 +5,8 @@ import struct
 import unittest
 from pathlib import Path
 
+import usb.core
+
 from optiscan import afe, load, motor_tables, scan, sequence, session, shading, start
 from test_afe import TRACES
 from test_calibrate import RECORDINGS, image_data
@@ -289,6 +291,45 @@ class MatchesRecordings(unittest.TestCase):
             if i in starts:
                 at_start.append(reg02)
         self.assertEqual(at_start, [0x00] * 7 + [0x30])
+
+
+class EdgeCases(unittest.TestCase):
+    def test_samples_of_an_odd_length_is_refused(self):
+        with self.assertRaises(ValueError):
+            scan.samples(b"\x00" * 7)
+        self.assertEqual(scan.samples(b""), [])
+
+
+class UsbFailure(unittest.TestCase):
+    class Io:
+        def control_in(self, *args, **kwargs):
+            return b""
+
+        def control_out(self, *args, **kwargs):
+            self.sent = getattr(self, "sent", 0) + 1
+            raise usb.core.USBError("pipe error")
+
+        def bulk_out(self, data):
+            pass
+
+    def test_a_usb_error_names_the_step_and_sends_nothing_more(self):
+        class Steps(sequence.Sequence):
+            def steps(self):
+                self.where = "the lamp"
+                self.write((0x03, 0x30))
+
+        io = self.Io()
+        with self.assertRaises(sequence.UsbFailed) as raised:
+            Steps(io).run()
+        self.assertIn("the lamp", str(raised.exception))
+        self.assertIsInstance(raised.exception, usb.core.USBError)
+        self.assertEqual(io.sent, 1)  # the failed transfer only: no motor stop, no retry
+
+    def test_an_empty_reply_to_the_upload_check_aborts(self):
+        run = sequence.Sequence(self.Io())
+        run.io.control_out = lambda *a, **k: None
+        with self.assertRaises(sequence.Aborted):
+            run.upload(0x1000C000, b"\x00\x00")
 
 
 if __name__ == "__main__":

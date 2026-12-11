@@ -65,6 +65,12 @@ def _across(width: int) -> int:
     return max(1, width // WIDTH)
 
 
+def pitch_dpi(dpi: int, width: int = WIDTH) -> int:
+    """Pixels per inch of the picture of a frame (both axes): what develop.export_frame writes. A pass at 7200 along
+    is averaged in pairs (3600 on a normal sensor line); a wide pass has 7200 across."""
+    return min(dpi, DPI * _across(width))
+
+
 def dpi_of(samples, width: int = WIDTH) -> int:
     """The resolution along the holder of a whole pass, from its line count;
     3600 for anything else."""
@@ -126,10 +132,10 @@ def find_windows(samples, dpi: int = DPI, width: int = WIDTH) -> list[tuple[int,
         if last + reach + lag[0] >= lines:
             break
         x0, x1 = _edges(along, first, last, reach)
-        rows = range(x0 + inset, x1 - inset, step)
+        along_rows = range(x0 + inset, x1 - inset, step)
 
         def across(p: int) -> float:
-            return sum(samples[((i + lag[GREEN]) * width + p) * 3 + GREEN] for i in rows) / len(rows)
+            return sum(samples[((i + lag[GREEN]) * width + p) * 3 + GREEN] for i in along_rows) / len(along_rows)
 
         found.append((x0, x1, *_edges(across, a, b, SEARCH_PIXELS * k)))
     return found
@@ -178,6 +184,8 @@ def save_strip(samples, directory, report=print, dpi: int = DPI, width: int = WI
     out of it. Returns the path."""
     lag = shift(dpi)
     n, step = line_count(samples, width) - max(lag), width * 3
+    if n <= 0:
+        raise ValueError(f"{line_count(samples, width)} lines are too few for a strip (the colours lie {max(lag)} lines apart)")
     row = array("H", bytes(n * 6))
 
     def strip_rows():
@@ -201,7 +209,7 @@ def save(samples, directory, report=print, dpi: int = DPI, mirror: bool = False,
         path = directory / f"frame-{number}.tif"
         across, along = picture_steps(dpi, width)
         w, h = (x1 - x0) // along, (y1 - y0) // across
-        tiff.write(path, w, h, rows(samples, x0, x1, y0, y1, dpi, mirror, width), min(dpi, DPI * _across(width)))
+        tiff.write(path, w, h, rows(samples, x0, x1, y0, y1, dpi, mirror, width), pitch_dpi(dpi, width))
         report(f"{path}: {w} x {h}, lines {x0}-{x1}, pixels {y0}-{y1}" + (", mirrored" if mirror else ""))
         paths.append(path)
     return paths

@@ -24,10 +24,8 @@ import struct
 import time
 
 from . import afe, init, session
-from .sequence import BUFEMPTY, FEEDFSH, LAMP, LOADER, PWRBIT, REG_STATUS, SCANFSH, START, Aborted, Sequence, Write
+from .sequence import BUFEMPTY, FEEDFSH, LAMP, LOADER, REG31, REG_STATUS, START, STATUS_IDLE, Aborted, Sequence, Write, differences
 
-STATUS_IDLE = PWRBIT | BUFEMPTY | SCANFSH | LOADER  # 0xd8; with the lamp on 0xdc
-REG31 = 0xF7
 REG32_TABLE, REG32_HOME = 0x9F, 0x9D
 DATA_READY_SECONDS = 1.0  # the vendor's limit for the first data of a scan
 SCAN_STOP_SECONDS = 5.0   # and for the end of it
@@ -108,11 +106,7 @@ def after_load_problem(state: tuple, reg03: int, status: int) -> str | None:
         return "reg 0x03 reads %02x, after the load it is 00 or 30" % reg03
     if status != STATUS_IDLE | lamp:
         return "reg 0x101 reads %02x, after the load it is %02x" % (status, STATUS_IDLE | lamp)
-    differ = ", ".join(
-        f"{reg:#05x} = {got:02x} (want {want:02x})"
-        for reg, got, want in zip(AFTER_LOAD_REGS, state, AFTER_LOAD)
-        if got != want
-    )
+    differ = differences(AFTER_LOAD_REGS, state, AFTER_LOAD)
     return "the scanner is not as the holder load leaves it: " + differ if differ else None
 
 
@@ -132,11 +126,7 @@ def after_pass_problem(state: tuple, reg03: int, status: int) -> str | None:
         return "reg 0x03 reads %02x, after a pass it is %02x" % (reg03, AFTER_PASS_REG03)
     if status != STATUS_IDLE | FEEDFSH:
         return "reg 0x101 reads %02x, after a pass it is %02x" % (status, STATUS_IDLE | FEEDFSH)
-    differ = ", ".join(
-        f"{reg:#05x} = {got:02x} (want {want:02x})"
-        for reg, got, want in zip(AFTER_LOAD_REGS, state, AFTER_PASS)
-        if got != want
-    )
+    differ = differences(AFTER_LOAD_REGS, state, AFTER_PASS)
     return "the scanner is not as a pass leaves it: " + differ if differ else None
 
 
@@ -160,11 +150,7 @@ def no_holder_problem(state: tuple, reg03: int, status: int) -> str | None:
         return "reg 0x03 reads %02x, after start it is 00 or 30" % reg03
     if status != (STATUS_IDLE & ~LOADER) | lamp:
         return "reg 0x101 reads %02x, after start with no holder it is %02x" % (status, (STATUS_IDLE & ~LOADER) | lamp)
-    differ = ", ".join(
-        f"{reg:#05x} = {got:02x} (want {want:02x})"
-        for reg, got, want in zip(NO_HOLDER_REGS, state, NO_HOLDER)
-        if got != want
-    )
+    differ = differences(NO_HOLDER_REGS, state, NO_HOLDER)
     return "the scanner is not as start leaves it with no holder: " + differ if differ else None
 
 
@@ -177,7 +163,7 @@ class FrontEnd(Sequence):
     def __init__(self, io, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False, after_pass: bool = False,
                  sensor_speed: int = 2, channel_exposure=None):
         """`lamp_on`: the lamp was switched on with the holder load.
-        `channel_exposure`: a trial, never sent by the vendor and not run:
+        `channel_exposure`: a trial, never sent by the vendor:
         per cent of exposure for red, green, blue. One more white line is
         read right after the vendor's, with TGMODE 1 and EXPR, EXPG, EXPB set
         (exposure_registers), the line period as it is; then both are put
@@ -188,7 +174,7 @@ class FrontEnd(Sequence):
         level against that line in SECTIONS parts of the line,
         "exposure_ratio" the last of them.
         `sensor_speed`: 2 is the vendor's. 1 is a trial, never sent by the
-        vendor and not run: the config's register set for sensor speed 1
+        vendor (the calibration alone has run on the scanner, as has a pass over it, optiscan/widescan.py): the config's register set for sensor speed 1
         (session.SPEED1) in place of the one for speed 2, and the white line
         read with twice the pixels (62208 bytes). The short black scans keep
         their 512 pixels. Gain and offset codes are worked out as always.
@@ -196,7 +182,7 @@ class FrontEnd(Sequence):
         alone, not for a scan (scan.Scan does not take it).
         `after_pass`: the run starts from the state a whole pass leaves
         (after_pass_problem), not from the holder load. No recording has a
-        second scan and none has been run: the transfers are those of a first
+        second scan; it has run on the scanner (the editor's passes one after the other): the transfers are those of a first
         scan, and reg 0x101 may read with the feed-finished bit set or clear
         wherever a first scan reads it clear, because it is not known which
         transfer clears it. The status trail of the run shows it."""

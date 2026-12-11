@@ -161,5 +161,12 @@ class Tiff(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<L", data, at + 2 + 12 * count), (0,))
 
 
+class StripEdges(unittest.TestCase):
+    def test_a_strip_of_too_few_lines_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(ValueError):
+                frames.save_strip(made_up(2), Path(directory), report=lambda text: None)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,12 @@ LINEGAIN = [0x14000] * 3
 LINEDARK = 0x300
 PIXELDARK = 0x200
 
+class Edges(unittest.TestCase):
+    def test_no_gain_is_the_lowest_code(self):
+        self.assertEqual(afe.gain_code(0), 0)
+        self.assertEqual(afe.gain_code(0.5), 0)
+
+
 TRACES = {
     "2026-12-07 full strip": dict(
         black_unit=([2544, 2642, 2583], [5112, 5117, 5068]),

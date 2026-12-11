@@ -172,6 +172,17 @@ class FullScan(unittest.TestCase):
         self.assertIn("gains", self.result)
 
 
+class BadOptions(unittest.TestCase):
+    def test_a_bad_combination_refuses_before_a_file_is_made(self):
+        model = ScanModel()
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "pass"
+            with self.assertRaises(driver.Refused):
+                driver.Driver.over(model).scan(out, driver.ScanOptions(scan.HALF, None, 2, 300))
+            self.assertFalse(out.exists())  # no empty pass.raw left behind
+        self.assertEqual(model.sent, [])
+
+
 WIDE_LINES = 40
 
 
@@ -416,6 +427,17 @@ class OneAtATime(unittest.TestCase):
             d.quit()
 
 
+class CancelKept(unittest.TestCase):
+    def test_a_call_does_not_forget_a_cancel(self):
+        d = driver.Driver.over(mock.Mock())
+        d.cancel()
+        with mock.patch.object(driver, "collect", return_value={}):
+            d.status()
+        self.assertTrue(d.cancelled)
+        d.reset_cancel()
+        self.assertFalse(d.cancelled)
+
+
 class Connecting(unittest.TestCase):
     def test_the_vendor_program_runs(self):
         d = driver.Driver(open_io=lambda: self.fail("opened"), app_running=lambda: True)
@@ -438,7 +460,9 @@ class Connecting(unittest.TestCase):
             with self.subTest(output), mock.patch.object(driver.subprocess, "run", return_value=ps(output)):
                 self.assertIs(driver.vendor_app_running(), want)
         with mock.patch.object(driver.subprocess, "run", side_effect=OSError):
-            self.assertFalse(driver.vendor_app_running())
+            self.assertTrue(driver.vendor_app_running())  # fails closed: no process list, no leave to go on
+        with mock.patch.object(driver.subprocess, "run", side_effect=driver.subprocess.CalledProcessError(1, "ps")):
+            self.assertTrue(driver.vendor_app_running())
         with mock.patch.object(cli, "vendor_app_running", return_value=True):
             self.assertTrue(cli._vendor_app_running())
 

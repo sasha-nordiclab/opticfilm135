@@ -453,10 +453,9 @@ class Station:
         return defects.save(self.calibration_path(), result, identity, source)
 
     def cancel(self) -> None:
-        with self._lock:
-            running, driver = self._busy, self._driver
-        if driver is not None and running in ("load", "prepare", "scan", "calibrate"):
-            driver.cancel()
+        with self._lock:  # under the lock of _submit, so a Cancel cannot land on the next job after its reset
+            if self._driver is not None and self._busy in ("load", "prepare", "scan", "calibrate"):
+                self._driver.cancel()  # only sets an event: does not block
 
     # ---- machinery ----
     @staticmethod
@@ -482,11 +481,22 @@ class Station:
             if self._busy:
                 return False
             self._busy, self._error = name, None
+            self._forget_cancel()  # a Cancel from here on belongs to this job, and is kept until a driver call sees it
             if self._worker is None:
                 self._worker = threading.Thread(target=self._work, daemon=True, name="scanner")
                 self._worker.start()
         self._jobs.put(fn)
         return True
+
+    def _forget_cancel(self) -> None:
+        """The cancel of an earlier job is not this job's. Under the lock of _submit: cancel() takes it too, so a Cancel
+        either comes before this (and belongs to the old job) or after it (and stops this one)."""
+        reset = getattr(self._driver, "reset_cancel", None)
+        if reset:
+            reset()
+
+    def _cancelled(self) -> bool:
+        return bool(getattr(self._driver, "cancelled", False))
 
     def _work(self) -> None:
         while True:
@@ -619,6 +629,8 @@ class Station:
             # the holder is back at the home sensor, as after a whole pass: the eject brings it out (no standby, as the
             # page's Eject: the next holder pushed in is loaded by itself)
             try:
+                if hasattr(self._driver, "reset_cancel"):
+                    self._driver.reset_cancel()  # the cancel has done its work: it must not stop the way out
                 self._driver.eject()
             except Exception as again:
                 self._fail("stopped", f"Cancelled; holder not out: {str(again).rstrip('.')}. {WAY_OUT}")
@@ -687,6 +699,9 @@ class Station:
             driver, connected = self._driver, self._connected
         if not connected:
             return
+        if self._cancelled():
+            self._say("Cancelled.")
+            return
         try:
             stage = driver.stage()["stage"]
         except Exception as e:
@@ -716,6 +731,9 @@ class Station:
         driver = self._driver
         if driver is None or not self._connected:
             self._fail("refused", "Not connected.")
+            return None
+        if self._cancelled():  # a Cancel that came before this call: nothing more is sent
+            self._say("Cancelled.")
             return None
         try:
             result = fn(driver)
@@ -1263,6 +1281,13 @@ class SimulatedDriver:
         self._lock = threading.Lock()
         self._cancel = threading.Event()
 
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
+    def reset_cancel(self) -> None:
+        self._cancel.clear()
+
     def _emit(self, step: str, event: str, **more) -> None:
         if self._report:
             self._report({"step": step, "event": event, **more})
@@ -1272,7 +1297,6 @@ class SimulatedDriver:
             raise Refused("not connected", "state")
         if not self._lock.acquire(blocking=False):
             raise Busy("another call is running")
-        self._cancel.clear()
         if self.state not in needs:
             self._lock.release()
             raise Refused(why, "state")

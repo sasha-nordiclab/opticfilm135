@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import time
 
-from . import afe
+from . import afe, session
 from .framescan import FramePasses
 
 EXPOSURES = (1, 2, 3, 4, 6, 8, 12, 16)
@@ -55,4 +55,4 @@ class FrameTest(FramePasses):
 
 def seconds(exposures=DEFAULT, lines: int = LINES) -> float:
     """Time the passes themselves take (moves and returns not counted)."""
-    return sum(exposures) * lines * 0.0056
+    return sum(exposures) * lines * session.SECONDS_PER_LINE

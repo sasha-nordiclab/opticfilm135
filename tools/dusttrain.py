@@ -20,8 +20,11 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import torch
-from torch import nn
+try:
+    import torch
+    from torch import nn
+except ImportError:
+    sys.exit("tools/dusttrain.py needs PyTorch (pip install torch); it is not part of the editor extra")
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "app"))

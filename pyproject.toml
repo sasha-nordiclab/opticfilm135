@@ -9,6 +9,16 @@ description = "NordicLab OptiScan 135: open driver for the Plustek OpticFilm 135
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "NordicLab" }]
+keywords = ["scanner", "film", "negative", "plustek", "opticfilm", "usb", "libusb", "macos"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: MacOS :: MacOS X",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Graphics :: Capture :: Scanners",
+]
 requires-python = ">=3.11"
 # optiscan/ imports only pyusb at module level, plus numpy in optiscan/picture/*. libusb itself
 # comes from the system (brew install libusb) or from the optional libusb-package.
@@ -19,6 +29,14 @@ bundled-libusb = ["libusb-package>=1.0.26"]
 picture = ["numpy"]
 # app/ (local editor: numpy, Pillow) and tools/ (also scipy in tools/dust.py); run from a checkout.
 editor = ["numpy", "Pillow", "scipy"]
+
+# packaging/macos/build.sh (the application bundle); also needs libusb from Homebrew.
+packaging = ["numpy", "Pillow", "pyinstaller", "pywebview"]
+
+[project.urls]
+Homepage = "https://github.com/sasha-nordiclab/optiscan135"
+Source = "https://github.com/sasha-nordiclab/optiscan135"
+Issues = "https://github.com/sasha-nordiclab/optiscan135/issues"
 
 [project.scripts]
 optiscan = "optiscan.__main__:main"

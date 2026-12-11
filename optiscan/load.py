@@ -27,7 +27,8 @@ Run on the scanner once (2026-12-07), with the times of the recordings. It is
 for a scanner left by the cold start with a holder (optiscan/start.py;
 `after_start_problem` checks that) or, as the vendor driver does after its
 eject, by the eject of optiscan/quit.py (`after_eject_problem`; written
-2026-12-10, not run on the scanner).
+2026-12-10: the eject ran, the load after it stopped on the way back once and was changed since, see "The eject
+without the standby, and the next holder loaded" in docs/protocol.md).
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ import time
 from . import moves
 from .sequence import (
     BREQUEST, BUFEMPTY, FEEDFSH, HOME_SENSOR, LAMP, LOADER, MOTORENB, PAUSE_AFTER_STOP,
-    PWRBIT, REG_STATUS, SCANFSH, TABLE_ADDRESSES, Aborted, Sequence,
+    PWRBIT, REG31, REG_STATUS, SCANFSH, STATUS_IDLE, TABLE_ADDRESSES, Aborted, Sequence, differences,
 )
 from .tables import BASE_REGS, EXT_REGS
 
@@ -58,8 +59,7 @@ BACK_LIMIT_SECONDS = 1.6
 AFTER_EJECT_SENSOR_BACK_LIMIT_SECONDS = 2.5
 AFTER_EJECT_BACK_LIMIT_SECONDS = 3.0
 
-STATUS_IDLE = PWRBIT | BUFEMPTY | SCANFSH | LOADER  # 0xd8
-REG31, REG32, REG100 = 0xF7, 0x9F, 0xF0             # what these read with a holder in
+REG32, REG100 = 0x9F, 0xF0             # what these read with a holder in
 
 # State the cold start leaves with a holder in: (0x01, 0x02, 0x03, 0x09, 0x31,
 # 0x32, 0x100, 0x101), read on the scanner 2026-12-07. The GPIO read is not part
@@ -70,8 +70,8 @@ AFTER_START_REGS = (0x01, 0x02, 0x03, 0x09, 0x31, 0x32, 0x100, 0x101)
 # State the eject leaves (optiscan/quit.py, `eject`), with the holder pushed in again: as after the cold start but for
 # reg 0x02 (18, the value of the eject's move; the load writes its own) and the feed-finished bit of the status (the
 # move's). With the holder out the loader bit of the status is clear. From the quit read on the scanner 2026-12-07
-# (0x01 = 22, 0x02 = 18, 0x32 = 9f, 0x101 = f8; 0x31 = 77 there, the standby the eject leaves out), not read after an
-# eject itself.
+# (0x01 = 22, 0x02 = 18, 0x32 = 9f, 0x101 = f8; 0x31 = 77 there, the standby the eject leaves out); read after an
+# eject itself on 2026-12-10 (0x31 = f7, docs/protocol.md).
 AFTER_EJECT = (0x22, 0x18, 0x00, 0x00, REG31, REG32, REG100, STATUS_IDLE | FEEDFSH)
 
 
@@ -85,12 +85,7 @@ def after_start_problem(state: tuple) -> str | None:
     if state[-1] & MOTORENB:
         return "the motor is running (reg 0x101 bit 0)"
     if tuple(state) != AFTER_START:
-        names = [f"{reg:#05x}" for reg in AFTER_START_REGS]
-        differ = ", ".join(
-            f"{name} = {got:02x} (want {want:02x})"
-            for name, got, want in zip(names, state, AFTER_START)
-            if got != want
-        )
+        differ = differences(AFTER_START_REGS, state, AFTER_START)
         return "the scanner is not as the cold start with a holder leaves it: " + differ
     return None
 
@@ -110,7 +105,7 @@ def after_eject_problem(state: tuple, holder: bool | None = True) -> str | None:
         allowed = (want[k], want[k] & ~LOADER) if holder is None else (want[k] & ~LOADER,)
         if got[k] in allowed:
             got[k] = want[k]
-    differ = ", ".join(f"{reg:#05x} = {g:02x} (want {w:02x})" for reg, g, w in zip(AFTER_START_REGS, got, want) if g != w)
+    differ = differences(AFTER_START_REGS, got, want)
     return "the scanner is not as the eject leaves it: " + differ if differ else None
 
 

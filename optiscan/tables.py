@@ -1,8 +1,9 @@
 """Register tables for the OpticFilm 135.
 
-Generated from Plustek's ScanInfoVID_07B3_PID_1422.plist (base table "0" with
-the top-level register overrides applied, the way the vendor driver writes it);
-checked against the USB trace of the vendor driver in tests/test_init.py.
+Taken from Plustek's ScanInfoVID_07B3_PID_1422.plist (base table "0" with
+the top-level register overrides applied, the way the vendor driver writes it).
+There is no generator in the repository and the plist is not part of it:
+tests/test_init.py checks the values against the USB trace of the vendor driver.
 """
 
 # Base ASIC registers, in the order the vendor driver writes them.

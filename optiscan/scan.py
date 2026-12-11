@@ -43,8 +43,8 @@ from __future__ import annotations
 import time
 
 from . import afe, motor_tables, moves, session, shading
-from .calibrate import PAUSE_SETTLE, SCANFSH, STATUS_IDLE, FrontEnd
-from .sequence import FEEDFSH, REG_STATUS, Aborted, Cancelled, Write
+from .calibrate import PAUSE_SETTLE, STATUS_IDLE, FrontEnd
+from .sequence import FEEDFSH, REG_STATUS, SCANFSH, Aborted, Cancelled, Write
 
 LINEDARK = 0x300   # config: black level asked for the dark lines
 PIXELDARK = 0x200  # and added for the white lines and the pass
@@ -178,7 +178,9 @@ STATUS_BACK_ANY_CUT = (STATUS_BACK, STATUS_BACK_CUT, STATUS_BACK_AT_ONCE)
 
 def samples(data: bytes) -> list:
     """Image bytes -> one sequence of samples per line."""
-    words = memoryview(data).cast("B").cast("H") if len(data) % 2 == 0 else None
+    if len(data) % 2:
+        raise ValueError(f"image data of {len(data)} bytes: not a whole number of 16-bit samples")
+    words = memoryview(data).cast("B").cast("H")
     n = session.LINE_PIXELS * 3
     return [words[i : i + n] for i in range(0, len(words), n)]
 

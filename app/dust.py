@@ -39,6 +39,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 import samples
+import scanner
 from optiscan import tiff
 from optiscan.picture import chain, develop, negative
 
@@ -112,7 +113,6 @@ class Marks:
         self.scan = scan
         self.dir = scan.dir
         self.out = self.dir / "dust-marks"
-        self.out.mkdir(exist_ok=True)
         self.file = self.out / "marks.json"
         self.lock, self.making = threading.Lock(), threading.Lock()
         self.job = {"frame": 0, "running": False, "done": 0, "total": 0, "error": None}
@@ -120,7 +120,13 @@ class Marks:
         self.count = len(scan.windows)
         try:
             self.data = json.loads(self.file.read_text())
-        except (OSError, ValueError):
+        except OSError:
+            self.data = {"frames": {}}
+        except ValueError:  # a damaged file: keep it aside, not overwritten by the next save
+            try:
+                self.file.replace(self.file.with_name("marks.json.bak"))
+            except OSError:
+                pass
             self.data = {"frames": {}}
 
     # ---- the frame ----
@@ -128,6 +134,7 @@ class Marks:
         """The frame as the export has it, 16 bit; developed once."""
         path = self.out / f"frame-{n}.npy"
         with self.making:
+            self.out.mkdir(exist_ok=True)
             if path.exists():
                 return np.load(path)
             s = self.scan.look(self.scan.settings(n))
@@ -151,7 +158,8 @@ class Marks:
 
     # ---- what was marked ----
     def save(self) -> None:
-        self.file.write_text(json.dumps(self.data, indent=1))
+        self.out.mkdir(exist_ok=True)
+        scanner.write_atomic(self.file, json.dumps(self.data, indent=1))
 
     def entry(self, n: int) -> dict:
         return self.data["frames"].get(str(n), {})

@@ -53,7 +53,8 @@ $("turn-right").onclick = () => $("rot-right").click();
 $("turn-auto").onclick = async () => {
   $("turn-auto").disabled = true;
   $("turn-note").textContent = "Looking at the frames…";
-  const a = await (await fetch("/api/upright", { method: "POST" })).json();
+  let a;
+  try { a = await (await fetch("/api/upright", { method: "POST" })).json(); } catch { a = { error: "The editor did not answer" }; }
   if (a.error) { $("turn-note").textContent = a.error; $("turn-auto").disabled = false; return; }
   const unsure = Object.entries(a.turns).filter(([, t]) => t === null).map(([n]) => window.optiscanLabel?.(n) ?? n);
   sessionStorage.setItem("optiscan-turn-note", unsure.length ? `No clear top in frame ${unsure.join(", ")}: left as ${unsure.length > 1 ? "they were" : "it was"}.` : "Every frame turned by its bright side.");

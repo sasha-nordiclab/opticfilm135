@@ -1,6 +1,8 @@
 """tools/merge.py on synthetic passes: a long pass that lies on the short one
 with a wandering shift, another scale and offset, and clips in the bright part."""
 
+import contextlib
+import io
 import json
 import sys
 import unittest
@@ -136,6 +138,7 @@ class MergeTest(unittest.TestCase):
 
 
 N_LINES = 1200
+N_WIDTH = 2592  # half the sensor's line: the fits come out the same and the run is short
 
 
 def dy_n(j):
@@ -143,11 +146,11 @@ def dy_n(j):
 
 
 def scene_n(rng):
-    tex = rng.normal(size=(N_LINES + 200, WIDTH + 8))
+    tex = rng.normal(size=(N_LINES + 200, N_WIDTH + 8))
     tex = (tex[:, :-2] + 2 * tex[:, 1:-1] + tex[:, 2:]) / 4
     k = np.ones(9) / 9  # smooth along too, so that interpolating between lines costs little
     tex = np.apply_along_axis(lambda v: np.convolve(v, k, "same"), 0, tex) * 3
-    level = np.linspace(9000, 42000, N_LINES + 200)[:, None] + 2500 * tex[:, :WIDTH]
+    level = np.linspace(9000, 42000, N_LINES + 200)[:, None] + 2500 * tex[:, :N_WIDTH]
     return np.stack([level, level * 0.6, level * 0.4], axis=2)
 
 
@@ -163,6 +166,12 @@ def pass_n(scene, rng, a=1.0, b=0.0, sd=150.0, moving=True, clip=None):
     if clip is not None:
         img = np.minimum(img, clip + rng.normal(0, 100, img.shape))
     return np.clip(img, 0, 65535).astype(np.uint16)
+
+
+def process(*args, **kwargs):
+    """merge.process with the report it prints (a line per pass and colour) kept off the test output."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        return merge.process(*args, **kwargs)
 
 
 def rec_n(number, raw, exposure, backward=False, frame=None):
@@ -183,8 +192,8 @@ class NPassesTest(unittest.TestCase):
         cls.recs = [rec_n(1, cls.ref, 2), rec_n(2, cls.mid, 4, backward=True), rec_n(3, cls.long, 6)]
         import tempfile
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.entries = merge.process(cls.recs, Path(cls.tmp.name), log=lambda *a: None)
-        cls.merged = np.fromfile(Path(cls.tmp.name) / "merged.raw", "<u2").reshape(N_LINES, WIDTH, 3)
+        cls.entries = process(cls.recs, Path(cls.tmp.name), log=lambda *a: None)
+        cls.merged = np.fromfile(Path(cls.tmp.name) / "merged.raw", "<u2").reshape(N_LINES, N_WIDTH, 3)
 
     @classmethod
     def tearDownClass(cls):
@@ -230,8 +239,8 @@ class NPassesTest(unittest.TestCase):
         a = pass_n(self.scene, rng, sd=300.0, moving=False)
         b = pass_n(self.scene, rng, sd=300.0, moving=False)
         out = Path(self.tmp.name) / "eq"
-        merge.process([rec_n(1, a, 2), rec_n(2, b, 2)], out, log=lambda *x: None)
-        m = np.fromfile(out / "merged.raw", "<u2").reshape(N_LINES, WIDTH, 3)
+        process([rec_n(1, a, 2), rec_n(2, b, 2)], out, log=lambda *x: None)
+        m = np.fromfile(out / "merged.raw", "<u2").reshape(N_LINES, N_WIDTH, 3)
         mid = (slice(250, -250), slice(50, -50))
         want = (a.astype(float) + b.astype(float)) / 2
         self.assertLess(np.abs(m[mid].astype(float) - want[mid]).mean(), 3)
@@ -244,7 +253,7 @@ class NPassesTest(unittest.TestCase):
                               backward=False, frame=frame))
         recs.append(rec_n(5, pass_n(self.scene, rng, moving=False), 2, frame=3))  # a frame with one pass
         out = Path(self.tmp.name) / "two"
-        entries = merge.process(recs, out, log=lambda *x: None)
+        entries = process(recs, out, log=lambda *x: None)
         self.assertEqual([e["frame"] for e in entries], [1, 2, 3])
         for f in (1, 2, 3):
             self.assertTrue((out / ("merged-%d.raw" % f)).exists())
@@ -253,16 +262,16 @@ class NPassesTest(unittest.TestCase):
         self.assertEqual([e["frame"] for e in meta["frames"]], [1, 2, 3])
         self.assertTrue(entries[2]["reference_only"])
         self.assertFalse(entries[0]["reference_only"])
-        only = np.fromfile(out / "merged-3.raw", "<u2").reshape(N_LINES, WIDTH, 3)
+        only = np.fromfile(out / "merged-3.raw", "<u2").reshape(N_LINES, N_WIDTH, 3)
         self.assertTrue((only == recs[4]["raw"]).all())
 
     def test_pass_that_cannot_be_aligned_is_dropped(self):
         rng = np.random.default_rng(8)
-        junk = rng.integers(0, 40000, (N_LINES, WIDTH, 3)).astype(np.uint16)
+        junk = rng.integers(0, 40000, (N_LINES, N_WIDTH, 3)).astype(np.uint16)
         recs = [rec_n(1, self.ref, 2), rec_n(2, junk, 4), rec_n(3, self.long, 6)]
         out = Path(self.tmp.name) / "drop"
         msgs = []
-        entries = merge.process(recs, out, log=msgs.append)
+        entries = process(recs, out, log=msgs.append)
         e = entries[0]
         self.assertEqual([d["pass"] for d in e["dropped"]], [2])
         self.assertTrue(any("pass 2 dropped" in m for m in msgs))
@@ -276,7 +285,7 @@ class NPassesTest(unittest.TestCase):
         except ImportError:
             self.skipTest("Pillow is not installed")
         out = Path(self.tmp.name) / "sheet"
-        merge.process(self.recs, out, sheet=True, log=lambda *x: None)
+        process(self.recs, out, sheet=True, log=lambda *x: None)
         self.assertTrue((out / "compare.png").exists())
 
 

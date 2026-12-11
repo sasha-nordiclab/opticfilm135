@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from optiscan import start  # noqa: E402
+from optiscan.driver import vendor_app_running  # noqa: E402
 from optiscan.sequence import MOTORENB, REG_STATUS, Aborted  # noqa: E402
 from optiscan.usbio import UsbIo  # noqa: E402
 
@@ -28,6 +29,9 @@ class Interrupted(start.ColdStart):
 
 def main() -> int:
     rq = start.BREQUEST
+    if vendor_app_running():  # the same check as the command line's: QuickScan Plus must be quit, and `ps` must answer
+        print("QuickScan Plus is running (or the process list cannot be read); quit it first.", file=sys.stderr)
+        return 3
     io = UsbIo.open()
     try:
         state = (io.read_gpio(rq), io.read_reg(0x01, rq), io.read_reg(0x03, rq), io.read_reg(0x101, rq))

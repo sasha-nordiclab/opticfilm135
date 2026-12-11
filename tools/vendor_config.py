@@ -66,6 +66,8 @@ def main() -> int:
     ap.add_argument("plist", nargs="?", type=Path, default=DEFAULT)
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
+    if not args.plist.exists():
+        sys.exit(f"config file not found: {args.plist} (pass a path, or install the vendor application)")
     with args.plist.open("rb") as f:
         raw = plistlib.load(f)
     model, node = next(iter(raw.items()))

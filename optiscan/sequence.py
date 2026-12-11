@@ -10,6 +10,8 @@ from __future__ import annotations
 import time
 from typing import NamedTuple
 
+import usb.core
+
 from .init import write_afe, write_regs
 from .tables import AFE_REGS
 
@@ -17,6 +19,8 @@ BREQUEST = 0xA0  # the vendor macOS driver's bRequest
 
 REG_STATUS = 0x101
 PWRBIT, BUFEMPTY, FEEDFSH, SCANFSH, LOADER, LAMP, MOTORENB = 0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x01
+STATUS_IDLE = PWRBIT | BUFEMPTY | SCANFSH | LOADER  # 0xd8, the holder at the slot, the lamp off (0xdc with it on)
+REG31 = 0xF7  # reg 0x31 with a holder in (after the load and after a scan)
 
 # Register bits named in the vendor config (ScanInfoVID_07B3_PID_1422.plist).
 STANDBY = (0x31, 0x80)           # StandbyReg "0x31,0x80"
@@ -42,8 +46,24 @@ class Bulk(NamedTuple):
     data: bytes
 
 
+def differences(regs, got, want, also=None) -> str:
+    """"0x031 = ff (want f7), ..." for the registers whose value is not the wanted one. `also`: register -> other
+    values that are let through."""
+    also = also or {}
+    return ", ".join(
+        f"{reg:#05x} = {g:02x} (want {w:02x})"
+        for reg, g, w in zip(regs, got, want)
+        if g != w and g not in also.get(reg, ())
+    )
+
+
 class Aborted(Exception):
     pass
+
+
+class UsbFailed(usb.core.USBError):
+    """A USB transfer failed in the middle of a sequence. Still a USBError, so what catches those goes on working;
+    the message says where the sequence was."""
 
 
 START = Write(0x83, 0, bytes([0x0F, 0x01]))
@@ -94,6 +114,10 @@ class Sequence:
     def run(self) -> dict:
         try:
             return self.steps()
+        except usb.core.USBError as e:
+            # Nothing is sent from here: the transfer failed, and another would most likely fail too (or the scanner
+            # was switched off); the caller sees where the sequence was.
+            raise UsbFailed(f"USB error at '{self.where}': {e}") from e
         except Aborted:
             if self.where != BEFORE_ANY_WRITE and not self.stop_sent:
                 if self.read(REG_STATUS) & MOTORENB:
@@ -160,6 +184,8 @@ class Sequence:
         # time; the scanner answered 0a at the first upload of a second trial in a row (2026-12-10, movetest).
         for _ in range(256):
             reply = self.io.control_in(0x8E, 0x0018, 1, BREQUEST)
+            if not reply:
+                raise Aborted(f"{self.where}: table upload: the chip's reply was empty")
             if not reply[0] & 0x0C:
                 break
         if reply != b"\x02":

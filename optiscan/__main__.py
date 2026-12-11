@@ -168,10 +168,10 @@ def run_load(io: UsbIo, wait_seconds: float) -> int:
 def _percents(text: str) -> tuple:
     try:
         values = tuple(int(v) for v in text.split(","))
-        calibrate.exposure_registers(values)
         if len(values) != 3:
             raise ValueError
-    except ValueError:
+        calibrate.exposure_registers(values)
+    except (ValueError, IndexError, TypeError):
         raise argparse.ArgumentTypeError("three numbers from 1 to 100, e.g. 100,50,100")
     return values
 
@@ -230,8 +230,7 @@ def run_calibrate(io: UsbIo, out: Path, sensor_speed: int = 2, channel_exposure=
     out.mkdir(parents=True, exist_ok=True)
     for name, data in run.lines.items():
         (out / (name.replace(",", "").replace(" ", "-") + ".bin")).write_bytes(data)
-    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
-    print("after:  " + hx({reg: io.read_reg(reg, rq) for reg in (*calibrate.AFTER_LOAD_REGS, 0x03, 0x101)}))
+    print("after:  " + _hx({reg: io.read_reg(reg, rq) for reg in (*calibrate.AFTER_LOAD_REGS, 0x03, 0x101)}))
     print(f"{len(run.lines)} lines saved in {out}")
     if r is None:
         print("switch the scanner off and on before the next try", file=sys.stderr)
@@ -278,7 +277,11 @@ def run_frames(raw: Path, out: Path, offset: int = 0, dpi: int | None = None, mi
             print(f"{raw}: {frames.line_count(samples, width)} lines of {session.pass_lines(dpi)}, {dpi} dpi"
                   + (f", {width} pixels a line" if width != frames.WIDTH else ""))
             if strip:
-                saved = [frames.save_strip(samples, out, dpi=dpi, width=width)]
+                try:
+                    saved = [frames.save_strip(samples, out, dpi=dpi, width=width)]
+                except ValueError as e:
+                    print(f"{raw}: {e}", file=sys.stderr)
+                    return 6
             else:
                 saved = frames.save(samples, out, dpi=dpi, mirror=mirror, width=width)
         finally:
@@ -437,8 +440,7 @@ def run_scan_frames(io: UsbIo, out: Path, passes: list, after_pass: bool = False
             f.close()
     for name, data in {**run.lines, **run.blocks}.items():
         (out / (name.replace(",", "").replace(" ", "-") + ".bin")).write_bytes(data)
-    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
-    print("after:  " + hx({reg: io.read_reg(reg, rq) for reg in (*calibrate.AFTER_LOAD_REGS, 0x03, 0x101)}))
+    print("after:  " + _hx({reg: io.read_reg(reg, rq) for reg in (*calibrate.AFTER_LOAD_REGS, 0x03, 0x101)}))
     if r is None:
         print("switch the scanner off and on before the next try; if the holder is not at the slot afterwards, start brings it out", file=sys.stderr)
         return 5
@@ -526,8 +528,7 @@ def run_speedtest(io: UsbIo, out: Path, first_line: int, lines: int) -> int:
             f.close()
     for name, data in {**run.lines, **run.blocks}.items():
         (out / (name.replace(",", "").replace(" ", "-") + ".bin")).write_bytes(data)
-    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
-    print("after:  " + hx({reg: io.read_reg(reg, rq) for reg in (*calibrate.AFTER_LOAD_REGS, 0x03, 0x101)}))
+    print("after:  " + _hx({reg: io.read_reg(reg, rq) for reg in (*calibrate.AFTER_LOAD_REGS, 0x03, 0x101)}))
     if r is None:
         print("switch the scanner off and on before the next try; if the holder is not at the slot afterwards, start brings it out", file=sys.stderr)
         return 5
@@ -578,8 +579,7 @@ def run_sweep(io: UsbIo, out: Path, gain_sets, periods, no_holder: bool = False)
     out.mkdir(parents=True, exist_ok=True)
     for name, data in run.blocks.items():
         (out / (name.replace(" ", "-") + ".bin")).write_bytes(data)
-    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
-    print("after:  " + hx({reg: io.read_reg(reg, rq) for reg in (*calibrate.AFTER_LOAD_REGS, 0x03, 0x101)}))
+    print("after:  " + _hx({reg: io.read_reg(reg, rq) for reg in (*calibrate.AFTER_LOAD_REGS, 0x03, 0x101)}))
     print(f"{len(run.blocks)} blocks saved in {out}")
     if r is None:
         print("switch the scanner off and on before the next try", file=sys.stderr)
@@ -706,7 +706,7 @@ def run_movetest(io: UsbIo, percent: int) -> int:
     """The speed trial of optiscan/movetest.py; not a vendor sequence."""
     rq = start.BREQUEST
     read_state = lambda: tuple(io.read_reg(reg, rq) for reg in calibrate.AFTER_LOAD_REGS)
-    reason = movetest.after_load_problem(read_state(), io.read_reg(0x03, rq), io.read_reg(0x101, rq))
+    reason = steptest.after_load_problem(read_state(), io.read_reg(0x03, rq), io.read_reg(0x101, rq))
     if reason is None and io.read_reg(0xA0, rq) not in (0x09, moves.reg_a0()):
         reason = "reg 0x0a0 is not 09"
     if reason:
@@ -744,8 +744,7 @@ def run_steptest(io: UsbIo, step_select: int, current: int | None = None) -> int
         return 7
     io.join()
     run = steptest.StepTest(io, step_select, current=current)
-    hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
-    after = lambda: hx({**dict(zip(calibrate.AFTER_LOAD_REGS, read_state())), 0xA0: io.read_reg(0xA0, rq), 0x101: io.read_reg(0x101, rq)})
+    after = lambda: _hx({**dict(zip(calibrate.AFTER_LOAD_REGS, read_state())), 0xA0: io.read_reg(0xA0, rq), 0x101: io.read_reg(0x101, rq)})
     try:
         r = run.run()
     except Aborted as e:
@@ -819,6 +818,10 @@ def half_step_moves_problem(reg_a0: int) -> str | None:
 def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
+    except KeyboardInterrupt:
+        # nothing is sent from here: a sequence may have stopped half way, and a write now could make it worse
+        print("interrupted: the scanner may still be moving; switch it off, wait 30 s, then run status", file=sys.stderr)
+        return 130
     finally:
         moves.select = moves.HALF  # the module's own value, for whoever imported it
         moves.percent = moves.VENDOR_PERCENT
@@ -872,7 +875,7 @@ def _main(argv: list[str] | None = None) -> int:
     sc.add_argument("--strip", action="store_true", help="write the whole pass as one picture, strip.tif, instead of cutting the frames; python3 tools/cut.py cuts and turns them afterwards (not with --plan)")
     sc.add_argument("--after-pass", action="store_true", help="start from the state a pass leaves with the holder inside (after prescan or scan --keep) instead of after load. Not seen in a recording; run on the scanner once, with --plan, and not without it")
     sc.add_argument("--plan", type=Path, help="scan frame by frame, each frame with the exposure a prescan gave it: prescan.json or its directory (optiscan/framescan.py; not the vendor's sequence, run on the scanner once)")
-    sc.add_argument("--exposures", help="with --plan: the exposure of each frame instead of the plan's, as 3,3,6,3,3,8")
+    sc.add_argument("--exposures", type=_exposures, help="with --plan: the exposure of each frame instead of the plan's, as 3,3,6,3,3,8")
     sc.add_argument("--per-channel", action="store_true", help="with --plan: scan every frame by there-and-back passes, one per exposure of its sweep from `meter`, one calibration, the holder home after each frame; merge them with tools/merge.py (not the vendor's sequence, run on the scanner once, on one frame)")
     sc.add_argument("--ultra", action="store_true", help="with --plan: every frame twice, both passes forward: the ordinary pass, then one at the exposure blue can take (from `meter`; --channel-exposures R,G,B by hand); tools/merge.py joins them, which lowers the scanner's noise in blue and in the dense places of green (not the vendor's sequence)")
     sc.add_argument("--repeat", type=int, default=0, metavar="N", help="with --ultra: N forward passes (2 to 8) at the frame's ordinary exposure instead of the pair, so that all three colours gain")
@@ -1043,7 +1046,7 @@ def _main(argv: list[str] | None = None) -> int:
                     return 7
                 return run_scan_per_channel(io, out, passes, args.after_pass, args.keep, mirror)
             if args.plan:
-                wanted = list(_exposures(args.exposures)) if args.exposures else None
+                wanted = list(args.exposures) if args.exposures else None
                 try:
                     passes = plan_passes(args.plan, wanted)
                 except ValueError as e:
@@ -1095,13 +1098,12 @@ def _main(argv: list[str] | None = None) -> int:
                 print(f"nothing sent: {reason}", file=sys.stderr)
                 return 7
             r = run_init(io)
-            hx = lambda d: " ".join(f"{k:03x}={v:02x}" for k, v in d.items())
-            print(f"before: {hx(r['before'])}")
+            print(f"before: {_hx(r['before'])}")
             print(f"written and read back: {r['written']} registers, {len(r['differ'])} read back differently")
             for reg, want, got in r["differ"]:
                 print(f"  reg {reg:03x}: wrote {want:02x}, reads {got:02x}")
             print("reg 0x101 over 2 s: " + " ".join(f"{v:02x}" for v in r["reg101_during_2s"]))
-            print(f"after:  {hx(r['after'])}")
+            print(f"after:  {_hx(r['after'])}")
             return 0
         report = collect(io, args.brequest)
     except ProtocolError as e:

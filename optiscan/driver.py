@@ -89,12 +89,13 @@ class Busy(Exception):
 
 
 def vendor_app_running() -> bool:
+    """True when QuickScan Plus runs, and also when `ps` cannot say (the check fails closed)."""
     try:
         out = subprocess.run(
             ["ps", "-axo", "comm="], capture_output=True, text=True, check=True
         ).stdout
     except (OSError, subprocess.CalledProcessError):
-        return False
+        return True  # fail closed: if the process list cannot be read, QuickScan may be running
     return any("quickscan" in line.lower() for line in out.splitlines())
 
 
@@ -171,6 +172,15 @@ class Driver:
     def cancel(self) -> None:
         self._cancel.set()
 
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
+    def reset_cancel(self) -> None:
+        """Forgets a cancel. The calls no longer do it themselves, so that a cancel that comes between two calls of
+        one job still stops the job; whoever starts a new job (the editor's Station) calls this first."""
+        self._cancel.clear()
+
     def _eject_pressed(self) -> bool:
         """While a pass delivers its lines, with `eject_button` set: one look at the interrupt endpoint every
         BUTTON_LOOK_SECONDS (a read that waits 1 ms; nothing is written). True when the Eject button of the scanner
@@ -199,7 +209,6 @@ class Driver:
             raise Refused(models.NOT_WRITABLE % self._model().name, "model")
         if not self._lock.acquire(blocking=False):
             raise Busy("another call is running")
-        self._cancel.clear()
 
     def _regs(self, regs) -> dict:
         return {reg: self.io.read_reg(reg, start_seq.BREQUEST) for reg in regs}
@@ -385,13 +394,20 @@ class Driver:
                 of_lines = session.pass_lines(options.dpi)
             except ValueError as e:
                 raise Refused(str(e)) from e
-            io.join()
-            out.mkdir(parents=True, exist_ok=True)
             wide = options.sensor_speed == 1
             if options.sensor_speed not in (1, 2):
                 raise Refused("sensor speed must be 1 or 2")
             if wide and (options.levels is None or options.dpi not in widescan.DPIS):
                 raise Refused("a pass at sensor speed 1 is made at 3600 or 7200 lines per inch and not with the vendor's levels")
+            try:  # built before anything is written to the disk or the scanner: a bad combination of options refuses
+                run = (self._wide_class if wide else self._scan_class)(io, None, sleep=self._sleep, clock=self._clock, lamp_on=reg03 == 0x30,
+                                       step_select=options.step_select, levels=options.levels,
+                                       exposure=options.exposure, dpi=options.dpi, after_pass=options.after_pass)
+            except ValueError as e:
+                raise Refused(str(e)) from e
+            run.pass_current = options.motor_current
+            io.join()
+            out.mkdir(parents=True, exist_ok=True)
             raw = out / ("sensor.raw" if wide else "pass.raw")
             line_bytes = widescan.LINE_BYTES if wide else session.LINE_BYTES
             total = of_lines * line_bytes
@@ -414,10 +430,7 @@ class Driver:
                     if self._eject_pressed():
                         raise Cancelled(EJECT_PRESSED)
 
-                run = (self._wide_class if wide else self._scan_class)(io, sink, sleep=self._sleep, clock=self._clock, lamp_on=reg03 == 0x30,
-                                       step_select=options.step_select, levels=options.levels,
-                                       exposure=options.exposure, dpi=options.dpi, after_pass=options.after_pass)
-                run.pass_current = options.motor_current
+                run.sink = sink
                 try:
                     r = run.run()
                 except Aborted as e:

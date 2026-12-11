@@ -36,6 +36,25 @@ class Defects(unittest.TestCase):
         self.assertTrue(mask[60, 60])
 
 
+class MarksFile(unittest.TestCase):
+    class Scan:
+        windows = [None]
+
+        def __init__(self, folder):
+            self.dir = Path(folder)
+
+    def test_no_folder_until_saved_and_damaged_file_kept(self):
+        with tempfile.TemporaryDirectory() as t:
+            marks = dust.Marks(self.Scan(t))
+            self.assertFalse((Path(t) / "dust-marks").exists())
+            marks.save()
+            self.assertEqual(json.loads(marks.file.read_text()), {"frames": {}})
+            marks.file.write_text("{broken")
+            again = dust.Marks(self.Scan(t))
+            self.assertEqual(again.data, {"frames": {}})
+            self.assertEqual((marks.out / "marks.json.bak").read_text(), "{broken")
+
+
 class Samples(unittest.TestCase):
     def collect(self, checked):
         kinds = np.zeros((200, 260), dtype=np.uint8)

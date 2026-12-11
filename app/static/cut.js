@@ -6,12 +6,12 @@
 // In the strip: drag a box by its body to move it (along and across the pass), drag its top or bottom edge to resize it
 // along the pass and its left or right edge to resize it across; a small x or the Delete key removes the selected box;
 // dragging on an empty part adds a box (along the pass as dragged, across as the other boxes have it).
+import { clamp } from "./ring.js";
 const $ = (id) => document.getElementById(id);
 const HIT = 9;  // px either side of a box edge that grab it
 const CLICK = 4;  // px a pointer may wander and still be a click
 let cut = null, strip = null, boxes = [], selected = -1, layer = null, drag = null, starting = false;
 
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const minAlong = () => Math.max(1, Math.floor(cut.dpi / 10));
 const minAcross = () => 100 * Math.max(1, Math.round(cut.pixels / 5184));
 const numbers = () => { const order = boxes.map((b, i) => i).sort((a, b) => boxes[a].x0 - boxes[b].x0); return boxes.map((b, i) => order.indexOf(i) + 1); };  // frame number of each box
@@ -218,7 +218,10 @@ async function start() {
   if (layer || starting) return;
   starting = true;
   try {
-    const [c, scan] = await Promise.all([fetch("/api/cut").then((r) => r.json()), fetch("/api/scan").then((r) => r.json())]);
+    let c, scan;
+    try {
+      [c, scan] = await Promise.all([fetch("/api/cut").then((r) => r.json()), fetch("/api/scan").then((r) => r.json())]);
+    } catch { setTimeout(watch, 1000); return; }
     if (c.error || !scan.strip || !scan.ready) { setTimeout(watch, 1000); return; }
     cut = c; strip = scan.strip;
     layer = document.createElement("div");
