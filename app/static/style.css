@@ -94,7 +94,7 @@ h3 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: u
 .ex-target.idle { opacity: .55; }  /* not .off: that hides a panel */
 .ex-target .row { margin: 4px 0; align-items: center; }
 .ex-target .row[hidden], .ex-target button[hidden] { display: none; }
-.ex-target .row select { flex: 1; min-width: 0; }
+.ex-target .row select { flex: 1; min-width: 0; padding: 3px 2px; }
 .ex-target .folder { flex: 1 1 auto; text-align: left; }
 .ex-target .row button:not(.folder) { flex: none; }
 .ex-target .where { font-size: 11px; color: #8a8a8a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0 0 4px; }
@@ -116,7 +116,6 @@ h3 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: u
 #app:has(#filmstrip.off) { grid-template-rows: minmax(0, 1fr) 0; }
 #app.bare { grid-template-columns: 0 0 minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 0; }
 #app.bare > :not(#editor) { display: none; }
-footer .row { margin: 0; }
 #settings { width: 460px; max-height: 84vh; padding: 0; color: #d2d2d2; background: #2e2e2e; border: 1px solid #1a1a1a; border-radius: 6px; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); user-select: none; }
 #settings::backdrop { background: rgba(0, 0, 0, .45); }
 #settings header { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #2e2e2e; border-bottom: 1px solid #3a3a3a; }
@@ -149,19 +148,26 @@ button[data-icon] { padding: 4px 8px; }
 #app.bw #pack, #app.bw .slider:has(#saturation), #app.bw .field:has(#mode), #app.bw #curve-which { display: none; }
 
 /* the windows of the editor: Scan and Dust (tabs.js) */
-#tabs { height: 30px; display: flex; align-items: stretch; gap: 0; padding: 0 12px; background: #242424; border-bottom: 1px solid #1a1a1a; }
-#tabs button { border: 0; border-radius: 0; background: none; padding: 0 16px; color: #999; font-size: 13px; }
-#tabs button:hover:not(.on) { background: #2e2e2e; }
-#tabs button.on { color: #fff; box-shadow: inset 0 -2px 0 #ed6b21; background: #2e2e2e; }
+/* The bar on top: the name of the program over the panel, then the windows in the order of the work */
+#tabs { height: 30px; display: flex; align-items: stretch; gap: 0; padding: 0 12px 0 0; background: linear-gradient(#2c2c2c, #222); border-bottom: 1px solid #141414; }
+#logo { flex: none; width: 280px; box-sizing: border-box; padding: 0 12px; display: flex; align-items: center; gap: 5px; border-right: 1px solid #141414;
+  font-family: Impact, Haettenschweiler, "Arial Narrow Bold", sans-serif; line-height: 1; white-space: nowrap; user-select: none; cursor: default; }
+#logo .lab { font-size: 13px; letter-spacing: .06em; color: #8f8f8f; margin-right: 2px; }
+#logo b { font-weight: normal; font-size: 19px; letter-spacing: .02em; color: #f2f2f2; }
+#logo i { font-style: normal; font-size: 19px; color: #ed6b21; }
+#tabs button { position: relative; border: 0; border-radius: 0; background: none; padding: 0 18px; color: #a0a0a0; font-size: 13px; font-weight: 500; }
+#tabs button + button::before { content: "\203A"; position: absolute; left: -3px; top: 50%; transform: translateY(-52%); color: #555; font-size: 14px; pointer-events: none; }
+#tabs button:hover:not(.on) { color: #e0e0e0; background: rgba(255, 255, 255, .04); }
+#tabs button.on { color: #fff; box-shadow: inset 0 -2px 0 #ed6b21; background: #333; }
 body:has(#tabs) #app { height: calc(100vh - 30px); }
 #dust-tab { display: block; width: 100%; height: calc(100vh - 30px); border: 0; }
 #dust-tab[hidden] { display: none; }
 body:has(#app.bare) #tabs { display: none; }
 body:has(#tabs) #app.bare { height: 100vh; }
 
-/* Scan and Cut table: the pass fills the window. Scan keeps the scanner, the quality and the calibration in the left
-   column and shows the pass raw, without the frame boxes; the cut table keeps the cutting and the turning, and the
-   frames along the bottom. Edit keeps the corrections. */
+/* Scan and Cut table: the pass fills the window (in Scan scanview.css lays out the column and the pass raw, without
+   the frame boxes); the cut table keeps the cutting and the turning, and the frames along the bottom. Edit keeps the
+   corrections. */
 #app:is(.tab-scan, .tab-cut) { grid-template-columns: 280px minmax(0, 1fr) 0; }
 #app.tab-scan { grid-template-rows: minmax(0, 1fr) 0; }
 #app:is(.tab-scan, .tab-cut) #strip { display: flex !important; justify-content: center; align-items: flex-start; grid-column: 2; grid-row: 1; padding: 16px; overflow: auto; background: #383838; }
@@ -236,17 +242,21 @@ body:has(#tabs) #app.bare { height: 100vh; }
 .q-set .q-num i { font-style: normal; color: #8a8a8a; font-size: 11px; }
 #q-sets > .note { margin-bottom: 2px; }
 #q-sets.waiting .q-set { opacity: .35; pointer-events: none; }
-#sc-frames-go { flex: 1; }
 .field select { min-width: 96px; }
 .row button { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* The Scan tab's panel: the scanner step by step with the quality of the scan (the sensor's fill per frame), or "More" (the calibration) */
+/* The Scan tab's panel, by its side tabs: the scanner step by step with the quality of the scan (the sensor's fill per
+   frame), the scans made before, or the calibration */
 #side-tabs { display: none; margin: 8px 10px 0; }
 #app.tab-scan #side-tabs { display: flex; }
 #side-tabs button { flex: 1; }
 #app.tab-scan:not(.side-calibration) #calibration, #app.tab-scan:not(.side-scans) #scans { display: none !important; }
 #app.tab-scan:is(.side-scans, .side-calibration) :is(#scanner, #quality) { display: none !important; }
-#app.tab-scan #scanner > h2 { display: none; }  /* the side tab says it */
+/* a heading that only repeats the side tab or the tab above says nothing, and folding the one panel shown leaves it empty */
+#app.tab-scan :is(#scanner, #scans, #calibration) > h2, #app.tab-export #export-section > h2 { display: none; }
+#app.tab-scan #scans, #app.tab-scan #calibration { border-bottom: 0; padding-top: 8px; }
+/* Connect once the scanner is ready with a holder in: it says so, quietly; a press reads the scanner again */
+#sc-connect.ready { font-weight: 500; color: #9ad09a; }
 #scanner h3.step { margin-top: 9px; color: #cfcfcf; }
 #sc-where a { color: #ed6b21; text-decoration: none; }
 /* What the scanner does or did last (the message, the activity of a job, the question after Eject): a card over the
@@ -282,7 +292,7 @@ button.primary:hover:not(:disabled), #ex-go:hover:not(:disabled) { background: #
 #sc-options .seg { display: flex; }
 #sc-options .seg button { flex: 1; height: 26px; }
 /* the footer says whether the corrections are saved: of no use where none are made */
-#app:is(.tab-scan, .tab-export) footer { display: none; }
+#app:is(.tab-scan, .tab-cut, .tab-export) footer { display: none; }
 /* the fill of every frame, two to a line */
 #q-sets { display: grid; grid-template-columns: 1fr 1fr; column-gap: 14px; }
 #q-sets > .note { grid-column: 1 / -1; }

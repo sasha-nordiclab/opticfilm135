@@ -151,6 +151,13 @@ function nextStep() {
   const ready = !!snap?.connected && snap?.holder === true;
   const next = !ready ? "sc-connect" : !plan ? "sc-preview" : "sc-frames-go";
   for (const id of ["sc-connect", "sc-preview", "sc-frames-go"]) $(id).classList.toggle("primary", id === next);
+  const connect = $("sc-connect"), word = ready ? "Connected" : "Connect";
+  connect.classList.toggle("ready", ready);
+  if (connect.textContent !== word) {
+    connect.textContent = word;
+    connect.title = ready ? "The scanner is ready with a holder in. Press to read the scanner again"
+      : "Connect: starts the scanner and waits for the holder to be pushed in";
+  }
 }
 function framesNote() {
   nextStep();
@@ -309,6 +316,8 @@ syncOptions();
 
 // ---------- the state ----------
 let seenButton;  // the serial of the last press handled; the first snapshot only sets it
+let msgSince = Date.now();  // when the line of the scanner last changed
+const MSG_SECONDS = 20;  // how long an idle scanner's last line stays over the picture
 function apply(s) {
   const before = snap;
   snap = s;
@@ -333,13 +342,14 @@ function apply(s) {
   // the one line of what went on (or wrong) shares a place of fixed height with the activity of a job (#sc-slot), so
   // nothing below moves when either comes or goes
   const line = s.error ? s.error.text : s.message || "", msg = $("sc-msg");
-  if (msg.textContent !== line) { msg.textContent = line; msg.title = line; }
+  if (msg.textContent !== line) { msg.textContent = line; msg.title = line; msgSince = Date.now(); }
+  const old = !s.error && !busy && Date.now() - msgSince > MSG_SECONDS * 1000;
   msg.className = `text ${s.error ? "err" : "note"}`;
   const p = s.pass;
   if ($("sc-progress").textContent) $("sc-progress").textContent = "";  // what it showed is in the activity block now
   showActivity(s, before);
   askNext(s, before);
-  msg.hidden = !$("sc-activity").hidden || !$("sc-next").hidden;  // the question after Eject takes the message's place
+  msg.hidden = !$("sc-activity").hidden || !$("sc-next").hidden || old;  // the question after Eject takes the message's place
   framesNote();
   if (plan) for (const s of document.querySelectorAll("#sc-frame-list input, #sc-frames-best, #sc-frames-colours")) s.disabled = !!busy || s.dataset.none === "1";
   for (const id of ["connect", "preview", "scan"]) $(`sc-${id}`).disabled = !!busy;

@@ -129,7 +129,8 @@ function drawFrames() {
 }
 function count() {
   const n = scan ? scan.frames.filter((f) => ticked.has(f.number)).length : 0;
-  $("ex-count").textContent = scan ? `${n} of ${scan.frames.length} frames ticked` : "";
+  $("ex-count").textContent = scan ? `${n} of ${scan.frames.length} frames of ${scan.name} ticked` : "";
+  $("ex-count").title = scan ? `The open scan: ${scan.path || scan.name}` : "";
   $("ex-go").disabled = !scan || !n;
   $("ex-all").disabled = $("ex-none").disabled = !scan;
 }

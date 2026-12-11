@@ -159,7 +159,7 @@ MIN_SIZE = (1100, 680)
 def main() -> int:
     httpd, url = serve()
     width, height = window_size()
-    window = webview.create_window(NAME, url, width=width, height=height, min_size=MIN_SIZE, confirm_close=False, menu=menu())
+    window = webview.create_window(f"NordicLab {NAME}", url, width=width, height=height, min_size=MIN_SIZE, confirm_close=False, menu=menu())
     storage = Path.home() / "Library" / "Application Support" / "OptiScan"
     storage.mkdir(parents=True, exist_ok=True)
     if os.environ.get("OPTISCAN_SELFTEST"):
