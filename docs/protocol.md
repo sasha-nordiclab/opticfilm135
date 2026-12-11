@@ -1372,7 +1372,11 @@ Crops at 100 % (600 x 600 pixels, 3600 dpi) of frames 2 and 1, the vendor's
 QuickScan Plus TIFF of 2026-12-08 (`~/Documents/QuickScanPlus_Doc/`, 8 bit)
 beside the two OptiScan scans; all three inverted the same plain way (white
 of each frame from its 99.7th percentile, 0.5 to 99.5 % stretch, gamma 2.2),
-no other processing. The specks are dust on the film, in all three.
+no other processing. The specks are dust on the film, in all three. Both
+OptiScan scans have the strip emulsion up (they match without a mirror, and
+the scan of 2026-12-08 was emulsion up), the vendor picture emulsion down,
+which this scanner does not hold in focus ("The film the other side up"): its
+softness against them is mostly the film's side, not the vendor's program.
 
 ![Frame 2, roof](images/frame-2-vendor-factory-now.jpg)
 
