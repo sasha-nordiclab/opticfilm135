@@ -1330,7 +1330,12 @@ codes 44, 33, 27 (the trace of 2026-12-06: 47, 37, 43). Whole white line
 (The lamp of these sweeps was changed by hand on 2026-12-11: lamp-board trimmer
 R4 turned to its end, white current 25.4 to 31.9 mA, and five blue 3 mm LEDs
 on the empty IR footprints D1, D3, D5, D7, D9; the log is in
-`local/photos/2026-12-11/lamp-measurements.md`.)
+`local/photos/2026-12-11/lamp-measurements.md`. The blue LEDs were taken off
+again the same day: their bodies took about a fifth of the white light and
+made the line uneven. With R4 alone, `sweep --no-holder`
+(`local/captures/sweep-20261211-noblue`) reads open light at gain code 0 and
+the vendor's period 35819, 48048, 41449, 1.231, 1.233, 1.260 times 2026-12-07,
+max/min along the line 1.27, 1.25, 1.25 as with the factory setting. **[hw]**)
 
 ### The sweep on the scanner (2026-12-07)
 
