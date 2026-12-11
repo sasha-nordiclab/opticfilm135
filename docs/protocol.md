@@ -2752,7 +2752,8 @@ whole ramp is scaled with the top, so this is the limit of that steeper ramp too
 150 and 200 % were not run. After the trial the commands and the editor make every fast move in eighth steps at
 100 % (`moves.percent`, `moves.FAST_PERCENT`; the global `--vendor-speed-moves` gives 80 %, and half-step moves stay the
 vendor's recorded tables). Written 2026-12-10, not run on the scanner: only the load's move forward has run above
-80 %, the moves backwards, the long move to a frame and the chip's return after a pass have not.
+80 %, the moves backwards, the long move to a frame and the chip's return after a pass have not. The Mac app did
+not set the speed and made its moves at 80 % until 2026-12-11; since then it makes them at 100 % too.
 
 Two things the first runs showed. The way back from the trial is 1.56 s, not the load's 1.0 s (the trial starts at
 the home sensor, further in), so the trial has its own limits. And the first table upload of a second trial in a

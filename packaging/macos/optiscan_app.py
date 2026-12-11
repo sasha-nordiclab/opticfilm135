@@ -77,6 +77,7 @@ def serve() -> tuple[ThreadingHTTPServer, str]:
     server.SCANS = scanner.SCANS = scans
     server.SETTINGS_FILE, server.DEFAULT_SCANS = SETTINGS, DEFAULT_SCANS
     moves.select = moves.DEFAULT  # fast holder moves in eighth steps, as the commands make them
+    moves.percent = moves.FAST_PERCENT  # and at the commands' top speed (before 2026-12-11 the app's were at the vendor's 80 %)
     server.Handler.station = scanner.Station(scans=scans)
     httpd = ThreadingHTTPServer(("127.0.0.1", free_port()), server.Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
