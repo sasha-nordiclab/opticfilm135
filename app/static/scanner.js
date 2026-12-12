@@ -20,32 +20,23 @@ let snap = null, timer = 0, started = false, seenLast, opened = null;
 const live = { canvas: null, ctx: null, rows: [], shown: 0, width: 121, height: 0, revision: 0, line: null };  // rows: fetched; shown: how many of them are painted
 const tell = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
 
-// ---------- after an Eject: the same film again, or a new strip ----------
-// When the holder comes out (the page's Eject or the scanner's) while the page has frames or a scan of the film, the
-// page asks: the same film keeps the frames of its preview for the next load; a new strip forgets them, the preview
-// and the open scan (the files stay on the disk), and the page starts empty. Not answered: the next load asks for a
-// new preview, as before, and the open scan stays.
-function askNext(s, before) {
-  const box = $("sc-next");
+// ---------- after an Eject: the preview is dropped, the scanned strip stays ----------
+// When the holder comes out the frames of the preview and its picture go (the next step is Preview again); the scan
+// open and the frames scanned so far stay, and the next scans add to them. New strip is the one way to an empty strip.
+function dropPreview(s, before) {
   if (before && before.holder !== false && s.holder === false && !s.busy) {
-    fetch("/api/scan").then((r) => { if (r.status !== 503 || plan) { box.hidden = false; $("sc-msg").hidden = true; } }).catch(() => {});
+    loadPlan();
+    if (!starter) resetLive();
   }
-  if (s.holder === true || s.busy) box.hidden = true;
 }
 async function newStrip() {
-  const { status, data } = await post("/api/scanner/new-strip");
-  if (status !== 200) { $("sc-next").hidden = true; $("sc-msg").hidden = !$("sc-activity").hidden; return; }
+  const { status } = await post("/api/scanner/new-strip");
+  if (status !== 200) { $("sc-msg").hidden = !$("sc-activity").hidden; return; }
   sessionStorage.removeItem("optiscan-frame-picks");
   sessionStorage.setItem("optiscan-tab", "scan");
   location.reload();  // every window anew, with nothing open
 }
 $("sc-new-strip").onclick = newStrip;
-$("sc-next-new").onclick = newStrip;
-$("sc-next-same").onclick = async () => {
-  await post("/api/scanner/same-film");
-  $("sc-next").hidden = true;
-  $("sc-msg").hidden = !$("sc-activity").hidden;
-};
 
 // ---------- where the files of the pass go: the folder of the job running, or of the last one ----------
 function showWhere(s) {
@@ -113,6 +104,20 @@ fetch("/api/scans/folder").then((x) => x.json()).then((f) => {
 }).catch(() => {});
 
 // ---------- the buttons ----------
+const STOPPABLE = ["load", "prepare", "scan", "calibrate"];
+// The button that started the work is its Stop while a pass runs (Preview, or the scan button of the frames).
+let starter = null;
+const stopper = () => (snap?.busy === "scan" ? starter || (snap.pass?.dpi === 300 || !plan ? "sc-preview" : "sc-frames-go") : null);
+const stopNow = () => press("cancel");  // the pass stops, then the holder comes out
+function paintButtons() {
+  const stop = stopper(), pre = $("sc-preview"), go = $("sc-frames-go");
+  for (const [b, word] of [[pre, plan ? "Preview again" : "Preview"], [go, "Scan"]]) {
+    const on = stop === b.id, text = on ? "Stop" : word;
+    b.dataset.title ??= b.title;
+    if (b.textContent !== text) b.textContent = text;
+    b.title = on ? "Stop the pass: the holder comes out. The Stop on the Eject button does the same" : b.dataset.title;
+  }
+}
 const mirror = () => $("sc-side").value === "up";
 async function press(name, body) {
   const { data } = await post(`/api/scanner/${name}`, body);
@@ -122,18 +127,17 @@ async function press(name, body) {
 // Connect does everything up to a loaded holder: the server reads the state of the scanner and runs
 // what can follow (the cold start, then the wait for the holder); from any other state it sends nothing.
 $("sc-connect").onclick = () => { started = true; press("prepare"); };
-$("sc-scan").onclick = () => {
-  resetLive();
-  press("scan", { dpi: +$("sc-dpi").value, exposure: +$("sc-exposure").value, mirror: mirror(), sensor_speed: +$("sc-width").value });
-};
 // A quick look at the strip: the 300 dpi pass with the vendor's exposure (about 20 s). The holder stays inside.
 // Once that pass has found the frames, Preview shows them as the table has them: a quick pass over each ticked
 // frame at its exposure, with the OptiScan passes where ticked. With Alt held it is the first kind again (the
 // frames are found anew).
 $("sc-preview").onclick = (e) => {
+  if (e.detail > 1) return;
+  if (stopper() === "sc-preview") { stopNow(); return; }
+  starter = "sc-preview";
   if (plan && !e.altKey && wanted().some((w) => w.exposure >= 1 && w.exposure <= 8)) { scanFrames(null, true); return; }
   resetLive();
-  press("scan", { dpi: 300, exposure: 1, mirror: mirror(), sensor_speed: 2 });
+  press("scan", { dpi: 300, exposure: 1, mirror: mirror() });  // one row of the sensor
 };
 // ---------- frame by frame: after a preview, an exposure for each frame it found ----------
 // A row per frame: whether it is scanned, its exposure (a number, tenths allowed) and OptiScan: after the pass at
@@ -146,7 +150,7 @@ const wanted = () => frameRows().map((r) => ({
   colours: r.querySelector(".colours").checked,
 }));
 // One orange button, the next thing to do: Connect till the scanner is ready with a holder in, then Preview till the
-// frames are found, then Scan these frames
+// frames are found, then Scan
 function nextStep() {
   const ready = !!snap?.connected && snap?.holder === true;
   const next = !ready ? "sc-connect" : !plan ? "sc-preview" : "sc-frames-go";
@@ -167,7 +171,7 @@ function framesNote() {
   plan.frames.forEach((f, i) => {
     const w = picks[i], row = frameRows()[i];
     const e = Math.round(10 * +row.querySelector(".exp").value) / 10, fits = e >= 1 && e <= 8;
-    const all = fits ? [e, ...(w.colours ? f.sweep.slice(1).filter((x) => x >= 1.3 * e) : [])].reduce((s, x) => s + f.seconds * x + 10, 0) : 0;
+    const all = (ultra() ? 2 : 1) * (fits ? [e, ...(w.colours ? f.sweep.slice(1).filter((x) => x >= 1.3 * e) : [])].reduce((s, x) => s + f.seconds * x + 10, 0) : 0);  // ultra: twice the lines
     row.querySelector(".time").textContent = fits ? `${Math.floor(all / 60)}:${String(Math.round(all % 60)).padStart(2, "0")}` : "–";
     row.querySelector(".one").disabled = !fits || !!snap?.busy;
     row.classList.toggle("out", !w.exposure);
@@ -176,8 +180,19 @@ function framesNote() {
     seconds += all;
     n += 1;
   });
-  $("sc-frames-note").textContent = bad ? "Exposure 1 to 8" : n ? `${n} frame${n > 1 ? "s" : ""}, about ${Math.ceil(seconds / 60)} min` : "No frame chosen";
-  $("sc-frames-go").disabled = bad || !n || !!snap?.busy;
+  const have = new Set(snap?.scanned?.[ultra() ? "7200" : half() ? "1800" : "3600"] || []), again = [];
+  plan.frames.forEach((f, i) => {  // rows chosen for Scan that were scanned already in this strip: the pass replaces them
+    const mark = have.has(f.number) && picks[i].exposure >= 1;
+    frameRows()[i].classList.toggle("scanned", have.has(f.number));
+    frameRows()[i].querySelector(".pick").title = have.has(f.number) ? `Show frame ${f.number}. Scanned in this strip: a new scan replaces it` : `Show frame ${f.number}`;
+    if (mark) again.push(f.number);
+  });
+  const warn = $("sc-replace");
+  warn.hidden = !again.length;
+  warn.textContent = !again.length ? "" : again.length > 1 ? `Frames ${again.join(", ")} are scanned: they will be replaced` : `Frame ${again[0]} is scanned: it will be replaced`;
+  warn.title = "Frames of this strip that were scanned before and are chosen again: the new scan replaces only these, the other frames stay";
+  $("sc-frames-note").textContent = bad ? "Exposure: 1 to 8" : n ? `${n} frame${n > 1 ? "s" : ""}, ~${Math.ceil(seconds / 60)} min` : "None chosen";
+  $("sc-frames-go").disabled = stopper() === "sc-frames-go" ? false : bad || !n || !!snap?.busy;
 }
 // What the person chose for the frames of a preview stays through the reloads of the page (a scan reloads it).
 // A new preview of the same film (as many frames) keeps the ticks and OptiScan, and an exposure set by hand; an
@@ -208,8 +223,9 @@ function emptyTable() {
   const list = $("sc-frame-list");
   list.innerHTML = HEAD + Array.from({ length: 6 }, (_, i) => `<div class="frame-row out empty"><input type="checkbox" class="on" disabled><button class="pick" disabled>${i + 1}</button>`
     + `<input type="number" class="exp" disabled placeholder="–"><label class="os"><input type="checkbox" class="colours" disabled data-none="1"></label><span class="time">–</span><button class="one" disabled>&#9654;</button></div>`).join("");
-  $("sc-frames").querySelector("h3").textContent = "4 · Frame by frame";
-  $("sc-frames-note").textContent = "Preview finds the frames.";
+  $("sc-frames").querySelector("h3").textContent = "Frames";
+  $("sc-frames-note").textContent = "Preview finds the frames";
+  $("sc-replace").hidden = true;
   for (const id of ["sc-frames-go", "sc-frames-best", "sc-frames-colours"]) $(id).disabled = true;
 }
 async function loadPlan() {
@@ -224,7 +240,7 @@ async function loadPlan() {
     row.className = "frame-row";
     row.dataset.n = f.number;
     const more = f.sweep.slice(1);
-    row.innerHTML = `<input type="checkbox" class="on" checked title="Scan frame ${f.number} with Scan these frames">`
+    row.innerHTML = `<input type="checkbox" class="on" checked title="Scan frame ${f.number} with Scan">`
       + `<button class="pick" title="Show frame ${f.number}">${f.number}</button>`
       + `<input type="number" class="exp" min="1" max="8" step="0.1" value="${f.advised}" title="Exposure of frame ${f.number}, 1 to 8, tenths allowed. The preview advises ${f.advised}: the longest its film takes in all three colours (red ${f.limits[0]}, green ${f.limits[1]}, blue ${f.limits[2]})">`
       + `<label class="os" title="OptiScan: after the pass at this exposure, ${more.length ? `pass the frame again at ${more.join(" and ")} for green and blue` : "nothing more: no colour of this frame takes a longer pass"}, and join the passes"><input type="checkbox" class="colours"${more.length ? "" : ' disabled data-none="1"'}></label>`
@@ -238,8 +254,11 @@ async function loadPlan() {
   restorePicks();
   job.done = new Set();  // a new plan: the marks of the job before do not belong to it
   markFrames(null);
-  $("sc-frames").querySelector("h3").textContent = plan.kept ? `4 · Frames (preview ${plan.name.slice(9, 11)}:${plan.name.slice(11, 13)})` : "4 · Frame by frame";
+  const head = $("sc-frames").querySelector("h3"), at = `${plan.name.slice(9, 11)}:${plan.name.slice(11, 13)}`;
+  head.textContent = plan.kept ? `Frames ${at}` : "Frames";  // short: the buttons beside it take most of the panel's width
+  head.title = `${head.dataset.tip || head.title || ""}`.replace(/ The preview of .*$/, "") + (plan.kept ? ` The preview of ${at}.` : "");
   framesNote();
+  paintButtons();
 }
 emptyTable();
 loadPlan();
@@ -259,33 +278,32 @@ function scanFrames(only, preview) {
     picks[i] = { ...picks[i], exposure: Math.round(10 * +frameRows()[i].querySelector(".exp").value) / 10 };
     if (!(picks[i].exposure >= 1 && picks[i].exposure <= 8)) return;
   }
+  starter = preview ? "sc-preview" : "sc-frames-go";
   resetLive();
   if (preview && picks.some((w) => w.exposure && !(w.exposure >= 1 && w.exposure <= 8))) return;
-  press("frames", { name: plan.name, frames: picks, mirror: mirror(), ...(preview ? { preview: true } : {}) });
+  press("frames", { name: plan.name, frames: picks, mirror: mirror(), ...(preview ? { preview: true } : { ultra: ultra(), half: half() }) });
 }
-$("sc-frames-go").onclick = () => scanFrames();
+$("sc-frames-go").onclick = (e) => { if (e.detail > 1) return; if (stopper() === "sc-frames-go") stopNow(); else scanFrames(); };
 window.addEventListener("optiscan:frame", (e) => { 
   const same = document.querySelectorAll("#strip-box .win").length === frameRows().length;  // a scan of some frames only numbers them anew
   for (const r of frameRows()) r.classList.toggle("shown", same && +r.dataset.n === e.detail?.frame);
 });
-$("sc-eject").onclick = () => press(STOPPABLE.includes(snap?.busy) ? "cancel" : "eject");  // during a pass: stop it; the holder then comes out
-const STOPPABLE = ["load", "prepare", "scan", "calibrate"];
+$("sc-eject").onclick = () => (STOPPABLE.includes(snap?.busy) ? stopNow() : press("eject"));  // during a pass: stop it; the holder then comes out
 
-// The person's choices are the defaults from then on: kept with the other choices, put back on load. Below 3600 dpi
-// the page shows exposure 1 and width 5184 without touching what is kept.
-const FIELDS = { dpi: "sc-dpi", exposure: "sc-exposure", width: "sc-width", side: "sc-side" };
+// The person's choices are the defaults from then on: kept with the other choices, put back on load.
+const FIELDS = { dpi: "sc-dpi", side: "sc-side" };
 const kept = { ...pref("scanner", {}) };
+if (kept.width === "half" || kept.width === "ultra") kept.dpi = kept.width === "ultra" ? "7200" : "1800";  // the Sensor choice of before
+delete kept.width;
 for (const [key, id] of Object.entries(FIELDS)) {
   if (kept[key] != null && [...$(id).options].some((o) => o.value === String(kept[key]))) $(id).value = String(kept[key]);
 }
 for (const [key, id] of Object.entries(FIELDS)) {
   $(id).addEventListener("change", () => {
-    if (forced() && (key === "exposure" || key === "width")) return;  // the page set it, not the person
     kept[key] = $(id).value;
     setPref("scanner", { ...kept });
   });
 }
-$("sc-dpi").onchange = syncOptions;
 
 // What the three free buttons on the scanner do (its Eject button always ejects); set in the settings window.
 const BUTTON_DEFAULTS = { positive: "preview", negative: "scan", custom: "none" };
@@ -304,15 +322,11 @@ $("sc-side").onchange = async () => {
   location.reload();
 };
 
-const forced = () => +$("sc-dpi").value < 3600;  // the fast passes run with the vendor's exposure and width
-function syncOptions() {
-  const low = forced();
-  $("sc-exposure").value = low ? "1" : String(kept.exposure ?? "2");
-  $("sc-exposure").disabled = !!snap?.busy || low;
-  $("sc-width").value = low ? "2" : String(kept.width ?? "2");  // the wide pass is for 3600 and 7200 dpi
-  $("sc-width").disabled = !!snap?.busy || low;
-}
-syncOptions();
+// One choice of resolution: Ultra 7200 (both rows of the sensor kept, 7200 along), 3600 (both rows averaged, the
+// normal scan), 1800 (the 3600 scan with its pairs of lines averaged too). Every one reads both rows at 3600 or 7200.
+const ultra = () => $("sc-dpi").value === "7200";
+const half = () => $("sc-dpi").value === "1800";
+$("sc-dpi").addEventListener("change", framesNote);  // the frames scanned at another resolution are not replaced
 
 // ---------- the state ----------
 let seenButton;  // the serial of the last press handled; the first snapshot only sets it
@@ -320,6 +334,7 @@ let msgSince = Date.now();  // when the line of the scanner last changed
 const MSG_SECONDS = 20;  // how long an idle scanner's last line stays over the picture
 function apply(s) {
   const before = snap;
+  if (before?.busy && !s.busy) starter = null;
   snap = s;
   window.dispatchEvent(new CustomEvent("optiscan:snapshot", { detail: s }));
   if (seenLast === undefined) seenLast = s.last_scan;
@@ -348,18 +363,18 @@ function apply(s) {
   const p = s.pass;
   if ($("sc-progress").textContent) $("sc-progress").textContent = "";  // what it showed is in the activity block now
   showActivity(s, before);
-  askNext(s, before);
-  msg.hidden = !$("sc-activity").hidden || !$("sc-next").hidden || old;  // the question after Eject takes the message's place
+  dropPreview(s, before);
+  msg.hidden = !$("sc-activity").hidden || old;
   framesNote();
   if (plan) for (const s of document.querySelectorAll("#sc-frame-list input, #sc-frames-best, #sc-frames-colours")) s.disabled = !!busy || s.dataset.none === "1";
-  for (const id of ["connect", "preview", "scan"]) $(`sc-${id}`).disabled = !!busy;
+  for (const id of ["connect", "preview"]) $(`sc-${id}`).disabled = !!busy && stopper() !== `sc-${id}`;
   // Eject stops what runs and brings the holder out: while a job can be stopped, the button says so
   const stop = STOPPABLE.includes(busy), eject = $("sc-eject");
   eject.disabled = !!busy && !stop;
   if (eject.textContent !== (stop ? "Stop" : "Eject")) eject.textContent = stop ? "Stop" : "Eject";
   nextStep();
-  for (const id of ["sc-dpi", "sc-side", "sc-width"]) $(id).disabled = !!busy;
-  syncOptions();
+  paintButtons();
+  for (const id of ["sc-dpi", "sc-side"]) $(id).disabled = !!busy;
   // The raw rows show while a pass runs, and stay after one that ended with nothing to open (stopped, cancelled); a
   // finished scan is opened, and its strip with the frame boxes takes the place back (the cut table needs them).
   const opening = !busy && before?.busy === "scan" && s.last_scan && s.last_scan !== seenLast && !s.error;  // the page is about to load anew with this scan: the rows stay till then
@@ -367,13 +382,13 @@ function apply(s) {
   else if (!busy && !opening && !inPlace) hideLive();
   placeLine();
   showWhere(s);
-  askNext(s, before);
+  dropPreview(s, before);
   $("sc-new-strip").disabled = !!busy;
   // a button on the scanner: the same as the page's own button, with the options the page shows
   const pressed = s.button?.serial ?? 0;
   if (seenButton !== undefined && pressed !== seenButton && !busy) {
     const action = s.button.name === "eject" ? "eject" : buttonActions()[s.button.name];
-    const b = $({ eject: "sc-eject", preview: "sc-preview", scan: "sc-scan" }[action] || "");
+    const b = $({ eject: "sc-eject", preview: "sc-preview", scan: "sc-frames-go" }[action] || "");
     if (b && !b.disabled) setTimeout(() => b.click());
   }
   seenButton = pressed;
@@ -729,3 +744,4 @@ get("/api/scanner").then(({ data }) => { apply(data); schedule(false); }).catch(
   try { v = localStorage.getItem(SIDE) || v; } catch (e) {}
   set(v);
 }
+$("sc-dpi").addEventListener("change", framesNote);

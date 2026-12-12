@@ -16,6 +16,7 @@ from unittest import mock
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+import dust  # noqa: E402
 import scanner  # noqa: E402
 import server  # noqa: E402
 from optiscan import frames, session  # noqa: E402
@@ -236,6 +237,35 @@ class Served(unittest.TestCase):
         self.assertEqual((code, d["files"]), (200, ["export/jpeg/frame-1.jpg"]))
         code, d = self.j("/api/export", {"format": "instagram", "frames": [1], "folder": str(chosen)})
         self.assertEqual((code, d["files"]), (200, [str(chosen / "my scan-frame-1.jpg")]))  # into the folder itself
+
+    def test_the_export_says_how_far_it_is_and_what_became_of_the_dust(self):
+        self.j("/api/open", {"path": str(self.folder)})
+        self.ready()
+        self.assertEqual(self.j("/api/export"), (200, {"running": False}))  # none is running
+        code, d = self.j("/api/export", {"format": "tiff", "frames": [1]})
+        self.assertEqual(code, 200)
+        self.assertNotIn("dust", d)  # nothing is marked: nothing to say
+        self.assertEqual(self.j("/api/dust/marks/1", {"marks": [{"kind": "dust", "r": 6, "points": [[200, 100]]}]}, method="PUT"), (200, {"kept": 1}))
+        code, shown = self.call("/api/dust/frame/1.jpg")
+        self.assertEqual((code, shown[:2]), (200, b"\xff\xd8"))
+        marks = dust.marks_of(server.Handler.scan)
+        asked = []
+        marks.fill = lambda tile, hidden: (asked.append(self.j("/api/export")), tile * 0.5)[1]  # in place of the model; it asks as the page does
+        with mock.patch.object(dust, "SIDE", 128), mock.patch.object(dust, "INNER", 16):
+            code, d = self.j("/api/export", {"format": "tiff", "frames": [1, 2]})
+            self.assertEqual((code, d["dust"]), (200, {"repaired": [1], "unrepaired": []}))
+            self.assertEqual(asked[0][0], 200)  # while the export runs
+            self.assertEqual({k: asked[0][1].get(k) for k in ("running", "format", "frame", "at", "of")},
+                             {"running": True, "format": "tiff", "frame": 1, "at": 1, "of": 2})
+            self.j("/api/frame/1/settings", {"brightness": 40}, method="PUT")
+            self.assertNotEqual(self.call("/api/dust/frame/1.jpg")[1], shown)  # the page gets the frame as it is developed now
+            marks.fill = None  # and no model: the frame is written all the same, the answer says what is missing
+            with mock.patch.object(dust, "MODEL", self.dir / "no" / "lama_fp32.onnx"), mock.patch.object(dust, "_lama", None):
+                code, d = self.j("/api/export", {"format": "jpeg", "frames": [1]})
+        self.assertEqual((code, d["files"], d["dust"]["repaired"]), (200, ["export/jpeg/frame-1.jpg"], []))
+        self.assertEqual(d["dust"]["unrepaired"][0]["frame"], 1)
+        self.assertIn("no model", d["dust"]["unrepaired"][0]["why"])
+        self.assertEqual(self.j("/api/export"), (200, {"running": False}))
 
     def test_the_export_folder_dialog_and_show(self):
         with mock.patch.object(server.sys, "platform", "linux"):

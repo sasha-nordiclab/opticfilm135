@@ -5,7 +5,8 @@
 Serves 127.0.0.1 only. Scans live in scanner.SCANS (~/Documents/OptiScan, or OPTISCAN_SCANS, or --scans). Needs numpy and Pillow (the system python3 has them).
 Opens pass.raw of the scan, cuts the frames as tools/positive.py does, and
 serves them as balanced densities for the WebGL page in app/static. Writes
-full-size frames on request (POST /api/export).
+full-size frames on request (POST /api/export; GET says how far a running one
+is), with the dust marked in them repaired (app/dust.py).
 
 The scanner is driven from the page through app/scanner.py. Nothing opens USB
 until the person presses Connect (the driver is made then), and every other
@@ -15,6 +16,7 @@ scanner with a simulation that replays that stored pass: no USB at all."""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import mmap
@@ -39,10 +41,12 @@ sys.path.insert(0, str(ROOT))
 from optiscan import frames, session  # noqa: E402
 from optiscan.picture import chain, colour, crop, defects, detail, develop, fill, negative, noise, sharpness, stripes  # noqa: E402
 import dust  # noqa: E402  (app/dust.py)
+import orient  # noqa: E402  (app/orient.py)
 import scanner  # noqa: E402  (app/scanner.py)
 
 STATIC = Path(__file__).resolve().parent / "static"
 STRIP_PIXELS = 43  # every 43rd pixel of the sensor: 120 wide
+TURNS_FILE = "turns.json"  # in the scan's folder: who turned each frame last, "auto" or "hand"
 SKY, SKY_SHARE, SKY_MORE = 0.85, 0.5, 0.4  # the upright guess: sky is above this share of the brightest; a side is the top when this share of it is sky, and this much more than of the side across
 TABLE_FINER = 4    # the picture of the pass on the cutting table: this many times finer than the strip
 FINE_SIDE = 2048   # pixels a side of a full-size part of the density sent to the page
@@ -56,6 +60,32 @@ def jpeg(rgb: np.ndarray, quality: int = 85) -> bytes:
     out = io.BytesIO()
     Image.fromarray(chain.to_bytes(rgb)).save(out, "JPEG", quality=quality)
     return out.getvalue()
+
+
+PREVIEW = 720  # the longest side of the export preview
+
+
+def export_options(source: dict) -> dict:
+    """The options of an export or of its preview, from a JSON body or a query (strings): format, border, fit, margin,
+    margin_colour, with the defaults of an export that asks for nothing. ValueError says what is wrong."""
+    fmt, border = source.get("format", "tiff"), source.get("border", "white")
+    fit, colour_ = source.get("fit"), source.get("margin_colour", "white")
+    if fmt not in ("tiff", "tiff-prophoto", "jpeg", "instagram") or border not in ("white", "black", "crop"):
+        raise ValueError("format: tiff, tiff-prophoto, jpeg or instagram; border: white, black or crop")
+    if fit in ("", None):
+        fit = None
+    elif fit not in ("crop", "pad", "none"):
+        raise ValueError("fit: crop, pad or none")
+    if colour_ not in ("white", "black"):
+        raise ValueError("margin_colour: white or black")
+    try:
+        margin = source.get("margin", 0)
+        margin = 0.0 if margin in ("", None) else float(margin)
+        if isinstance(source.get("margin"), bool) or not 0 <= margin <= 20:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError("margin: a number from 0 to 20 (percent of the picture's shorter side)") from None
+    return {"format": fmt, "border": border, "fit": fit, "margin": margin, "margin_colour": colour_}
 
 
 BODY_LIMIT = 1 << 20  # largest JSON body a request may carry
@@ -186,6 +216,7 @@ class Scan:
         self.export_lock = threading.Lock()
         self.density, self.levels, self.stats, self.windows, self.edits = {}, {}, {}, [], {}
         self.numbers, self.gains = {}, None
+        self._gains_key = (None, None)  # (the gains, their checksum) for frame_key
         self.labels = []  # the number on the film of the frame in each window (film_numbers): what the page and the files show
         self.strip_jpg, self.strip_size = b"", (0, 0)
         self.raw_top = None  # white of the raw table picture (Scan.raw_top_value)
@@ -194,6 +225,10 @@ class Scan:
         self.fill, self.fills, self.sharp, self.sharp_lock = None, {}, {}, threading.Lock()
         self.grain, self.fit_cache, self.detail_lock = {}, {}, threading.Lock()
         self.export_note = ""
+        self.turn_undo: dict = {}  # frame: (turn before, turn after, who turned it before) of the last automatic turn
+        self.export_started, self.export_ends = 0.0, []  # when this export began, and when each of its frames was written
+        self.export_state = {"running": False}  # how far the export is: the page asks while its request is out (GET /api/export)
+        self.export_dust = {"repaired": [], "unrepaired": []}  # of the last export: the frames whose dust was repaired, and those where it could not be
         self.calibration, self.bad_columns, self.ckey = self._calibration()
         self.cut = self._read_cut()
         if self.cut:  # the person's windows: caches of other windows are not used
@@ -686,6 +721,26 @@ class Scan:
     def settings(self, n: int) -> dict:
         return chain.clean(self.edits.get(str(n)))
 
+    def frame_key(self, n: int, s: dict) -> str:
+        """What frame n developed with the settings `s` (cleaned, after look()) depends on, as a short text: another
+        key, another picture. The code that develops, the pass, the streaks and bad columns taken out of it, the side
+        of the film, the cut, the numbers of the strip and the settings; what was kept of a developed frame (the dust
+        page's frame, the patch of a repair) is kept under it."""
+        try:
+            about = (self.dir / "pass.raw").stat()
+            raw = [about.st_mtime_ns, about.st_size]
+        except OSError:  # a scan opened from its cache alone
+            raw = None
+        if self.gains is None:
+            gains = None
+        else:
+            if self._gains_key[0] is not self.gains:
+                self._gains_key = (self.gains, zlib.crc32(np.ascontiguousarray(self.gains).tobytes()))
+            gains = self._gains_key[1]
+        what = [develop.code(), n, bool(self.mirror), [int(v) for v in self.windows[n - 1]], self.dpi, self.width, self.numbers,
+                {k: v for k, v in s.items() if k != "patch"}, raw, gains]
+        return hashlib.sha1(json.dumps(what, sort_keys=True).encode()).hexdigest()[:16]
+
     def put_settings(self, n: int, settings: dict) -> dict:
         s = chain.clean(settings)
         with self.lock:
@@ -767,17 +822,21 @@ class Scan:
         Image.fromarray(develop.to_8bit(words)).resize(size, Image.LANCZOS).save(out, "JPEG", quality=92)
         return out.getvalue()
 
-    def export(self, numbers: list[int], fmt: str = "tiff", border: str = "white", into: Path | None = None) -> list[str] | None:
+    def export(self, numbers: list[int], fmt: str = "tiff", border: str = "white", into: Path | None = None,
+               fit: str | None = None, margin: float = 0, margin_colour: str = "white") -> list[str] | None:
         # "tiff": 16 bit, tagged sRGB; "tiff-prophoto": 16 bit, ProPhoto RGB (same colours, converted last)
         """Writes the frames at full size, with the numbers of the strip and the saved settings, into a folder of
         its own for each format in <scan dir>/export/ (EXPORT_FOLDERS): fmt "tiff" (16 bit), "jpeg" (quality 95,
-        sRGB), "instagram" (see develop.instagram_image). `into`: a folder the person chose instead of <scan dir>/export; the names there
+        sRGB), "instagram" (see develop.instagram_image, which `border`, `fit`, `margin` and `margin_colour` are for). `into`: a folder the person chose instead of <scan dir>/export; the names there
         begin with the name of the scan, so that the frames of two films do not take each other's place. The files
         are named relative to the scan's folder when they are in it, else by their whole path. One export at a time:
         None when another is running."""
         if not self.export_lock.acquire(blocking=False):
             return None
         try:
+            self.export_dust = {"repaired": [], "unrepaired": []}
+            self.export_started, self.export_ends = time.time(), []
+            space = "prophoto" if fmt == "tiff-prophoto" else "srgb"
             folder = into if into is not None else self.dir / "export" / EXPORT_FOLDERS[fmt]
             stem = f"{self.dir.name}-frame" if into is not None else "frame"
             if fmt == "tiff" and develop.tiff_profile("srgb") is None:
@@ -786,51 +845,199 @@ class Scan:
 
             def work(samples, data):
                 files = []
-                for n in numbers:
-                    s = self.look(self.settings(n))
+                for i, n in enumerate(numbers, 1):
+                    s = self.look(self.settings(n))  # read once: an edit made while the frame is written does not part the picture from its key
+                    label = self.labels[n - 1] if n <= len(self.labels) else n  # the number on the film
+                    self.export_state = {"running": True, "format": fmt, "frame": label, "at": i, "of": len(numbers), "what": "developing", "done": 0, "total": 0,
+                                         "file": f"{stem}-{label}.{'tif' if fmt in ('tiff', 'tiff-prophoto') else 'jpg'}", "started": self.export_started}
                     grain = self.grain_level(n, s) if self.needs_grain(s) else None
                     window = self.windows[n - 1]
-                    label = self.labels[n - 1] if n <= len(self.labels) else n  # the number on the film
+                    touch = self._dust(n, s, grain, label, space, data)
                     if fmt in ("tiff", "tiff-prophoto"):
                         path = folder / f"{stem}-{label}.tif"
                         develop.export_frame(data, window, self.dpi, self.mirror, self.gains, self.numbers, n, s, path, grain=grain,
-                                             space="prophoto" if fmt == "tiff-prophoto" else "srgb")
+                                             space=space, touch=touch)
                     else:
                         path = folder / f"{stem}-{label}.jpg"
                         words = develop.developed(data, window, self.dpi, self.mirror, self.gains, self.numbers, n, s, grain)
+                        if touch:  # at 16 bit, before the picture is made smaller or rounded
+                            touch(words)
                         if fmt == "jpeg":
                             develop.save_jpeg(develop.to_8bit(words), path, 95)
                         else:
-                            develop.save_jpeg(develop.instagram_image(words, border), path, 92)
+                            develop.save_jpeg(develop.instagram_image(words, border, fit, margin, margin_colour), path, 92)
                     files.append(str(path.relative_to(self.dir)) if path.is_relative_to(self.dir) else str(path))
+                    self.export_ends.append(time.time())
                 return files
 
             return self.with_pass(work)
         finally:
+            self.export_state = {"running": False}
             self.export_lock.release()
 
+    def export_progress(self) -> dict:
+        """export_state for the page, with the time: "started" (epoch s), "elapsed", "file" (being written) and "eta"
+        (seconds left, from the mean time of the frames of this export already written; None until one is)."""
+        state = dict(self.export_state)
+        if not state.get("running"):
+            return state
+        now, ends = time.time(), list(self.export_ends)
+        state["elapsed"] = round(now - state["started"], 1)
+        state["eta"] = None
+        if ends:
+            mean = (ends[-1] - state["started"]) / len(ends)
+            state["eta"] = round(max(0.0, mean * (state["of"] - len(ends)) - (now - ends[-1])), 1)
+        if state.get("what") == "dust":  # a repair takes far longer than a frame: its own progress says what is left of it
+            done, total = state.get("done") or 0, state.get("total") or 0
+            spent = now - (ends[-1] if ends else state["started"])
+            later = (ends[-1] - state["started"]) / len(ends) * (state["of"] - len(ends) - 1) if ends else 0.0
+            state["eta"] = round(spent * (total - done) / done + max(0.0, later), 1) if done else None
+        return state
+
+    def preview(self, n: int, fmt: str, border: str = "white", fit: str | None = None, margin: float = 0, margin_colour: str = "white") -> tuple[bytes, str | None]:
+        """What the export would write for frame n, as a JPEG whose longest side is at most PREVIEW pixels, made from a
+        reduced render (never the full develop); the other formats give the reduced frame as is. The kept patch of the
+        dust repair is put in when there is one for the frame as it is now, and never made here. Returns the JPEG and
+        what is known of the dust: "repaired", "marks" (marked, no current patch) or None."""
+        d = self.density[n]
+        s = self.look(self.settings(n))
+        rgb = chain.to_bytes(self.render(n, negative.binned(d, max(1, -(-max(d.shape[:2]) // PREVIEW)))))
+        rgb = np.ascontiguousarray(np.rot90(rgb, -s["rotation"] // 90))
+        state = None
+        marks = dust.marks_of(self)
+        if marks.marked(n):
+            state = "marks"
+            p = marks.kept_patch(n, s)
+            if p is not None:
+                W, H = self.final_size(n, s["rotation"])
+                h, w = rgb.shape[:2]
+                rgb[p["rows"].astype(np.int64) * h // H, p["cols"].astype(np.int64) * w // W] = np.round(p["words"] / 257.0).astype(np.uint8)
+                state = "repaired"
+        if fmt == "instagram":
+            out = develop.instagram_image(rgb.astype(np.uint16) * 257, border, fit, margin, margin_colour)
+            h, w = out.shape[:2]
+            if max(h, w) > PREVIEW:
+                f = PREVIEW / max(h, w)
+                out = np.asarray(Image.fromarray(out).resize((max(1, round(w * f)), max(1, round(h * f))), Image.LANCZOS))
+            rgb = out
+        buf = io.BytesIO()
+        Image.fromarray(rgb).save(buf, "JPEG", quality=88)
+        return buf.getvalue(), state
+
+    def _dust(self, n: int, s: dict, grain, label, space: str, data):
+        """What puts the dust repair (app/dust.py) into the developed frame n just before it is written:
+        touch(words) for develop.export_frame; None when nothing is marked in the frame, and then nothing of the
+        repair is loaded. The repair is made once for a frame, its marks and its settings (the Dust page's Repair
+        counts) and laid into every format. Where it cannot be made (no model, the frame cut anew since it was
+        marked) the frame is written without it, and export_dust says why."""
+        try:
+            marks = dust.marks_of(self)
+            if not marks.marked(n):
+                return None
+        except Exception as e:
+            self.export_dust["unrepaired"].append({"frame": label, "why": str(e) or type(e).__name__})
+            return None
+
+        def progress(done, total):  # an export that could be stopped would raise from here
+            self.export_state = {**self.export_state, "what": "dust", "done": done, "total": total}
+
+        def touch(words):
+            # the repair works on sRGB: for a ProPhoto file on the sRGB twin of the frame, made only when there is no patch yet
+            frame = (lambda: words) if space != "prophoto" else (lambda: develop.developed(
+                data, self.windows[n - 1], self.dpi, self.mirror, self.gains, self.numbers, n, s, grain))
+            try:
+                if marks.mend(n, s, words, space, frame, progress):
+                    self.export_dust["repaired"].append(label)
+            except Exception as e:  # whatever goes wrong here, the file is written all the same
+                self.export_dust["unrepaired"].append({"frame": label, "why": str(e) or type(e).__name__})
+
+        return touch
+
     def upright(self, n: int) -> int | None:
-        """A guess at the turn that puts the frame upright, from the sky alone: the side of the positive that is
-        mostly near white, while the side across is not, goes up. None when no side is like that (indoors, no sky,
-        sky on two sides): the turn already set is then left alone. Tried on six frames of one film only."""
+        """The turn that puts frame n upright, or None when it is not sure (the turn already set is then left alone)."""
+        return self.upright_of(n)[0]
+
+    def upright_of(self, n: int) -> tuple[int | None, str, float | None]:
+        """(the turn that puts frame n upright, by what, how sure). With the model (app/orient.py) by "model": from the
+        small positive, the turn is given when its four turned copies agree. Without it by "sky", a guess from the sky
+        alone: the side of the positive that is mostly near white, while the side across is not, goes up; None when no
+        side is like that (indoors, no sky, sky on two sides), and the guess was tried on six frames of one film only."""
         d = self.density[n]
         k = max(1, round(d.shape[1] / 240))
-        v = np.asarray(self.render(n, negative.binned(d, k)), dtype=np.float32).mean(axis=2)
+        rgb = self.render(n, negative.binned(d, k))
+        if orient.available():
+            try:
+                turn, confidence = orient.turn(chain.to_bytes(rgb))
+                return turn, "model", round(confidence, 3)
+            except Exception:  # a model that fails is not a reason to leave the frames as they are: the sky guess
+                pass
+        v = np.asarray(rgb, dtype=np.float32).mean(axis=2)
         sky = v > SKY * max(float(v.max()), 1e-6)
         h, w = sky.shape
         sides = {0: sky[: h // 4].mean(), 180: sky[-(h // 4) :].mean(), 90: sky[:, : w // 4].mean(), 270: sky[:, -(w // 4) :].mean()}  # the turn that brings that side up
         best = max(sides, key=sides.get)
-        return best if sides[best] >= SKY_SHARE and sides[best] - sides[(best + 180) % 360] >= SKY_MORE else None
+        sure = sides[best] >= SKY_SHARE and sides[best] - sides[(best + 180) % 360] >= SKY_MORE
+        return (best if sure else None), "sky", None
 
-    def turn_upright(self) -> dict:
-        """Sets the turn of every frame the guess is sure of; {frame: turn or None}."""
-        out = {}
-        for n in sorted(self.density):
-            turn = self.upright(n)
-            out[n] = turn
-            if turn is not None and turn != self.settings(n)["rotation"]:
-                self.put_settings(n, {**self.settings(n), "rotation": turn})
+    def turned_by(self) -> dict:
+        """Who turned each frame last, {"N": "auto" | "hand"}, from turns.json."""
+        try:
+            kept = json.loads((self.dir / TURNS_FILE).read_text())
+        except (OSError, ValueError):
+            return {}
+        return {str(k): v for k, v in kept.items() if v in ("auto", "hand")} if isinstance(kept, dict) else {}
+
+    def mark_turns(self, marks: dict) -> None:
+        """Records who turned frames last: {frame: "auto" | "hand" | None (forgotten)}."""
+        with self.lock:
+            kept = self.turned_by()
+            for n, who in marks.items():
+                if who is None:
+                    kept.pop(str(n), None)
+                else:
+                    kept[str(n)] = who
+            tmp = self.dir / (TURNS_FILE + ".tmp")
+            tmp.write_text(json.dumps(kept, indent=1))
+            tmp.replace(self.dir / TURNS_FILE)
+
+    def put_frame_settings(self, n: int, settings: dict) -> dict:
+        """put_settings for a request of the page: a change of the turn is a turn by hand, which the automatic turn leaves alone."""
+        before = self.settings(n)["rotation"]
+        out = self.put_settings(n, settings)
+        if out["rotation"] != before:
+            self.mark_turns({n: "hand"})
         return out
+
+    def turn_upright(self, undo: bool = False) -> dict:
+        """Sets the turn of every frame the guess is sure of, but not of a frame turned by hand. Answers {"turns": {frame:
+        the turn, or None when not sure}, "frames": {frame: {"by": "model" | "sky" | "hand", "confidence", "turned": whether
+        the turn changed}}}. With `undo`: puts back the turns as they were before the last automatic turn of this scan
+        (once; a frame turned since is left as it is), answers {"undone": [frames]}."""
+        if undo:
+            before, self.turn_undo = self.turn_undo, {}
+            done = []
+            for n, (old, new, who) in sorted(before.items()):
+                if self.settings(n)["rotation"] == new:
+                    self.put_settings(n, {**self.settings(n), "rotation": old})
+                    self.mark_turns({n: who})
+                    done.append(n)
+            return {"undone": done}
+        out, frames_, undo_, by = {}, {}, {}, self.turned_by()
+        for n in sorted(self.density):
+            now = self.settings(n)["rotation"]
+            if by.get(str(n)) == "hand":
+                out[n], frames_[n] = now, {"by": "hand", "confidence": None, "turned": False}
+                continue
+            turn, how, confidence = self.upright_of(n)
+            out[n] = turn
+            changed = turn is not None and turn != now
+            frames_[n] = {"by": how, "confidence": confidence, "turned": changed}
+            if changed:
+                undo_[n] = (now, turn, by.get(str(n)))
+                self.put_settings(n, {**self.settings(n), "rotation": turn})
+                self.mark_turns({n: "auto"})
+        self.turn_undo = undo_
+        return {"turns": out, "frames": frames_}
 
     def thumb(self, n: int, size: int = 240) -> bytes:
         """The frame from its preview, about `size` pixels wide before the turn (no more than the preview has)."""
@@ -860,6 +1067,62 @@ def scan_label(name: str, lines: int, width: int) -> str:
 
 # The folder of each format of the export beside a scan, in <scan dir>/export/: two formats never write over each other.
 EXPORT_FOLDERS = {"tiff-prophoto": "tiff-prophoto", "tiff": "tiff-srgb", "jpeg": "jpeg", "instagram": "instagram"}
+
+
+def folder_bytes(folder: Path) -> int:
+    """The bytes of the files under `folder`."""
+    total = 0
+    for root, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += (Path(root) / name).stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def exports_inside(folder: Path, scans: Path) -> bool:
+    """Whether exported files lie in the scan's folder: the export/ folder beside the pass holds files, or a folder
+    the person chose for an export (the targets kept in the scans folder's editor.json) is inside it."""
+    folder = folder.resolve()
+    for root, _, names in os.walk(folder / "export"):
+        if names:
+            return True
+    try:
+        targets = json.loads((scans / PREFS_FILE).read_text()).get("export", {}).get("targets", [])
+        chosen = [t["folder"] for t in targets if isinstance(t, dict) and t.get("folder")]
+    except (OSError, ValueError, AttributeError, TypeError):
+        chosen = []
+    for text in chosen:
+        try:
+            Path(text).expanduser().resolve().relative_to(folder)
+            return True
+        except (ValueError, OSError):
+            pass
+    return False
+
+
+def project_info(folder: Path, scans: Path) -> dict:
+    """What the page asks before it offers to delete the scan open in `folder`."""
+    return {"folder": str(folder), "name": folder.name, "bytes": folder_bytes(folder), "exports_inside": exports_inside(folder, scans)}
+
+
+def delete_project(folder: Path | None, confirm, scans: Path, busy) -> tuple[int, dict]:
+    """Removes the scan folder for good (shutil.rmtree): (status, document). Only the scan open, named by `confirm`, in a
+    folder directly inside the scans folder, with the scanner idle, and no exported files inside it."""
+    if folder is None:
+        return 400, {"error": "No scan is open."}
+    if busy:
+        return 409, {"error": "The scanner is busy: delete the project when it is done."}
+    folder = folder.resolve()
+    if confirm != folder.name:
+        return 400, {"error": "The name does not match the scan open."}
+    if folder.parent != scans.resolve() or folder.is_symlink():
+        return 400, {"error": "Only a scan directly inside the scans folder can be deleted."}
+    if exports_inside(folder, scans):
+        return 409, {"error": "Exported files lie inside this scan's folder: move them out first, or keep the project."}
+    shutil.rmtree(folder)
+    return 200, {"deleted": folder.name}
 
 
 def folder_text(path: Path) -> str:
@@ -968,6 +1231,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.raw_crop(query)
         if parts[1:2] == ["dust"]:
             return dust.route(self, method, parts[2:], scan)
+        if parts[1:] == ["project"] and method == "GET":
+            if scan is None:
+                return self.json({"error": "No scan is open."}, 404)
+            return self.json(project_info(scan.dir, SCANS))
+        if parts[1:] == ["project", "delete"] and method == "POST":
+            status, doc = delete_project(scan.dir if scan is not None else None, self.body().get("confirm"), SCANS,
+                                         Handler.station.snapshot().get("busy"))
+            if status == 200:
+                Handler.scan = Handler.early = None
+                Handler.station.new_strip()
+            return self.json(doc, status)
         if parts[1:] == ["prefs"] and method in ("GET", "PUT"):
             return self.prefs(method)
         if parts[1:] == ["scans"] and method == "GET":
@@ -1004,7 +1278,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts[1:2] == ["cut"] and len(parts) <= 3:
             return self.cut_route(method, parts[2:])
         if parts[1:] == ["upright"] and method == "POST":
-            return self.json({"turns": scan.turn_upright()})
+            return self.json(scan.turn_upright(undo=self.body().get("undo") is True))
         if parts[1:] == ["strip.jpg"]:
             return self.send(scan.table_jpg(query.get("look") == "raw") if query.get("size") == "table" else scan.strip_jpg, "image/jpeg")
         if len(parts) == 4 and parts[1] == "frame" and parts[2].isdigit() and int(parts[2]) in scan.density:
@@ -1028,7 +1302,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(scan.thumb(n, qint(query, "size", 240, 60, 4096)), "image/jpeg")
             if what == "settings":
                 if method == "PUT":
-                    return self.json(scan.put_settings(n, self.body()))
+                    return self.json(scan.put_frame_settings(n, self.body()))
                 return self.json(scan.settings(n))
             if what == "detail.jpg":
                 try:
@@ -1059,11 +1333,25 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": "space: srgb, p3 or p3proof"}, 400)
                 rgb = chain.to_bytes(scan.render(n, top * (1 - fy) + bottom * fy, settings, space)).tolist()
                 return self.json({"x": x + 0.5, "y": y + 0.5, "rgb": rgb})
+        if parts[1:] == ["export"] and method == "GET":  # how far the running export is
+            return self.json(scan.export_progress())
+        if parts[1:] == ["export", "preview"] and method == "GET":
+            try:
+                options = export_options(query)
+                n = qint(query, "frame", None, 1, 1 << 30)
+                if n not in scan.density:
+                    raise ValueError("no such frame")
+            except ValueError as e:
+                return self.json({"error": str(e)}, 400)
+            body, state = scan.preview(n, options["format"], options["border"], options["fit"], options["margin"], options["margin_colour"])
+            return self.send(body, "image/jpeg", headers={"X-Dust": state} if state else None)
         if parts[1:] == ["export"] and method == "POST":
             options = self.body()
-            fmt, border = options.get("format", "tiff"), options.get("border", "white")
-            if fmt not in ("tiff", "tiff-prophoto", "jpeg", "instagram") or border not in ("white", "black", "crop"):
-                return self.json({"error": "format: tiff, tiff-prophoto, jpeg or instagram; border: white, black or crop"}, 400)
+            try:
+                opts = export_options(options)
+            except ValueError as e:
+                return self.json({"error": str(e)}, 400)
+            fmt = opts["format"]
             wanted = options.get("frames") or sorted(scan.density)
             wanted = [int(n) for n in wanted]
             if any(n not in scan.density for n in wanted):
@@ -1075,12 +1363,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": f"The export folder is not there: {options['folder']}. Choose another."}, 400)
             started = time.time()
             scan.export_note = ""
-            files = scan.export(wanted, fmt, border, into)
+            files = scan.export(wanted, fmt, opts["border"], into, opts["fit"], opts["margin"], opts["margin_colour"])
             if files is None:
                 return self.json({"error": "an export is running"}, 409)
             out = {"files": files, "seconds": round(time.time() - started, 1)}
             if scan.export_note:
                 out["note"] = scan.export_note
+            if scan.export_dust["repaired"] or scan.export_dust["unrepaired"]:
+                out["dust"] = scan.export_dust
             return self.json(out)
         return self.json({"error": "not found"}, 404)
 
@@ -1103,9 +1393,6 @@ class Handler(BaseHTTPRequestHandler):
             if parts[0] == "cancel":
                 station.cancel()
                 return self.json(station.snapshot(), 202)
-            if parts[0] == "same-film":
-                station.same_film()
-                return self.json(station.snapshot())
             if parts[0] == "new-strip":  # the scan open is put away too: the windows start empty
                 if not station.new_strip():
                     return self.json({"error": "The scanner is busy: try again when it is done."}, 409)
@@ -1468,6 +1755,7 @@ def main(argv=None) -> int:
             return 2
         Handler.scan = scan
         threading.Thread(target=scan.load, daemon=True).start()
+    ThreadingHTTPServer.request_queue_size = 128  # the page asks for ~30 modules at once
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"http://127.0.0.1:{args.port}/", flush=True)
     try:

@@ -8,6 +8,8 @@ what was seen is what is written, only larger."""
 
 from __future__ import annotations
 
+import hashlib
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +20,28 @@ from . import chain, colour, detail, negative
 
 BLOCK = 256   # rows of the picture written at a time
 MARGIN = 48   # rows more on each side of a block: a streak of the sensor drawn from its neighbours looks across them
+DEVELOPED = 1  # of what `developed` gives: raised by hand where code() cannot read the sources and the picture changed
+_code = None
+
+
+def code() -> str:
+    """What stands for the code a frame is developed with, as a short text: another text, and whatever was kept of a
+    developed frame (the editor's dust repair) is made again. DEVELOPED and the sources of this package and of
+    optiscan/frames.py as they are now; in a built app, which has no sources, the program file's size and time."""
+    global _code
+    if _code is None:
+        h = hashlib.sha1(str(DEVELOPED).encode())
+        try:
+            if getattr(sys, "frozen", False):
+                about = Path(sys.executable).stat()
+                h.update(f"{about.st_size} {about.st_mtime_ns}".encode())
+            else:
+                for path in sorted(Path(__file__).parent.glob("*.py")) + [Path(frames.__file__)]:
+                    h.update(path.read_bytes())
+        except OSError:
+            pass
+        _code = h.hexdigest()[:12]
+    return _code
 
 
 def measure(pictures) -> dict:
@@ -92,6 +116,31 @@ def orient(a: np.ndarray, mirror: bool, rotation: int) -> np.ndarray:
     return np.rot90(a, -rotation // 90)
 
 
+def oriented(shape, mirror: bool, rotation: int, r: float, c: float) -> tuple[float, float]:
+    """The point (row r, column c) of the developed frame of `shape` = (rows, columns) before `orient` -> (x, y) of
+    the frame after it. Continuous: pixel i lies from i to i + 1, its centre at i + 0.5."""
+    rows, cols = shape
+    if mirror:
+        r = rows - r
+    return ((c, r), (rows - r, c), (cols - c, rows - r), (r, cols - c))[rotation // 90 % 4]
+
+
+def unoriented(shape, mirror: bool, rotation: int, x: float, y: float) -> tuple[float, float]:
+    """`oriented` backwards: the point (x, y) of the mirrored and turned frame -> (row, column) before `orient`."""
+    rows, cols = shape
+    r, c = ((y, x), (rows - x, y), (rows - y, cols - x), (x, cols - y))[rotation // 90 % 4]
+    return (rows - r if mirror else r), c
+
+
+def reburned(words: np.ndarray, space: str | None) -> np.ndarray:
+    """16-bit sRGB words (..., 3) as `developed` gives them -> the words the burn into `space` gives for the same
+    picture: for "prophoto" the burn to sRGB is taken back (colour.from_srgb) and burned to ProPhoto RGB; for sRGB and
+    None the words as they are. For pixels changed after the burn: the editor's dust repair works on sRGB."""
+    if space != "prophoto":
+        return words
+    return np.round(colour.to_prophoto(colour.from_srgb(np.asarray(words) / 65535.0)) * 65535).astype("<u2")
+
+
 def pre_box(shape, mirror: bool, rotation: int, box):
     """The region (r0, r1, c0, c1) of the developed frame before `orient` that lands in `box`
     = (x0, x1, y0, y1) of the oriented frame; found on index maps that are never made in memory."""
@@ -143,17 +192,21 @@ def developed(data, window, dpi, mirror, gains, numbers, frame_number, settings,
 
 def export_frame(data: np.ndarray, window, dpi: int, mirror: bool, gains: np.ndarray | None, numbers: dict,
                  frame_number: int, settings: dict, path, block: int = BLOCK, grain: dict | None = None,
-                 space: str | None = None) -> tuple[int, int]:
+                 space: str | None = None, touch=None) -> tuple[int, int]:
     """Writes the frame at full size as a 16-bit TIFF: the window cut as the
     previews are (`negative.window`, streaks taken out, nothing binned),
     developed with the stored numbers and the settings of the frame, turned by
     settings["rotation"]. Done a block of rows at a time. Returns (width, height).
     `space`: None, an untagged TIFF of sRGB values (as it always was); "srgb": the same, tagged with
     the sRGB profile; "prophoto": converted to ProPhoto RGB (float, at the very end) and tagged.
-    Without Pillow (the profile of sRGB) "srgb" writes untagged."""
+    Without Pillow (the profile of sRGB) "srgb" writes untagged.
+    `touch(words)`: called with the whole frame, 16 bit, mirrored and turned, just before it is written; it may
+    change it in place (the editor's dust repair)."""
     icc = tiff_profile(space)
     if detail.active(chain.clean(settings)):  # filtered as one piece (see render_float)
         words = developed(data, window, dpi, mirror, gains, numbers, frame_number, settings, grain, block, space)
+        if touch:
+            touch(words)
         height, width = words.shape[:2]
         tiff.write(Path(path), width, height, (np.ascontiguousarray(row).tobytes() for row in words), pitch_dpi(dpi, data.shape[1]), None, icc)
         return width, height
@@ -176,6 +229,8 @@ def export_frame(data: np.ndarray, window, dpi: int, mirror: bool, gains: np.nda
     if mirror:
         out = out[::-1]
     out = np.rot90(out, -chain.clean(settings)["rotation"] // 90)
+    if touch:
+        touch(out)
     height, width = out.shape[:2]
     tiff.write(Path(path), width, height, (np.ascontiguousarray(row).tobytes() for row in out), pitch_dpi(dpi, data.shape[1]), None, icc)
     return width, height
@@ -202,28 +257,79 @@ def save_jpeg(rgb8: np.ndarray, path, quality: int) -> int:
     return Path(path).stat().st_size
 
 
-def instagram_image(words: np.ndarray, border: str = "white") -> np.ndarray:
-    """A 16-bit frame (H, W, 3) -> 8-bit for a post: 1080 wide; taller than 4:5, the height is 1350
-    and the sides are padded with white or black ("white", "black") or the top and bottom are
-    cut ("crop"), 1080 x 1350. The reduction is done in float (Lanczos), a light unsharp on
-    luminance follows, and only then the rounding to 8 bits."""
+def _scaled(words: np.ndarray, size: tuple) -> np.ndarray:
+    """A 16-bit frame (H, W, 3) made `size` = (columns, rows) pixels, 8-bit: the reduction is done in float
+    (Lanczos), a light unsharp on luminance follows, and only then the rounding to 8 bits."""
     from PIL import Image
-    if border not in ("white", "black", "crop"):
-        raise ValueError("border: white, black or crop")
-    h, w = words.shape[:2]
-    tall = h * INSTAGRAM[0] > INSTAGRAM[1] * w
-    size = (round(w * INSTAGRAM[1] / h), INSTAGRAM[1]) if tall and border != "crop" else (INSTAGRAM[0], round(h * INSTAGRAM[0] / w))
     f = words.astype(np.float32) / 65535.0
     small = np.stack([np.asarray(Image.fromarray(np.ascontiguousarray(f[..., c]), "F").resize(size, Image.LANCZOS)) for c in range(3)], axis=-1)
     y = small @ detail.LUMA
     small = np.clip(small + (SHARPEN_AMOUNT * (y - detail.gaussian(y, SHARPEN_RADIUS)))[..., None], 0.0, 1.0)
-    out = np.round(small * 255.0).astype(np.uint8)
-    if tall and border == "crop":
-        top = (out.shape[0] - INSTAGRAM[1]) // 2
-        return out[top : top + INSTAGRAM[1]]
-    if tall:
-        canvas = np.full((INSTAGRAM[1], INSTAGRAM[0], 3), 255 if border == "white" else 0, dtype=np.uint8)
-        left = (INSTAGRAM[0] - out.shape[1]) // 2
-        canvas[:, left : left + out.shape[1]] = out
+    return np.round(small * 255.0).astype(np.uint8)
+
+
+def instagram_image(words: np.ndarray, border: str = "white", fit: str | None = None, margin: float = 0, margin_colour: str = "white") -> np.ndarray:
+    """A 16-bit frame (H, W, 3) -> 8-bit for a post: 1080 wide; taller than 4:5, the height is 1350
+    and the sides are padded with white or black ("white", "black") or the top and bottom are
+    cut ("crop"), 1080 x 1350.
+    `fit` says what is done with a frame that does not fit 4:5: "crop" or "pad" (the colour of `border`), what
+    `border` "crop" and "white"/"black" do alone (None: that); "none" keeps the whole frame, only made smaller to
+    lie inside 1080 x 1350, with no padding. `margin`: 0..20, percent of the picture's shorter side, a border of
+    `margin_colour` ("white", "black") on all four sides. With "crop" and "pad" the canvas keeps its size and the
+    picture is made smaller inside the margin; with "none" the canvas is the picture and the margin."""
+    if border not in ("white", "black", "crop"):
+        raise ValueError("border: white, black or crop")
+    fit = fit or ("crop" if border == "crop" else "pad")
+    if fit not in ("crop", "pad", "none"):
+        raise ValueError("fit: crop, pad or none")
+    if margin_colour not in ("white", "black"):
+        raise ValueError("margin_colour: white or black")
+    if not 0 <= margin <= 20:
+        raise ValueError("margin: 0 to 20 percent")
+    k = margin / 100.0
+    h, w = words.shape[:2]
+    if fit == "none":
+        s = min(1.0, INSTAGRAM[0] / (w + 2 * k * min(w, h)), INSTAGRAM[1] / (h + 2 * k * min(w, h)))
+        pw, ph = max(1, int(w * s)), max(1, int(h * s))
+        m = int(k * min(pw, ph))
+        out = _scaled(words, (pw, ph))
+        if not m:
+            return out
+        canvas = np.full((ph + 2 * m, pw + 2 * m, 3), 255 if margin_colour == "white" else 0, dtype=np.uint8)
+        canvas[m : m + ph, m : m + pw] = out
         return canvas
-    return out
+    tall = h * INSTAGRAM[0] > INSTAGRAM[1] * w
+    if not margin:
+        size = (round(w * INSTAGRAM[1] / h), INSTAGRAM[1]) if tall and fit != "crop" else (INSTAGRAM[0], round(h * INSTAGRAM[0] / w))
+        out = _scaled(words, size)
+        if tall and fit == "crop":
+            top = (out.shape[0] - INSTAGRAM[1]) // 2
+            return out[top : top + INSTAGRAM[1]]
+        if tall:
+            canvas = np.full((INSTAGRAM[1], INSTAGRAM[0], 3), 0 if border == "black" else 255, dtype=np.uint8)
+            left = (INSTAGRAM[0] - out.shape[1]) // 2
+            canvas[:, left : left + out.shape[1]] = out
+            return canvas
+        return out
+    ground = 255 if margin_colour == "white" else 0
+    if not tall:  # the width is 1080 and the height is the picture's: the margin goes round it
+        m = int(k * min(INSTAGRAM[0], round(h * INSTAGRAM[0] / w)))
+        iw = INSTAGRAM[0] - 2 * m
+        ih = max(1, round(iw * h / w))
+        canvas = np.full((ih + 2 * m, INSTAGRAM[0], 3), ground, dtype=np.uint8)
+        canvas[m : m + ih, m : m + iw] = _scaled(words, (iw, ih))
+        return canvas
+    m = int(k * INSTAGRAM[0])
+    iw, ih = INSTAGRAM[0] - 2 * m, INSTAGRAM[1] - 2 * m
+    canvas = np.full((INSTAGRAM[1], INSTAGRAM[0], 3), ground, dtype=np.uint8)
+    if fit == "pad":
+        s = min(iw / w, ih / h)
+        out = _scaled(words, (max(1, min(iw, round(w * s))), max(1, min(ih, round(h * s)))))
+    else:
+        s = max(iw / w, ih / h)
+        out = _scaled(words, (max(iw, round(w * s)), max(ih, round(h * s))))
+        top, left = (out.shape[0] - ih) // 2, (out.shape[1] - iw) // 2
+        out = out[top : top + ih, left : left + iw]
+    top, left = (ih - out.shape[0]) // 2, (iw - out.shape[1]) // 2
+    canvas[m + top : m + top + out.shape[0], m + left : m + left + out.shape[1]] = out
+    return canvas

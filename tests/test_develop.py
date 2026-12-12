@@ -6,6 +6,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from optiscan import frames
 
@@ -215,6 +216,77 @@ class Develop(unittest.TestCase):
         develop.export_frame(self.data, WINDOW, 3600, True, None, self.numbers, 1, chain.clean(None), path, block=50)
         plain, _ = self.export()
         self.assertTrue(np.array_equal(read_tiff(path), plain[::-1]))
+
+
+@unittest.skipIf(np is None, "numpy is not installed")
+class Touched(unittest.TestCase):
+    """What the editor's dust repair stands on: points that follow the turn of a frame, the burn of sRGB words into
+    another space, and the whole frame handed over just before it is written."""
+
+    def setUp(self):
+        self.data = made_up(smooth=False)
+        self.numbers = develop.measure([negative.window(self.data, *WINDOW)])
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        profile = develop.srgb_profile()  # made anew it carries the second it was made in: one for the files that are compared
+        p = mock.patch.object(develop, "srgb_profile", mock.Mock(return_value=profile))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_points_follow_orient_both_ways(self):
+        shape = (5, 7)
+        rows = np.broadcast_to(np.arange(5)[:, None], shape)
+        cols = np.broadcast_to(np.arange(7)[None, :], shape)
+        for mirror in (False, True):
+            for rotation in (0, 90, 180, 270):
+                r, c = develop.orient(rows, mirror, rotation), develop.orient(cols, mirror, rotation)
+                for y in range(r.shape[0]):
+                    for x in range(r.shape[1]):  # the centre of pixel (x, y) of the turned frame
+                        at = develop.unoriented(shape, mirror, rotation, x + 0.5, y + 0.5)
+                        self.assertEqual((at[0] - 0.5, at[1] - 0.5), (r[y, x], c[y, x]), (mirror, rotation, x, y))
+                        self.assertEqual(develop.oriented(shape, mirror, rotation, *at), (x + 0.5, y + 0.5))
+
+    def test_reburned_is_the_other_burn_of_the_same_frame(self):
+        s = chain.clean({"brightness": 5, "saturation": 1.4})
+        srgb = develop.developed(self.data, WINDOW, 3600, True, None, self.numbers, 1, s)
+        pro = develop.developed(self.data, WINDOW, 3600, True, None, self.numbers, 1, s, space="prophoto")
+        self.assertIs(develop.reburned(srgb, None), srgb)
+        self.assertIs(develop.reburned(srgb, "srgb"), srgb)
+        got = develop.reburned(srgb, "prophoto")
+        self.assertEqual((got.dtype, got.shape), (pro.dtype, pro.shape))
+        off = np.abs(got.astype(np.int32) - pro.astype(np.int32))
+        self.assertLessEqual(float(np.median(off)), 2)
+        self.assertLess(int(off.max()), 600)  # the few pixels beyond the limits of colour.expand
+        self.assertLess(float((off > 66).mean()), 0.01)
+        self.assertGreater(int(np.abs(srgb.astype(np.int32) - pro.astype(np.int32)).max()), 2000)  # the two burns do differ
+
+    def test_touch_gets_the_frame_as_it_is_written(self):
+        for settings in ({"rotation": 90}, {"rotation": 90, "sharpen": 40}):  # written in blocks, and filtered as one piece
+            s = chain.clean(settings)
+            seen = []
+
+            def touch(words):
+                seen.append((words.shape, words.dtype.str, words[3, 5].copy()))
+                words[np.array([3, 4]), np.array([5, 6])] = np.array([[1, 2, 3], [4, 5, 6]], dtype="<u2")
+
+            plain, touched, again = (Path(self.tmp.name) / name for name in ("plain.tif", "touched.tif", "again.tif"))
+            develop.export_frame(self.data, WINDOW, 3600, True, None, self.numbers, 1, s, plain, space="srgb")
+            develop.export_frame(self.data, WINDOW, 3600, True, None, self.numbers, 1, s, touched, space="srgb", touch=touch)
+            develop.export_frame(self.data, WINDOW, 3600, True, None, self.numbers, 1, s, again, space="srgb", touch=None)
+            was, now = read_tiff(plain), read_tiff(touched)
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(seen[0][:2], (was.shape, "<u2"))  # mirrored and turned already
+            self.assertTrue(np.array_equal(seen[0][2], was[3, 5]))
+            self.assertEqual((now[3, 5].tolist(), now[4, 6].tolist()), ([1, 2, 3], [4, 5, 6]))
+            now = now.copy()
+            now[3, 5], now[4, 6] = was[3, 5], was[4, 6]
+            self.assertTrue(np.array_equal(now, was))  # nothing else moved
+            self.assertEqual(again.read_bytes(), plain.read_bytes())
+            self.assertTrue(np.array_equal(was, develop.developed(self.data, WINDOW, 3600, True, None, self.numbers, 1, s)))
+
+    def test_code_is_a_short_text_that_stays(self):
+        self.assertEqual(develop.code(), develop.code())
+        self.assertEqual(len(develop.code()), 12)
 
 
 if __name__ == "__main__":

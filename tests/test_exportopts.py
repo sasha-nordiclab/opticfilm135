@@ -1,0 +1,201 @@
+"""The options of the Instagram export (fit, margin), the preview of an export and the progress of an export with its time
+(app/server.py, optiscan/picture/develop.py), on the made-up pass of tests/test_dustexport.py."""
+
+import io
+import json
+import sys
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "app"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import server  # noqa: E402
+from optiscan.picture import detail, develop  # noqa: E402
+from test_dustexport import Bed, MARK  # noqa: E402
+
+
+def old_instagram_image(words, border="white"):
+    """The function as it was before fit and margin: what old requests must still give."""
+    h, w = words.shape[:2]
+    tall = h * 1080 > 1350 * w
+    size = (round(w * 1350 / h), 1350) if tall and border != "crop" else (1080, round(h * 1080 / w))
+    f = words.astype(np.float32) / 65535.0
+    small = np.stack([np.asarray(Image.fromarray(np.ascontiguousarray(f[..., c]), "F").resize(size, Image.LANCZOS)) for c in range(3)], axis=-1)
+    y = small @ detail.LUMA
+    small = np.clip(small + (develop.SHARPEN_AMOUNT * (y - detail.gaussian(y, develop.SHARPEN_RADIUS)))[..., None], 0.0, 1.0)
+    out = np.round(small * 255.0).astype(np.uint8)
+    if tall and border == "crop":
+        top = (out.shape[0] - 1350) // 2
+        return out[top : top + 1350]
+    if tall:
+        canvas = np.full((1350, 1080, 3), 255 if border == "white" else 0, dtype=np.uint8)
+        left = (1080 - out.shape[1]) // 2
+        canvas[:, left : left + out.shape[1]] = out
+        return canvas
+    return out
+
+
+def grey(h, w):
+    """A frame of mid grey with a gentle slope, 16 bit, so that it is told from white and from black."""
+    ramp = np.linspace(26000, 40000, w, dtype=np.float32)[None, :, None]
+    return np.broadcast_to(ramp, (h, w, 3)).astype("<u2").copy()
+
+
+class Options(unittest.TestCase):
+    FRAMES = {"landscape": grey(300, 450), "portrait": grey(500, 330), "tall": grey(700, 300), "wide": grey(200, 600)}
+
+    def test_old_requests_give_the_same_pictures(self):
+        for name, words in self.FRAMES.items():
+            for border in ("white", "black", "crop"):
+                same = np.array_equal(develop.instagram_image(words, border), old_instagram_image(words, border))
+                self.assertTrue(same, (name, border))
+                fit = {"crop": "crop"}.get(border, "pad")
+                self.assertTrue(np.array_equal(develop.instagram_image(words, border, fit), old_instagram_image(words, border)), (name, border, fit))
+
+    def test_none_keeps_the_whole_frame_and_adds_nothing(self):
+        for name, words in self.FRAMES.items():
+            out = develop.instagram_image(words, "white", "none")
+            h, w = words.shape[:2]
+            self.assertLessEqual(out.shape[1], 1080)
+            self.assertLessEqual(out.shape[0], 1350)
+            self.assertAlmostEqual(out.shape[1] / out.shape[0], w / h, delta=0.01, msg=name)
+            self.assertLess(abs(int(out[0, 0, 0]) - 255), 255)  # no white or black bar at the edge
+            self.assertTrue(((out[:, 0] > 60) & (out[:, 0] < 240)).all(), name)
+
+    def test_the_margin_is_on_all_four_sides(self):
+        for name in ("landscape", "portrait"):
+            words = self.FRAMES[name]
+            for fit in ("crop", "pad", "none"):
+                for colour, value in (("white", 255), ("black", 0)):
+                    out = develop.instagram_image(words, "white", fit, 10, colour)
+                    for side in (out[:4], out[-4:], out[:, :4], out[:, -4:]):
+                        self.assertTrue((side == value).all(), (name, fit, colour))
+                    centre = out[out.shape[0] // 2, out.shape[1] // 2]
+                    self.assertTrue(((centre > 60) & (centre < 240)).all(), (name, fit, colour))
+                    # the margin is a tenth of the shorter side of the picture: the picture starts well in from every edge
+                    inside = np.argwhere(np.abs(out[..., 0].astype(int) - value) > 20)
+                    (top, left), (bottom, right) = inside.min(axis=0), inside.max(axis=0)
+                    for gap in (top, left, out.shape[0] - 1 - bottom, out.shape[1] - 1 - right):
+                        self.assertGreater(gap, 0.05 * min(out.shape[:2]), (name, fit, colour))
+
+    def test_nothing_is_larger_than_a_post(self):
+        for words in self.FRAMES.values():
+            for fit in ("crop", "pad", "none"):
+                for margin in (0, 5, 20):
+                    out = develop.instagram_image(words, "white", fit, margin, "black")
+                    self.assertLessEqual(out.shape[1], 1080)
+                    self.assertLessEqual(out.shape[0], 1350)
+                    if fit != "none":
+                        self.assertEqual(out.shape[1], 1080)
+
+    def test_bad_values_are_refused(self):
+        words = self.FRAMES["landscape"]
+        for kw in ({"fit": "stretch"}, {"margin": -1}, {"margin": 21}, {"margin_colour": "red"}):
+            with self.assertRaises(ValueError):
+                develop.instagram_image(words, "white", **{"margin": 0, **kw})
+        for query in ({"fit": "x"}, {"margin": "21"}, {"margin": "abc"}, {"margin": "nan"}, {"margin_colour": "grey"}, {"border": "red"}, {"format": "png"}):
+            with self.assertRaises(ValueError, msg=query):
+                server.export_options(query)
+        self.assertEqual(server.export_options({"margin": "7.5", "fit": "none"})["margin"], 7.5)
+
+
+class Served(Bed):
+    def setUp(self):
+        super().setUp()
+        server.Handler.scan = self.scan
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+        self.addCleanup(self.http.server_close)
+        self.addCleanup(self.http.shutdown)
+        self.addCleanup(setattr, server.Handler, "scan", None)
+
+    def call(self, path, body=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.http.server_address[1]}{path}", method="GET" if body is None else "POST",
+                                     data=None if body is None else json.dumps(body).encode())
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, r.read(), r.headers
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers
+
+    def test_an_old_request_writes_the_file_it_always_did(self):
+        for border in ("white", "black", "crop"):
+            status, body, _ = self.call("/api/export", {"frames": [1], "format": "instagram", "border": border})
+            self.assertEqual(status, 200)
+            old = np.asarray(Image.open(self.folder / json.loads(body)["files"][0]).convert("RGB"))
+            self.scan.export([1], "instagram", border, None, fit="crop" if border == "crop" else "pad")
+            self.assertTrue(np.array_equal(old, np.asarray(Image.open(self.folder / "export" / "instagram" / "frame-1.jpg").convert("RGB"))))
+
+    def test_the_new_options_reach_the_file_and_bad_ones_are_a_400(self):
+        status, body, _ = self.call("/api/export", {"frames": [1], "format": "instagram", "fit": "none", "margin": 10, "margin_colour": "black"})
+        self.assertEqual(status, 200)
+        img = np.asarray(Image.open(self.folder / json.loads(body)["files"][0]).convert("RGB"))
+        self.assertTrue((img[:3] < 20).all() and (img[:, :3] < 20).all() and (img[-3:] < 20).all() and (img[:, -3:] < 20).all())
+        for bad in ({"fit": "x"}, {"margin": 30}, {"margin": "wide"}, {"margin_colour": "pink"}):
+            status, body, _ = self.call("/api/export", {"frames": [1], "format": "instagram", **bad})
+            self.assertEqual(status, 400, bad)
+            self.assertTrue(json.loads(body)["error"])
+        for query in ("frame=1&format=instagram&margin=99", "frame=1&format=instagram&fit=x", "frame=99&format=instagram", "frame=abc"):
+            self.assertEqual(self.call("/api/export/preview?" + query)[0], 400, query)
+
+    def test_the_preview_is_a_small_jpeg_with_the_proportions_of_the_export(self):
+        for query in ("", "&fit=none&margin=8&margin_colour=black", "&fit=crop&border=crop&margin=5", "&border=black"):
+            status, body, headers = self.call(f"/api/export/preview?frame=1&format=instagram{query}")
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["Content-Type"], "image/jpeg")
+            img = Image.open(io.BytesIO(body))
+            self.assertEqual(img.format, "JPEG")
+            self.assertLessEqual(max(img.size), 720)
+            opts = server.export_options({k: v for k, v in (p.split("=") for p in query.split("&") if p)})
+            self.scan.export([1], "instagram", opts["border"], None, opts["fit"], opts["margin"], opts["margin_colour"])
+            with Image.open(self.folder / "export" / "instagram" / "frame-1.jpg") as real:
+                self.assertAlmostEqual(img.size[0] / img.size[1], real.size[0] / real.size[1], delta=0.02, msg=query)
+            self.assertNotIn("X-Dust", headers)
+        status, body, _ = self.call("/api/export/preview?frame=1&format=jpeg")
+        self.assertLessEqual(max(Image.open(io.BytesIO(body)).size), 720)
+
+    def test_the_preview_shows_the_kept_patch_and_never_makes_one(self):
+        self.marks.put(1, {"marks": [MARK]})
+        before = self.calls
+        status, plain, headers = self.call("/api/export/preview?frame=1&format=jpeg")
+        self.assertEqual((status, headers["X-Dust"], self.calls), (200, "marks", before))
+        self.export("tiff")  # makes the patch
+        made = self.calls
+        status, mended, headers = self.call("/api/export/preview?frame=1&format=jpeg")
+        self.assertEqual((status, headers["X-Dust"], self.calls), (200, "repaired", made))
+        self.assertNotEqual(plain, mended)
+        self.assertEqual(self.call("/api/export/preview?frame=2&format=jpeg")[2].get("X-Dust"), None)
+
+    def test_the_state_says_when_it_began_how_long_it_has_gone_on_and_what_is_left(self):
+        seen = []
+        real = server.Scan._dust
+
+        def watch(scan, n, *a, **k):
+            seen.append(scan.export_progress())
+            return real(scan, n, *a, **k)
+
+        with mock.patch.object(server.Scan, "_dust", watch):
+            self.scan.export([1, 2], "jpeg")
+        first, second = seen
+        for state in seen:
+            self.assertTrue({"running", "format", "frame", "at", "of", "what", "done", "total", "started", "elapsed", "file", "eta"} <= set(state))
+        self.assertEqual((first["file"], second["file"]), ("frame-1.jpg", "frame-2.jpg"))
+        self.assertIsNone(first["eta"])
+        self.assertGreaterEqual(second["eta"], 0)
+        self.assertGreater(second["started"], 1e9)
+        self.assertGreaterEqual(second["elapsed"], 0)
+        status, body, _ = self.call("/api/export")
+        self.assertEqual(json.loads(body), {"running": False})
+
+
+if __name__ == "__main__":
+    unittest.main()

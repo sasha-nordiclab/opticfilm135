@@ -58,8 +58,9 @@ window.addEventListener("keyup", (e) => {
 document.addEventListener("click", (e) => { if (e.detail > 0) e.target.closest?.("button")?.blur(); });
 
 // ---------- panels: what is shown ----------
-const PANELS = [["scans", "Scans"], ["scanner", "Scanner"], ["quality", "Scan quality"], ["calibration", "Calibration"], ["frames-cut", "Cut table"], ["frame-section", "Frame"],
-  ["detail-section", "Detail"], ["steps-section", "Correction steps"], ["view-section", "View"], ["strip", "Pass strip"], ["filmstrip", "Frame strip"],
+// ["scans", "Scans"] is left out since 2026-12-11: opening other scans is put away.
+const PANELS = [["scanner", "Scanner"], ["quality", "Scan quality"], ["sc-frames", "Frames"], ["calibration", "Calibration"], ["frames-cut", "Cut table"], ["frame-section", "Frame"],
+  ["detail-section", "Detail"], ["steps-section", "Correction steps"], ["strip", "Pass strip"], ["filmstrip", "Frame strip"],
   ["navigator", "Navigator"], ["viewbar", "View buttons"], ["status", "Status line"]];
 function applyPanels() {
   const hidden = pref("hidden", []);
@@ -146,6 +147,7 @@ function drawPanels() {
 function showPage(name) {
   document.querySelectorAll("#set-tabs button").forEach((b) => b.classList.toggle("on", b.dataset.v === name));
   document.querySelectorAll("#settings .set-page").forEach((p) => { p.hidden = p.id !== `set-${name}`; });
+  if (name === "general") drawFolder();  // the path is cut to the width of the page, known once it is shown
 }
 document.querySelectorAll("#set-tabs button").forEach((b) => (b.onclick = () => showPage(b.dataset.v)));
 
@@ -162,6 +164,37 @@ async function chooseScans(body) {
   sessionStorage.setItem("optiscan-tab", "scan");
   location.reload();  // the list of scans and the page's choices come from the new folder
 }
+// The scans folder row of General: the path, cut in the middle where it does not fit (the whole path in the title), and the
+// buttons that change or show it. Default goes back to the folder the program starts with (DEFAULT_SCANS of server.py).
+function middleOf(text, el) {
+  const cs = getComputedStyle(el), c = document.createElement("canvas").getContext("2d");
+  c.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+  const room = el.clientWidth - 2;
+  if (room <= 0 || c.measureText(text).width <= room) return text;
+  const cut = (keep) => { const tail = Math.ceil(keep * 0.6); return `${text.slice(0, keep - tail)}…${text.slice(text.length - tail)}`; };
+  let lo = 0, hi = text.length;
+  while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (c.measureText(cut(mid)).width <= room) lo = mid; else hi = mid - 1; }
+  return cut(lo);
+}
+let folderInfo = null;
+function drawFolder() {
+  const f = folderInfo, row = $("set-folder");
+  if (!f) return;
+  row.textContent = middleOf(f.path, row);
+  row.title = `${f.full || f.path}${f.problem ? ` (cannot list the scans: ${f.problem})` : ""}`;
+  $("set-folder-default").disabled = !f.default || f.path === f.default;
+  $("set-folder-default").title = !f.default ? "This program has no folder of its own to go back to" : f.path === f.default ? `The scans are kept in the default folder, ${f.default}` : `Go back to the folder the program starts with, ${f.default}`;
+  $("set-folder-show").hidden = !f.reveal;
+}
+async function loadFolder() {
+  try { folderInfo = await fetch("/api/scans/folder").then((r) => r.json()); } catch { return; }
+  drawFolder();
+}
+$("set-folder-choose").onclick = () => chooseScans({});
+$("set-folder-default").onclick = () => chooseScans({ default: true });
+$("set-folder-show").onclick = () => fetch("/api/reveal", { method: "POST", body: "{}" });
+window.addEventListener("resize", () => { if (dialog.open) drawFolder(); });
+
 // What the items of the Mac app's Settings menu do (packaging/macos/optiscan_app.py).
 window.optiscanMenu = (what) => {
   if (["keys", "panels", "general"].includes(what)) { if (!dialog.open) openSettings(); showPage(what); }
@@ -176,13 +209,17 @@ export function openSettings() {
   drawKeys();
   drawPanels();
   $("set-step").value = String(pref("step", 10));
+  $("set-exposure").value = String(pref("exposure", 2));
   $("set-reset").textContent = "Reset all settings";
   dialog.showModal();
+  drawFolder();
+  loadFolder();
 }
 $("set-close").onclick = () => dialog.close();
 $("set-keys-defaults").onclick = () => { recording = null; note = ""; setPref("keys", {}); drawKeys(); };
 $("set-panels-all").onclick = () => { setPref("hidden", []); applyPanels(); drawPanels(); };
 $("set-step").onchange = () => setPref("step", +$("set-step").value);
+$("set-exposure").onchange = () => setPref("exposure", +$("set-exposure").value);
 // Two clicks: the first only asks.
 $("set-reset").onclick = async () => {
   if ($("set-reset").textContent !== "Click again to reset") { $("set-reset").textContent = "Click again to reset"; return; }

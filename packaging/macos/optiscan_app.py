@@ -7,8 +7,8 @@ scanner until Connect is pressed in the window.
 Scans are kept in ~/Documents/OptiScan, or in the folder chosen in the
 Settings menu (kept in ~/Library/Application Support/OptiScan 135/
 settings.json); OPTISCAN_SCANS names another folder over both. The Settings
-menu of the menu bar opens the pages of the editor's settings and chooses,
-resets or shows the scans folder.
+menu of the menu bar opens the editor's settings and chooses or shows the
+scans folder (the default folder is brought back in the settings window).
 OPTISCAN_SELFTEST=<scan name> opens that scan (or the newest), runs the page's
 shader check, prints its result and quits.
 """
@@ -115,14 +115,55 @@ def selftest(window) -> None:
             if result:
                 break
     print("SELFTEST " + json.dumps(result), flush=True)
+    Closing.allowed = True
     window.destroy()
+
+
+class Closing:
+    """The question when the window is closed with a scan open: "Delete the project?" is asked in the page
+    (export.js, window.optiscanClosing), which says its answer by calling Api.quit."""
+
+    allowed = False  # the page has answered (or there is nothing to ask): the window may close
+
+
+class Api:
+    """What the page may call (window.pywebview.api)."""
+
+    def quit(self) -> None:
+        Closing.allowed = True
+        if webview.windows:
+            webview.windows[0].destroy()
+
+
+def on_closing() -> bool:
+    """The window is being closed. With a scan open and the scanner idle the close is held back and the page asks whether
+    to delete the project; its answer closes the window (Api.quit). Else the window closes at once."""
+    if Closing.allowed:
+        return True
+    try:
+        scan, busy = server.Handler.scan, server.Handler.station.snapshot().get("busy")
+    except Exception:
+        return True
+    if scan is None or busy:
+        return True
+
+    def ask() -> None:
+        try:
+            asked = webview.windows[0].evaluate_js("!!(window.optiscanClosing && window.optiscanClosing())")
+        except Exception:
+            asked = False
+        if not asked:  # the page cannot ask: close as before
+            Api().quit()
+
+    threading.Thread(target=ask, daemon=True).start()
+    return False
 
 
 def menu() -> list:
     """The Settings menu of the menu bar: each item asks the page (settings.js, window.optiscanMenu) to do it, so the
     page and the menu do the same thing. Menu actions run on a thread of their own, so evaluate_js may wait."""
-    items = [("Keys…", "keys"), ("Panels…", "panels"), ("General…", "general"), None,
-             ("Choose Scans Folder…", "scans-choose"), ("Scans Folder in Documents", "scans-default"), ("Show Scans Folder in Finder", "scans-show")]
+    items = [("Settings…", "general"), None,  # one window holds the keys, the panels and the rest
+             ("Choose Scans Folder…", "scans-choose"), ("Show Scans Folder in Finder", "scans-show")]
     actions = []
     for item in items:
         if item is None:
@@ -136,6 +177,30 @@ def menu() -> list:
         run.__name__ = "menu_" + what.replace("-", "_")
         actions.append(MenuAction(title, run))
     return [Menu("Settings", actions)]
+
+
+def no_toolbar_items() -> None:
+    """Takes "Show Toolbar" and "Customize Toolbar…" out of the menu bar: the window has no toolbar, and macOS puts
+    the two items into the View menu by itself. A View menu left empty goes too."""
+    try:
+        from AppKit import NSApp
+        from PyObjCTools import AppHelper
+    except ImportError:
+        return
+
+    def strip():
+        bar = NSApp.mainMenu()
+        for top in list(bar.itemArray()) if bar else []:
+            sub = top.submenu()
+            if sub is None:
+                continue
+            for item in list(sub.itemArray()):
+                if str(item.action() or "") in ("toggleToolbarShown:", "runToolbarCustomizationPalette:"):
+                    sub.removeItem_(item)
+            if not [i for i in sub.itemArray() if not i.isSeparatorItem()] and str(top.title()) == "View":
+                bar.removeItem_(top)
+
+    AppHelper.callAfter(strip)
 
 
 def window_size() -> tuple[int, int]:
@@ -159,13 +224,14 @@ MIN_SIZE = (1100, 680)
 def main() -> int:
     httpd, url = serve()
     width, height = window_size()
-    window = webview.create_window(f"NordicLab {NAME}", url, width=width, height=height, min_size=MIN_SIZE, confirm_close=False, menu=menu())
+    window = webview.create_window(f"NordicLab {NAME}", url, width=width, height=height, min_size=MIN_SIZE, confirm_close=False, menu=menu(), js_api=Api())
+    window.events.closing += on_closing
     storage = Path.home() / "Library" / "Application Support" / "OptiScan"
     storage.mkdir(parents=True, exist_ok=True)
     if os.environ.get("OPTISCAN_SELFTEST"):
         webview.start(selftest, window, private_mode=False, storage_path=str(storage))
     else:
-        webview.start(private_mode=False, storage_path=str(storage))
+        webview.start(no_toolbar_items, private_mode=False, storage_path=str(storage))
     httpd.shutdown()
     return 0
 

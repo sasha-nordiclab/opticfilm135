@@ -141,18 +141,17 @@ class ScannerPanelTests(unittest.TestCase):
         self.scanner = need(self, "scanner")
 
     def test_panel_is_an_aside_with_side_tabs(self):
-        """Scanner, Scans, Calibration are the side tabs of the left panel, in this order."""
+        """Scanner and Calibration are the side tabs of the left panel, in this order (Scans is put away since 2026-12-11)."""
         self.assertEqual(self.panel.tag, "aside")
         tabs = under(need(self, "side-tabs"), "button")
-        self.assertEqual([b.attrs.get("data-v") for b in tabs], ["scanner", "scans", "calibration"])
-        self.assertEqual([b.text for b in tabs], ["Scanner", "Scans", "Calibration"])
+        self.assertEqual([b.attrs.get("data-v") for b in tabs], ["scanner", "calibration"])
+        self.assertEqual([b.text for b in tabs], ["Scanner", "Calibration"])
         self.assertTrue(need(self, "side-tabs").inside(self.panel))
 
     def test_step_headings_in_order(self):
         """The scanner's four steps read top to bottom as the work goes."""
-        heads = [h for h in under(self.scanner, "h3") if "step" in h.classes]
-        self.assertEqual([h.text for h in heads],
-                         ["1 · Connect", "2 · Settings", "3 · Preview and scan", "4 · Frame by frame"])
+        heads = [h for h in ALL if h.tag == "h3" and "step" in h.classes and (h.inside(self.scanner) or h.inside(need(self, "sc-frames")))]
+        self.assertEqual([h.text for h in heads], ["Connect", "Settings", "Preview", "Frames"])
         in_order(self, heads, "step headings")
 
     def test_step_1_connect(self):
@@ -161,22 +160,52 @@ class ScannerPanelTests(unittest.TestCase):
         eject, new = need(self, "sc-eject"), need(self, "sc-new-strip")
         self.assertIn("big", conn.classes)
         in_order(self, [status, conn, eject, new], "status, Connect, Eject, New strip")
-        h1 = [h for h in under(self.scanner, "h3") if h.text.startswith("1")][0]
-        h2 = [h for h in under(self.scanner, "h3") if h.text.startswith("2")][0]
+        h1 = [h for h in under(self.scanner, "h3") if h.text == "Connect"][0]
+        h2 = [h for h in under(self.scanner, "h3") if h.text == "Settings"][0]
         for n in (status, conn, eject, new):
             self.assertTrue(h1.index <= n.index < h2.index, n.attrs["id"])
 
     def test_step_2_options(self):
-        """Step 2: resolution, exposure, sensor width, emulsion side and the film segment are in #sc-options."""
+        """Step 2: resolution, emulsion side and the film segment are in #sc-options; no separate sensor choice."""
         opts = need(self, "sc-options")
-        for i in ("sc-dpi", "sc-exposure", "sc-width", "sc-side", "film"):
+        for i in ("sc-dpi", "sc-side", "film"):
             self.assertTrue(need(self, i).inside(opts), i)
         self.assertEqual([b.attrs.get("data-v") for b in under(need(self, "film"), "button")], ["colour", "bw"])
+        self.assertNotIn("sc-width", HTML)
+        self.assertIsNone(by_id("sc-exposure"))
+        self.assertIsNotNone(by_id("set-exposure"))
+
+    def test_resolution_is_one_choice(self):
+        """One Resolution select: Ultra 7200 (both rows kept), 3600 (both rows averaged), 1800 (and the lines averaged)."""
+        select = need(self, "sc-dpi")
+        self.assertEqual([(o.attrs.get("value"), o.text.strip()) for o in under(select, "option")],
+                         [("7200", "7200 Ultra"), ("3600", "3600"), ("1800", "1800")])
 
     def test_step_3_preview_then_scan(self):
-        """Step 3: Preview comes before Scan, between the options and the frame list."""
-        pre, scan = need(self, "sc-preview"), need(self, "sc-scan")
-        in_order(self, [need(self, "sc-options"), pre, scan, need(self, "sc-frames")], "options, Preview, Scan, frames")
+        """Step 3: Preview comes after the options and before Scan quality and the frames; no strip scan."""
+        self.assertIsNone(by_id("sc-scan"))
+        in_order(self, [need(self, "sc-options"), need(self, "sc-preview"), need(self, "quality"), need(self, "sc-frames")],
+                 "options, Preview, quality, frames")
+
+    def test_no_question_after_an_eject_and_a_warning_before_a_frame_is_replaced(self):
+        """After Eject nothing is asked (New strip is its own button); frames chosen again are warned about beside Scan."""
+        for gone in ("sc-next", "sc-next-new", "sc-next-same"):
+            self.assertIsNone(by_id(gone), gone)
+        self.assertNotIn("same-film", (STATIC / "scanner.js").read_text())
+        in_order(self, [need(self, "sc-frames-note"), need(self, "sc-replace"), need(self, "sc-frames-go")], "note, warning, Scan")
+        self.assertTrue(need(self, "sc-replace").inside(need(self, "sc-frames")))
+
+    def test_the_project_can_be_deleted_after_an_export_with_an_asking_dialog(self):
+        """Export tab: Delete project... (hidden till an export is done), asked in a dialog with Delete and Keep, Keep focused."""
+        button, ask = need(self, "ex-delete"), need(self, "project-ask")
+        self.assertIn("hidden", button.attrs)
+        self.assertTrue(button.attrs.get("title"))
+        self.assertEqual(ask.tag, "dialog")
+        keep, delete = need(self, "project-keep"), need(self, "project-delete")
+        for b in (keep, delete):
+            self.assertTrue(b.inside(ask) and b.attrs.get("title"), b.attrs["id"])
+        self.assertIn("autofocus", keep.attrs)
+        in_order(self, [delete, keep], "Delete, Keep")
 
     def test_step_4_frame_by_frame(self):
         """Step 4: Optimal and OptiScan all above the list, the large Scan these frames last."""
@@ -190,11 +219,12 @@ class ScannerPanelTests(unittest.TestCase):
         self.assertIs(last, parts[-1])
 
     def test_quality_follows_the_scanner(self):
-        """Scan quality sits right after the scanner section, in the same panel."""
+        """Scan quality sits right after the scanner section, and the frames after it, in the same panel."""
         q = need(self, "quality")
         self.assertEqual(q.tag, "section")
         siblings = [c for c in self.panel.children if c.tag == "section"]
         self.assertEqual(siblings.index(q), siblings.index(self.scanner) + 1)
+        self.assertEqual(siblings.index(need(self, "sc-frames")), siblings.index(q) + 1)
 
 
 class WordsTests(unittest.TestCase):
@@ -206,14 +236,119 @@ class WordsTests(unittest.TestCase):
                 self.assertNotIn("data-icon", n.attrs, f"#{panel}: {n.attrs.get('id') or n.text}")
                 self.assertTrue(n.text, f"#{panel}: a button without words: {n.attrs.get('id')}")
 
+    def test_opening_scans_is_put_away(self):
+        """The Scans side tab is gone and its section stays in the DOM, hidden, for scanner.js, which binds its controls."""
+        self.assertTrue(need(self, "scans").attrs.get("hidden") is not None or "hidden" in need(self, "scans").attrs)
+        for i in ("scan-list", "open-scan", "open-folder"):
+            self.assertTrue(need(self, i).inside(need(self, "scans")))
+
+    def test_settings_window_has_a_fixed_size(self):
+        """The Settings window keeps its size whichever page is shown, so that its header does not move, and never outgrows the
+        window: a height fixed in pixels would stand over the edge of a short one, so it is capped by the viewport, and the page
+        inside (not the window) scrolls."""
+        css = (STATIC / "style.css").read_text()
+        rule = css[css.index("#settings {"):].split("}")[0]
+        self.assertRegex(rule, r"\n?\s*height: min\(\d+px, calc\(100vh - \d+px\)\)", "a height, capped by the viewport")
+        self.assertNotIn("max-height", rule)
+        self.assertIn("width: 460px", rule)
+        self.assertIn("max-width: calc(100vw - 40px)", rule)
+        self.assertIn("overflow: hidden", rule)
+        flex = css[css.index("#settings[open]"):].split("}")[0]
+        self.assertIn("flex-direction: column", flex)
+        page = css[css.index(".set-page {"):].split("}")[0]
+        self.assertIn("min-height: 0", page)  # without it a flex child does not shrink below its content and pushes the window out
+        self.assertIn("overflow-y: auto", page)
+        self.assertIn("overflow-x: hidden", page)  # a row too wide is cut by the page, never scrolls it sideways (tools/uifit.mjs sees that)
+        for i in ("set-keys", "set-panels", "set-general"):  # tools/uifit.mjs: the pages scroll along y only
+            self.assertEqual(need(self, i).attrs.get("data-fit"), "scroll-y")
+        self.assertEqual(need(self, "export-view").attrs.get("data-fit"), "scroll-y")
+        self.assertIn("overflow-x: hidden", css[css.index("#app.tab-export #export-view"):].split("}")[0])
+        slider = css[css.index(".slider {"):].split("}")[0]
+        self.assertIn("minmax(0, 1fr)", slider)  # else the range input's own width pushes the value label out of its row
+
+    def test_settings_general_has_the_scans_folder(self):
+        """General shows the scans folder with Choose, Default and Show, as the Mac app's menu item did before it was removed."""
+        for i in ("set-folder", "set-folder-choose", "set-folder-default", "set-folder-show"):
+            self.assertTrue(need(self, i).inside(need(self, "set-general")), i)
+        js = (STATIC / "settings.js").read_text()
+        self.assertIn("chooseScans({})", js)
+        self.assertIn("chooseScans({ default: true })", js)
+        self.assertIn("/api/scans/folder", js)
+        self.assertIn("f.path === f.default", js)  # Default is disabled when the folder already is the default
+
+    def test_cut_loupe_keeps_clear_of_the_bar(self):
+        """The loupe's place is the shared loupeSpot, which keeps it below the bar of buttons; the Cut table does not place it itself."""
+        bar = (STATIC / "viewbar.js").read_text()
+        self.assertIn("export const BAR", bar)
+        self.assertIn("within(ly, BAR,", bar)
+        cut = (STATIC / "cutview.js").read_text()
+        self.assertIn("loupeSpot(x, y, r)", cut)
+        self.assertNotIn("x + 22", cut)
+
+    def test_cut_frame_clears_the_bar_at_every_size(self):
+        """The Cut table's frame is placed below the bar (TOP) in every size, not only when shown whole, so that its first lines can be scrolled clear of the buttons."""
+        js = (STATIC / "cutview.js").read_text()
+        self.assertIn("(r.height - TOP) / h", js)
+        self.assertIn("const middle = ", js)
+
+    def test_cut_view_has_no_hint_over_the_picture(self):
+        """The Cut table's picture carries no hint, as the Scan view's: it would lie over the frame beside the loupe."""
+        self.assertEqual(need(self, "cut-view").attrs.get("data-tip"), "")
+        self.assertNotIn("title", need(self, "cut-view").attrs)
+        self.assertIn('stage.dataset.tip = ""', (STATIC / "cutview.js").read_text())
+
+    def test_empty_scan_view_does_not_offer_opening_scans(self):
+        """Opening scans is put away: the empty Scan view must not say so."""
+        self.assertNotIn("or open a scan", (STATIC / "scanview.js").read_text())
+
+    def test_cut_view_shares_the_scan_views_bar(self):
+        """The Cut table's large view has the Scan view's buttons from viewbar.js."""
+        js = (STATIC / "cutview.js").read_text()
+        self.assertIn('from "./viewbar.js"', js)
+        self.assertIn('from "./viewbar.js"', (STATIC / "scanview.js").read_text())
+        self.assertIn('"cut-zoom"', js)
+        self.assertIn("cut-loupe-on", js)
+
     def test_scan_strip_says_what_it_scans(self):
-        """Step 3's scan is of the whole strip; step 4's is of the chosen frames: the two names tell them apart."""
-        self.assertEqual(need(self, "sc-scan").text, "Scan strip")
-        self.assertEqual(need(self, "sc-frames-go").text, "Scan these frames")
+        """The frames' scan button says just Scan."""
+        self.assertEqual(need(self, "sc-frames-go").text, "Scan")
 
     def test_export_says_which_scan(self):
         """The Export tab names the scan its frames come from: the open scan is not shown anywhere else there."""
         self.assertRegex(SCRIPTS["export.js"], r'\$\("ex-count"\)\.textContent = scan \? `[^`]*\$\{scan\.name\}')
+
+
+class EditAndExportControlsTests(unittest.TestCase):
+    def test_view_section_is_gone_and_its_controls_are_in_the_top_bar(self):
+        """The bottom View section duplicated the top bar: Cells and the sRGB proof are buttons there now."""
+        self.assertIsNone(by_id("view-section"))
+        bar = need(self, "viewbar")
+        for i in ("cells", "preview"):
+            self.assertTrue(need(self, i).inside(bar), i)
+            self.assertTrue(need(self, i).attrs.get("title"), i)
+        self.assertIn("proof", need(self, "preview").attrs["title"].lower())
+
+    def test_mode_switch_spans_the_panel(self):
+        """The Colour / Tone switch is a segmented control the width of the panel."""
+        self.assertRegex(SHEETS["style.css"], r"\.field\.mode \.seg \{[^}]*width: 100%")
+        self.assertTrue(need(self, "mode").inside(need(self, "steps-section")))
+
+    def test_export_has_progress_preview_and_instagram_options(self):
+        """Export: a progress bar and a preview, and fit, border size and colour for Instagram, all with titles."""
+        self.assertTrue(need(self, "ex-progress").inside(need(self, "export-section")))
+        self.assertTrue(need(self, "ex-preview").inside(need(self, "export-view")))
+        js = SCRIPTS["export.js"]
+        for word in ("/api/export/preview", "margin_colour", "As is", "estimating", "X-Dust"):
+            self.assertIn(word, js)
+        self.assertIn("title=\"Border", js)
+
+    def test_cut_table_can_undo_the_automatic_turn(self):
+        """Upright all can be undone, and its note says what was turned, left and skipped."""
+        self.assertTrue(need(self, "turn-undo").attrs.get("title"))
+        self.assertTrue(need(self, "turn-undo").inside(need(self, "turns")))
+        js = SCRIPTS["tabs.js"]
+        for word in ('undo: true', "Turned by hand, skipped", "Unsure"):
+            self.assertIn(word, js)
 
 
 class GoneStaysGoneTests(unittest.TestCase):
@@ -270,6 +405,7 @@ class HygieneTests(unittest.TestCase):
             ids.update(re.findall(r"""\bid=\\?["']([\w-]+)""", src))
             ids.update(re.findall(r"""\.id\s*=\s*["']([\w-]+)["']""", src))
             ids.update(re.findall(r"""\bmake\(\s*["'][\w-]+["']\s*,\s*["']([\w-]+)["']""", src))  # scanview.js's helper
+            ids.update(re.findall(r"""\bzoomButtons\(\s*["']([\w-]+)["']""", src))  # viewbar.js's buttons of the size
             ids.update(re.findall(r"""setAttribute\(\s*["']id["']\s*,\s*["']([\w-]+)["']""", src))
         return ids
 
@@ -307,7 +443,7 @@ class HygieneTests(unittest.TestCase):
 
 class NextStepTests(unittest.TestCase):
     def test_next_step_names_the_three_buttons_in_order(self):
-        """The orange button moves Connect, Preview, Scan these frames as the work goes."""
+        """The orange button moves Connect, Preview, Scan as the work goes."""
         src = SCRIPTS["scanner.js"]
         m = re.search(r"function nextStep\(\)\s*\{(.*?)\n\}", src, flags=re.S)
         self.assertIsNotNone(m, "nextStep() is gone from scanner.js")

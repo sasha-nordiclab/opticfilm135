@@ -14,7 +14,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #2b2b2b; col
 #editor { grid-column: 3; grid-row: 1; position: relative; background: #404040; overflow: hidden; }
 #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 #status, #state { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); max-width: calc(100% - 20px); padding: 4px 12px; border-radius: 4px;
-  background: rgba(24, 24, 24, .78); color: #e6e6e6; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; pointer-events: none; }
+  background: rgba(24, 24, 24, .78); color: #e6e6e6; font-size: 12px; white-space: normal; text-align: center; overflow: hidden; font-variant-numeric: tabular-nums; pointer-events: none; }
 #navigator { position: absolute; top: 10px; right: 10px; width: 180px; box-sizing: content-box; border: 1px solid #1e1e1e; background: #222; overflow: hidden; cursor: crosshair; }
 #nav-img { display: block; width: 100%; height: 100%; pointer-events: none; }
 #nav-patch { position: absolute; border: 1px solid #fff; outline: 1px solid #000; pointer-events: none; }
@@ -46,7 +46,8 @@ button:disabled, select:disabled { color: #777; background: #333; }
 .seg button:first-child { border-radius: 3px 0 0 3px; margin-left: 0; }
 .seg button:last-child { border-radius: 0 3px 3px 0; }
 .seg button.on { background: #262626; color: #fff; box-shadow: inset 0 -2px 0 #ed6b21; }
-.slider { display: grid; grid-template-columns: 92px 1fr 34px; align-items: center; gap: 6px; margin: 6px 0; }
+.slider { display: grid; grid-template-columns: 92px minmax(0, 1fr) 34px; align-items: center; gap: 6px; margin: 6px 0; }
+.slider input { min-width: 0; width: 100%; }
 .slider output { text-align: right; font-variant-numeric: tabular-nums; color: #fff; }
 input[type=range] { -webkit-appearance: none; appearance: none; height: 16px; background: transparent; margin: 0; }
 input[type=range]::-webkit-slider-runnable-track { height: 3px; background: #555; border-radius: 2px; }
@@ -82,7 +83,7 @@ h3 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: u
 #export-section, #export-view { display: none; }
 #app.tab-export { grid-template-columns: 280px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 #app.tab-export #export-section { display: block; }
-#app.tab-export #export-view { display: block; grid-column: 2; grid-row: 1; overflow-y: auto; background: #333; padding: 16px; }
+#app.tab-export #export-view { display: block; grid-column: 2; grid-row: 1; overflow-x: hidden; overflow-y: auto; background: #333; padding: 16px; }
 #app.tab-export > :not(#controls, #export-view), #app.tab-export #controls > section:not(#export-section), #app.tab-export #side-tabs { display: none !important; }
 #export-section h3.step { margin: 12px 0 4px; color: #cfcfcf; }
 #ex-frames { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
@@ -118,14 +119,16 @@ h3 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: u
 #app:has(#filmstrip.off) { grid-template-rows: minmax(0, 1fr) 0; }
 #app.bare { grid-template-columns: 0 0 minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 0; }
 #app.bare > :not(#editor) { display: none; }
-#settings { width: 460px; max-height: 84vh; padding: 0; color: #d2d2d2; background: #2e2e2e; border: 1px solid #1a1a1a; border-radius: 6px; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); user-select: none; }
+#settings { width: 460px; height: min(560px, calc(100vh - 40px)); max-width: calc(100vw - 40px); box-sizing: border-box; padding: 0; overflow: hidden; color: #d2d2d2; background: #2e2e2e; border: 1px solid #1a1a1a; border-radius: 6px; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); user-select: none; }
 #settings::backdrop { background: rgba(0, 0, 0, .45); }
-#settings header { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #2e2e2e; border-bottom: 1px solid #3a3a3a; }
-.set-page { padding: 8px 14px 12px; }
+#settings[open] { display: flex; flex-direction: column; }  /* a fixed window: the header stays where it is, only the page below it scrolls */
+#settings header { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #2e2e2e; border-bottom: 1px solid #3a3a3a; }
+.set-page { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 8px 14px 12px; }
 #settings table { width: 100%; border-collapse: collapse; margin: 6px 0; }
 #settings td { padding: 2px 0; }
 #settings td:nth-child(2) { width: 110px; }
 #settings td:nth-child(3) { width: 58px; text-align: right; white-space: nowrap; }
+#set-folder { white-space: nowrap; overflow: hidden; margin: 0 0 4px; font-variant-numeric: tabular-nums; }
 button.key { width: 104px; font-variant-numeric: tabular-nums; }
 button.key.none { color: #777; }
 button.key.on { color: #fff; box-shadow: inset 0 -2px 0 #ed6b21; }
@@ -178,9 +181,9 @@ body:has(#tabs) #app.bare { height: 100vh; }
 #app.tab-cut .win span { font-size: 14px; left: 5px; top: 2px; }
 #app.tab-cut #filmstrip { grid-column: 2; display: flex !important; }
 #app.tab-scan .win, #app.tab-scan #filmstrip { display: none !important; }
-#app:is(.tab-scan, .tab-cut) :is(#editor, #frame-section, #detail-section, #steps-section, #view-section) { display: none !important; }
-#app.tab-scan #frames-cut, #app.tab-cut :is(#scanner, #quality, #calibration) { display: none !important; }
-#app.tab-edit :is(#scanner, #quality, #calibration, #frames-cut) { display: none !important; }
+#app:is(.tab-scan, .tab-cut) :is(#editor, #frame-section, #detail-section, #steps-section) { display: none !important; }
+#app.tab-scan #frames-cut, #app.tab-cut :is(#scanner, #quality, #sc-frames, #calibration) { display: none !important; }
+#app.tab-edit :is(#scanner, #quality, #sc-frames, #calibration, #frames-cut) { display: none !important; }
 /* The frames of a preview as a table: tick, number, exposure, OptiScan, time, and a button that scans the frame alone */
 #sc-frame-list { margin: 6px 0; border: 1px solid #1e1e1e; border-radius: 5px; overflow: hidden; background: #262626; }
 .frame-head, .frame-row { display: grid; grid-template-columns: 16px 16px minmax(56px, 1fr) 54px 32px 26px; align-items: center; column-gap: 6px; padding: 0 6px; }
@@ -194,7 +197,7 @@ body:has(#tabs) #app.bare { height: 100vh; }
 .frame-row .on { margin: 0; }
 .frame-row .pick { all: unset; cursor: pointer; text-align: center; font-weight: 600; color: #e0e0e0; border-radius: 3px; }
 .frame-row .pick:hover { background: #444; }
-.frame-row .exp { width: 100%; min-width: 0; box-sizing: border-box; background: #3a3a3a; color: #e0e0e0; border: 1px solid #1e1e1e; border-radius: 3px; padding: 2px 4px; font: inherit; }
+.frame-row .exp { width: 100%; min-width: 0; height: 19px; box-sizing: border-box; background: #3a3a3a; color: #e0e0e0; border: 1px solid #1e1e1e; border-radius: 3px; padding: 0 4px; font: inherit; line-height: 17px; }
 .frame-row .os { display: flex; justify-content: center; cursor: pointer; }
 .frame-row .os input { margin: 0; }
 .frame-row .time { text-align: center; color: #999; font-size: 11px; }
@@ -213,16 +216,26 @@ body:has(#tabs) #app.bare { height: 100vh; }
 #cut-view-name, #cut-view-note { position: absolute; bottom: 10px; max-width: calc(50% - 15px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: #c8c8c8; }
 #cut-view-name { right: 10px; }
 #cut-view-note { left: 10px; }
-#cut-view-bar { position: absolute; top: 10px; left: 10px; display: flex; align-items: center; gap: 10px; font-size: 12px; color: #c8c8c8; }
-#cut-view-zoom:empty { display: none; }
-#cut-nav { position: absolute; top: 10px; right: 10px; width: min(150px, calc(100% - 190px)); border: 1px solid #1e1e1e; border-radius: 3px; background: #222; overflow: hidden; cursor: crosshair; touch-action: none; z-index: 2; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); }
+#cut-view-bar { position: absolute; top: 7px; left: 10px; right: 10px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: #c8c8c8; z-index: 3; pointer-events: none; }
+#cut-view-bar > * { pointer-events: auto; flex: none; }
+#cut-view-bar .seg { box-shadow: 0 1px 5px rgba(0, 0, 0, .4); border-radius: 3px; }
+#cut-view-bar .seg button:only-child { border-radius: 3px; }
+#cut-view-bar .seg button { padding-left: 5px; padding-right: 5px; }  /* six sizes and the loupe in half the window: 1100 px wide is the smallest */
+#cut-view-bar .seg button.on { box-shadow: inset 0 -2px 0 #c85a1c; }
+#cut-view-zoom { background: rgba(24, 24, 24, .78); border-radius: 4px; padding: 3px 8px; min-width: 52px; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#cut-loupe { position: absolute; left: 0; top: 0; width: 300px; height: 300px; border: 1px solid #e6e6e6; outline: 1px solid rgba(0, 0, 0, .7); background: #222; box-shadow: 0 6px 22px rgba(0, 0, 0, .55); pointer-events: none; z-index: 4; will-change: transform; overflow: hidden; }
+#cut-loupe[hidden] { display: none; }
+#cut-loupe canvas { display: block; width: 100%; height: 100%; }
+#cut-loupe span { position: absolute; left: 0; bottom: 0; padding: 1px 6px; font-size: 11px; color: #e6e6e6; background: rgba(24, 24, 24, .78); border-top-right-radius: 3px; font-variant-numeric: tabular-nums; }
+#app.bw #cut-loupe canvas { filter: grayscale(1); }
+#cut-nav { position: absolute; top: 44px; right: 10px; width: min(150px, calc(100% - 190px)); border: 1px solid #1e1e1e; border-radius: 3px; background: #222; overflow: hidden; cursor: crosshair; touch-action: none; z-index: 2; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); }
 #cut-nav[hidden] { display: none; }
 #cut-nav-img { display: block; width: 100%; height: 100%; pointer-events: none; }
 #cut-nav-patch { position: absolute; border: 1px solid #fff; outline: 1px solid #000; pointer-events: none; }
 #app.bw #cut-stage img, #app.bw #cut-nav-img { filter: grayscale(1); }
 #cut-view.busy #cut-view-note::before { content: ""; position: absolute; left: 8px; top: 6px; width: 10px; height: 10px; border: 2px solid #777; border-top-color: #e8e8e8; border-radius: 50%; animation: cut-spin 0.8s linear infinite; }
 @keyframes cut-spin { to { transform: rotate(360deg); } }
-#cut-view-bar, #cut-view-name:not(:empty), #cut-view-note:not(:empty) { background: rgba(24, 24, 24, 0.78); border-radius: 4px; padding: 3px 8px; z-index: 2; }
+#cut-view-name:not(:empty), #cut-view-note:not(:empty) { background: rgba(24, 24, 24, 0.78); border-radius: 4px; padding: 3px 8px; z-index: 2; }
 #cut-view.busy #cut-view-note:not(:empty) { padding-left: 26px; }
 /* The boxes of the cut table (cut.js): the chosen one has grips on its edges and corners */
 .cut-box { position: absolute; box-sizing: border-box; border: 1px solid #d8d8d8; background: transparent; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55); }
@@ -253,13 +266,14 @@ body:has(#tabs) #app.bare { height: 100vh; }
 #app.tab-scan #side-tabs { display: flex; }
 #side-tabs button { flex: 1; }
 #app.tab-scan:not(.side-calibration) #calibration, #app.tab-scan:not(.side-scans) #scans { display: none !important; }
-#app.tab-scan:is(.side-scans, .side-calibration) :is(#scanner, #quality) { display: none !important; }
+#app.tab-scan:is(.side-scans, .side-calibration) :is(#scanner, #quality, #sc-frames) { display: none !important; }
 /* a heading that only repeats the side tab or the tab above says nothing, and folding the one panel shown leaves it empty */
+#scans[hidden] { display: none !important; }  /* opening other scans is put away (2026-12-11); scanner.js still binds its controls */
 #app.tab-scan :is(#scanner, #scans, #calibration) > h2, #app.tab-export #export-section > h2 { display: none; }
 #app.tab-scan #scans, #app.tab-scan #calibration { border-bottom: 0; padding-top: 8px; }
 /* Connect once the scanner is ready with a holder in: it says so, quietly; a press reads the scanner again */
 #sc-connect.ready { font-weight: 500; color: #9ad09a; }
-#scanner h3.step { margin-top: 9px; color: #cfcfcf; }
+#scanner h3.step, #sc-frames h3.step { margin-top: 9px; color: #cfcfcf; }
 #sc-where a { color: #ed6b21; text-decoration: none; }
 /* What the scanner does or did last (the message, the activity of a job, the question after Eject): a card over the
    bottom of the pass, beside the column, so that nothing in the column moves when it comes or goes */
@@ -275,10 +289,10 @@ body:has(#tabs) #app.bare { height: 100vh; }
 /* places of fixed height for what comes and goes in the column: the folder of the pass, the sharpness line */
 #sc-where { height: 1.4em; margin: 2px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #sc-where.empty { visibility: hidden; }
+#sc-where { display: flex; gap: .3em; }  /* the folder name gives way (ellipsis; the whole path is the title), Show stays */
+#sc-where span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#sc-where a { flex: none; }
 #q-sharp { height: 1.4em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#sc-next[hidden] { display: none; }
-#sc-next { margin: 2px 0; }
-#sc-next .note { color: #e0e0e0; }
 
 /* The step's main button is large; the one to press now is orange (scanner.js nextStep; Export in its tab) */
 #controls .row button.big { flex: 1 1 auto; height: 34px; font-size: 14px; font-weight: 600; }
@@ -290,6 +304,7 @@ button.primary:hover:not(:disabled), #ex-go:hover:not(:disabled) { background: #
 #sc-options > * { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 #sc-options > * > span:first-child { font-size: 11px; color: #8a8a8a; }
 #sc-options select { width: 100%; min-width: 0; height: 26px; padding: 0 4px; }
+#sc-options > label:first-child { grid-column: span 2; }
 #sc-options .wide { grid-column: span 2; }
 #sc-options .seg { display: flex; }
 #sc-options .seg button { flex: 1; height: 26px; }
@@ -306,7 +321,7 @@ button.primary:hover:not(:disabled), #ex-go:hover:not(:disabled) { background: #
 .step-head .seg.small button { height: 20px; padding: 0 7px; font-size: 11px; white-space: nowrap; }
 /* a MacBook's window with the Dock: the panel of the Scan tab tighter, so that it is whole without scrolling */
 @media (max-height: 840px) {
-  #scanner h3.step, .step-head { margin-top: 6px; }
+  #scanner h3.step, #sc-frames h3.step, .step-head { margin-top: 6px; }
   #controls .row button.big { height: 30px; }
   #sc-options { gap: 4px; }
   .frame-row { height: 21px; }
@@ -315,6 +330,47 @@ button.primary:hover:not(:disabled), #ex-go:hover:not(:disabled) { background: #
   .row, .field, .slider { margin: 4px 0; }
   .pack { margin: 5px 0 3px; gap: 3px; }
   footer { padding-top: 4px; }
+  #q-sets { margin: 2px 0; }
+  #sc-frames .step-head { margin-top: 3px; }
 }
 /* where the scans live is said in the Scan tab's list of scans; in the other tabs the list only picks the scan */
 #app:is(.tab-cut, .tab-edit) #scan-folder { display: none; }
+
+/* the line of the pass in the Scan view's bar gives way, after the size of the pass, when the window is narrow (scanview.css sets it
+   to flex: none; the whole text is its title) */
+#sv-bar > #sv-note { flex: 0 1 auto; }
+/* Edit: the Cells and sRGB toggles of the top bar; the Mode switch of Correction steps as a segmented control across the panel */
+#viewbar .tog { height: 26px; padding: 0 9px; }
+#viewbar .tog.on { background: #262626; color: #fff; box-shadow: inset 0 -2px 0 #ed6b21; }
+.field.mode { display: block; }
+.field.mode .seg { display: flex; width: 100%; }
+.field.mode .seg button { flex: 1; height: 32px; font-size: 13px; font-weight: 600; }
+/* Export: the Instagram options, the preview and the progress bar */
+.ex-target .ig[hidden] { display: none; }
+.ex-target .ig .row { gap: 6px; }
+.ex-target .fit { display: flex; width: 100%; }
+.ex-target .fit button { flex: 1; }
+.ex-target .row label { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.ex-target .margin { width: 46px; }
+.ex-target .colour { display: flex; width: 100%; }
+.ex-target .colour button { flex: 1; }
+#ex-preview { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-bottom: 14px; }
+#ex-preview[hidden] { display: none; }
+#ex-preview-img { display: block; max-width: 100%; max-height: 38vh; border: 1px solid #1e1e1e; background: #222; }
+#ex-progress { margin: 8px 0 0; padding: 8px; border: 1px solid #1e1e1e; border-radius: 5px; background: #262626; font-size: 12px; color: #cfcfcf; }
+#ex-progress[hidden] { display: none; }
+#ex-progress progress { display: block; width: 100%; height: 8px; margin-bottom: 6px; accent-color: #ed6b21; }
+#ex-progress .time { color: #8a8a8a; font-variant-numeric: tabular-nums; }
+#ex-progress .dust:empty { display: none; }
+
+#sc-replace { color: #e0b070; margin: 2px 0 0; }
+#sc-replace[hidden] { display: none; }
+.frame-row.scanned .pick::after { content: "\2022"; color: #e0b070; margin-left: 1px; }
+#project-ask { width: 420px; max-width: calc(100vw - 40px); box-sizing: border-box; padding: 14px; color: #d2d2d2; background: #2e2e2e; border: 1px solid #1a1a1a; border-radius: 6px; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); }
+#project-ask::backdrop { background: rgba(0, 0, 0, .45); }
+#project-ask h3 { margin: 0 0 6px; }
+#project-ask .note { color: #c8c8c8; font-size: 13px; }
+#project-ask .err { color: #e8a0a0; }
+#project-ask #project-delete { flex: none; }
+#project-ask #project-keep { flex: 1; }
+#ex-delete[hidden] { display: none; }

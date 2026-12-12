@@ -125,7 +125,7 @@ class Order(Base):
         station.prepare(); s = wait(station)  # the simulation takes the new connection for a power cycle
         self.assertEqual((s["error"], s["status"]["simulated_state"]), (None, "loaded"))
 
-    def test_the_same_film_keeps_its_frames_and_a_new_strip_forgets_them(self):
+    def test_an_eject_drops_the_preview_and_a_new_strip_forgets_the_scan(self):
         station = self.simulated()
         station.prepare(); wait(station)
         station.scan({**OPTS, "dpi": 300}); s = wait(station)
@@ -133,24 +133,22 @@ class Order(Base):
         self.assertTrue(s["folder_text"])
         kept = ("key", {"name": "preview", "frames": [{"number": 1}]})
         with station._lock:
-            station._plan, loaded_at = kept, station._loaded_at
+            station._plan, station._scanned, loaded_at = kept, {3600: [1, 2]}, station._loaded_at
         station.eject(); wait(station)
-        station.same_film()
+        self.assertEqual(station._plan, None)  # the preview and its frames are dropped at once
+        self.assertGreater(station._loaded_at, loaded_at)
+        self.assertEqual(station.snapshot()["scanned"], {"3600": [1, 2]})  # the scanned strip stays
         station.prepare(); s = wait(station)
         self.assertEqual((s["error"], s["holder"]), (None, True))
-        self.assertEqual((station._plan, station._loaded_at), (kept, loaded_at))  # the preview before still finds the frames
-        station.scan({**OPTS, "dpi": 300}); wait(station)  # the simulation ejects only after a whole pass
-        station.eject(); wait(station)
-        station.prepare(); s = wait(station)  # not said: as before, the load asks for a new preview
-        self.assertIsNone(station._plan)
-        self.assertGreater(station._loaded_at, loaded_at)
+        self.assertIsNone(station._plan)  # a load asks for a new preview
+        self.assertFalse(hasattr(station, "same_film"))
         station.scan({**OPTS, "dpi": 300}); wait(station)
         with station._lock:
             station._plan = kept
         self.assertGreater(len(station.strip_rows(0)[1]), 0)
         self.assertTrue(station.new_strip())
         s = station.snapshot()
-        self.assertEqual((station._plan, s["pass"], s["folder"], len(station.strip_rows(0)[1])), (None, None, None, 0))
+        self.assertEqual((station._plan, s["pass"], s["folder"], len(station.strip_rows(0)[1]), s["scanned"]), (None, None, None, 0, {}))
         self.assertIn("New strip", s["message"])
         station.scan({**OPTS, "dpi": 300})
         self.assertFalse(station.new_strip())  # not while a job runs
@@ -308,8 +306,14 @@ class Scanning(Base):
         self.assertEqual(__import__("json").loads(Path(s["last_scan"], "scan.json").read_text())["dpi"], 300)
 
     def test_wide_pass_gives_strip_rows_of_the_same_width_and_is_developed(self):
-        """A pass at sensor speed 1: lines of 62208 bytes, progress in lines,
-        the rows brought together before the scan is offered."""
+        """A normal pass (sensor speed 1): lines of 62208 bytes, progress in lines, the rows brought together and averaged
+        before the scan is offered, sensor.raw removed."""
+        self.wide_pass(ultra=False)
+
+    def test_ultra_pass_keeps_both_rows_and_the_sensor_file(self):
+        self.wide_pass(ultra=True)
+
+    def wide_pass(self, ultra):
         import optiscan.picture.wide as wide
         n, seen, order = 40, {}, []
         data = np.random.default_rng(2).integers(0, 65536, (n, 2 * frames.WIDTH, 3), dtype="<u2")
@@ -331,8 +335,9 @@ class Scanning(Base):
                 order.append("scanned")
                 return {"lines": n}
 
-        def develop(directory, report=print):
+        def develop(directory, report=print, average=False):
             order.append("developed")
+            seen["average"] = average
             (directory / "pass.raw").write_bytes(b"x")
             return directory / "pass.raw"
 
@@ -341,10 +346,12 @@ class Scanning(Base):
             station = scanner.Station(Wide, self.scans)
             for button in (station.connect, station.start, station.load):
                 button(); wait(station)
-            station.scan({"dpi": 3600, "exposure": 2, "mirror": False, "sensor_speed": 1}); s = wait(station)
+            station.scan({"dpi": 3600, "exposure": 2, "mirror": False, **({"ultra": True} if ultra else {})}); s = wait(station)
         finally:
             wide.develop = saved
-        self.assertEqual((seen["options"].sensor_speed, order), (1, ["scanned", "developed"]))
+        self.assertEqual((seen["options"].sensor_speed, order, seen["average"]), (1, ["scanned", "developed"], not ultra))
+        self.assertEqual(Path(s["last_scan"], "sensor.raw").exists(), ultra)
+        self.assertEqual(s["pass"]["line_pixels"], 2 * frames.WIDTH if ultra else frames.WIDTH)
         self.assertIsNone(s["error"])
         self.assertEqual((s["pass"]["got"], s["pass"]["total"]), (n, n))
         k = scanner.strip_step(3600)
@@ -352,25 +359,61 @@ class Scanning(Base):
         self.assertEqual(rows.shape, (len(range(0, n, k)), scanner.STRIP_WIDTH, 3))
         pair = (data[0, :: 2 * scanner.STRIP_PIXELS].astype(int) + data[0, 1 :: 2 * scanner.STRIP_PIXELS]) // 2
         self.assertTrue((rows[0] == pair).all())
-        self.assertEqual(__import__("json").loads(Path(s["last_scan"], "scan.json").read_text())["sensor_speed"], 1)
+        about = __import__("json").loads(Path(s["last_scan"], "scan.json").read_text())
+        self.assertEqual((about["sensor_speed"], about["averaged"]), (1, not ultra))
 
     def test_wide_pass_options(self):
         station = scanner.Station(lambda report: Recording(), self.scans)
         station.connect(); wait(station)
-        for bad in ({"dpi": 300, "exposure": 1, "sensor_speed": 1}, {"dpi": 3600, "exposure": 2, "sensor_speed": 3}):
+        for bad in ({"dpi": 300, "exposure": 1, "ultra": True}, {"dpi": 1800, "exposure": 1, "ultra": True}, {"dpi": 3600, "exposure": 2, "ultra": 1}):
             station.scan(bad)
             self.assertEqual(station.snapshot()["error"]["kind"], "refused", bad)
-        self.assertEqual(scanner.Station._check({"dpi": 7200, "exposure": 2, "sensor_speed": 1}), (7200, 2, False, 1))
-        self.assertEqual(scanner.Station._check({"dpi": 3600, "exposure": 2})[3], 2)
+        self.assertEqual(scanner.Station._check({"dpi": 7200, "exposure": 2, "ultra": True}), (7200, 2, False, 1, True, False))
+        self.assertEqual(scanner.Station._check({"dpi": 3600, "exposure": 2})[3:], (1, False, False))  # normal: both rows, averaged
+        self.assertEqual(scanner.Station._check({"dpi": 3600, "exposure": 2, "half": True})[3:], (1, False, True))
+        self.assertEqual(scanner.Station._check({"dpi": 1800, "exposure": 1})[3:], (2, False, False))  # below 3600: one row
+        self.assertEqual(scanner.Station._check({"dpi": 300, "exposure": 1})[3:], (2, False, False))  # the preview
+        for bad in ({"dpi": 7200, "exposure": 2, "half": True}, {"dpi": 1800, "exposure": 1, "half": True},
+                    {"dpi": 3600, "exposure": 2, "half": True, "ultra": True}, {"dpi": 3600, "exposure": 2, "half": 1}):
+            with self.assertRaises(ValueError, msg=bad):
+                scanner.Station._check(bad)
 
-    def test_simulation_refuses_the_wide_pass_cleanly(self):
+    def test_simulation_makes_the_normal_and_the_ultra_pass(self):
+        import json
         station = self.simulated()
         for button in (station.connect, station.start, station.load):
             button(); wait(station)
-        station.scan({"dpi": 3600, "exposure": 2, "mirror": False, "sensor_speed": 1}); s = wait(station)
-        self.assertEqual(s["error"]["kind"], "refused")
-        self.assertIn("sensor speed 1", s["error"]["text"])
+        station.scan({"dpi": 3600, "exposure": 2, "mirror": False}); s = wait(station)
+        self.assertIsNone(s["error"])
+        out = Path(s["last_scan"])
+        self.assertEqual(Path(out, "pass.raw").read_bytes(), self.data.tobytes())
+        self.assertFalse((out / "sensor.raw").exists())
+        self.assertEqual(json.loads((out / "pass.json").read_text())["line_pixels"], frames.WIDTH)
+        self.assertEqual((s["pass"]["got"], s["pass"]["total"]), (LINES, LINES))
+        time.sleep(1.1)  # another folder
+        station.scan({"dpi": 3600, "exposure": 2, "mirror": False, "ultra": True}); s = wait(station)
+        self.assertIsNone(s["error"])
+        out = Path(s["last_scan"])
+        wide = np.fromfile(out / "pass.raw", dtype="<u2").reshape(LINES, 2 * frames.WIDTH, 3)
+        self.assertTrue((wide[:, 0::2] == self.data).all() and (wide[:, 1::2] == self.data).all())
+        self.assertEqual(json.loads((out / "pass.json").read_text())["line_pixels"], 2 * frames.WIDTH)
+        self.assertEqual(json.loads((out / "scan.json").read_text())["averaged"], False)
         station.scan(OPTS); self.assertIsNone(wait(station)["error"])  # the holder is still loaded
+
+    def test_simulation_makes_the_half_resolution_pass(self):
+        import json
+        station = self.simulated()
+        for button in (station.connect, station.start, station.load):
+            button(); wait(station)
+        station.scan({"dpi": 3600, "exposure": 2, "mirror": False, "half": True}); s = wait(station)
+        self.assertIsNone(s["error"])
+        out = Path(s["last_scan"])
+        half = np.fromfile(out / "pass.raw", dtype="<u2").reshape(-1, frames.WIDTH, 3)
+        self.assertEqual(len(half), session.pass_lines(1800))
+        pairs = self.data[: LINES // 2 * 2].astype(np.float64).reshape(LINES // 2, 2, frames.WIDTH, 3).mean(1)
+        self.assertTrue((np.abs(half[: LINES // 2] - pairs) <= 0.5).all())
+        self.assertEqual(json.loads((out / "scan.json").read_text())["dpi"], 1800)
+        self.assertEqual(frames.dpi_of(np.memmap(out / "pass.raw", dtype="<u2", mode="r")), 1800)
 
     def test_cancel_during_scan(self):
         station = self.simulated(seconds=30)
@@ -552,6 +595,60 @@ class FrameByFrame(Base):
             self.assertEqual(f.read(240 * size), self.data[100:340].tobytes())
         self.assertEqual(s["pass"]["total"], 240)
 
+    def test_a_frame_scanned_again_replaces_only_itself_and_the_settings_stay(self):
+        json = __import__("json")
+        station = self.station()
+        station.scan_frames({"name": "preview", "exposures": [3, 0, 2], "mirror": False}); first = Path(wait(station)["last_scan"])
+        (first / "edit.json").write_text(json.dumps({"frames": {"1": {"rotation": 90}, "2": {"rotation": 180}}}))  # frames 1 and 3 of the film
+        (first / "turns.json").write_text(json.dumps({"2": "hand"}))
+        time.sleep(1.1)
+        station.scan_frames({"name": "preview", "exposures": [0, 4, 0], "mirror": False})
+        s = wait(station); second = Path(s["last_scan"])
+        self.assertEqual(s["scanned"], {"3600": [1, 2, 3]})
+        time.sleep(1.1)  # frame 3 again: only its place in the scan is new, frames 1 and 2 stay as they are
+        station.scan_frames({"name": "preview", "exposures": [0, 0, 5], "mirror": False})
+        s = wait(station); out = Path(s["last_scan"])
+        about = json.loads((out / "scan.json").read_text())
+        self.assertEqual([(f["number"], f.get("kept", False)) for f in about["frames"]], [(1, True), (2, True), (3, False)])
+        self.assertEqual([f["exposure"] for f in about["frames"]], [3, 4, 5])
+        self.assertEqual(json.loads((out / "cut.json").read_text())["windows"], [f["window"] for f in about["frames"]])
+        before, after = (np.fromfile(d / "pass.raw", dtype="<u2").reshape(-1, session.LINE_PIXELS, 3) for d in (second, out))
+        for at, lines in ((100, 50), (200, 60)):  # frames 1 and 2 untouched
+            self.assertTrue((before[at : at + lines] == after[at : at + lines]).all())
+        # the settings of frames 1 and 3 (places 1 and 2 in the first scan) now lie at places 1 and 3, the turn of frame 3 too
+        self.assertEqual(json.loads((out / "edit.json").read_text())["frames"], {"1": {"rotation": 90}, "3": {"rotation": 180}})
+        self.assertEqual(json.loads((out / "turns.json").read_text()), {"3": "hand"})
+
+    def test_after_an_eject_frames_of_a_new_preview_add_to_the_strip_scanned(self):
+        json = __import__("json")
+        station = self.station()
+        station.scan_frames({"name": "preview", "exposures": [3, 0, 0], "mirror": False}); first = Path(wait(station)["last_scan"])
+        station.eject(); wait(station)
+        self.assertEqual(station.snapshot()["scanned"], {"3600": [1]})
+        station.prepare(); wait(station)
+        (self.scans / "preview").mkdir(parents=True, exist_ok=True)  # the preview the strip began from is on the disk
+        station.plan = lambda folder: {"name": "preview-again", "frames": self.FRAMES}
+        time.sleep(1.1)
+        station.scan_frames({"name": "preview-again", "exposures": [0, 0, 2], "mirror": False}); s = wait(station)
+        self.assertIsNone(s["error"])
+        about = json.loads((Path(s["last_scan"]) / "scan.json").read_text())
+        self.assertEqual([(f["number"], f.get("kept", False)) for f in about["frames"]], [(1, True), (3, False)])
+        self.assertEqual(about["of"], "preview")
+        self.assertEqual(s["scanned"], {"3600": [1, 3]})
+
+    def test_the_strip_follows_a_pass_at_sensor_speed_1_and_is_made_again_at_its_end(self):
+        station = self.station()
+        seen = []
+        station.scan_frames({"name": "preview", "exposures": [3, 0, 0], "mirror": False})
+        end = time.time() + 30
+        while station.snapshot()["busy"] and time.time() < end:
+            seen.append(len(station.strip_rows(0)[1]))
+            time.sleep(0.05)
+        s = station.snapshot()
+        self.assertIsNone(s["error"])
+        self.assertTrue(any(0 < n < seen[-1] for n in seen[:-1]) or any(n > 0 for n in seen[:-1]), seen[-5:])  # rows came while it ran
+        self.assertGreater(len(station.strip_rows(0)[1]), 0)  # (the simulated sensor has no shading: nothing differs to be redrawn)
+
     def test_frames_scanned_later_add_to_the_ones_before(self):
         station = self.station()
         self.assertTrue(station.scan_frames({"name": "preview", "exposures": [3, 0, 0], "mirror": False}))
@@ -603,6 +700,132 @@ class FrameByFrame(Base):
             got = np.frombuffer(f.read(50 * size), dtype="<u2").astype(int)
         self.assertLessEqual(np.abs(got - self.data[100:150].reshape(-1)).max(), 1)
         self.assertFalse(list(out.glob("frame-*.raw")) + list(out.glob("part-*.raw")))
+
+    def asked(self, station):
+        """The keyword arguments each scan_frames call of the driver gets."""
+        calls, original = [], station._driver.scan_frames
+        station._driver.scan_frames = lambda *args, **kw: calls.append(kw) or original(*args, **kw)
+        return calls
+
+    def test_the_driver_is_asked_for_both_rows_averaged_or_not(self):
+        station = self.station()
+        calls = self.asked(station)
+        station.scan_frames({"name": "preview", "exposures": [3, 0, 0], "mirror": False})
+        s = wait(station)
+        self.assertIsNone(s["error"])
+        about = __import__("json").loads((Path(s["last_scan"]) / "scan.json").read_text())
+        self.assertEqual((calls[0]["sensor_speed"], calls[0]["average"], about["sensor_speed"], about["averaged"]), (1, True, 1, True))
+        self.assertEqual(Path(s["last_scan"], "pass.raw").stat().st_size, session.pass_lines(3600) * session.LINE_BYTES)
+        time.sleep(1.1)
+        station.scan_frames({"name": "preview", "exposures": [3, 0, 0], "mirror": False, "ultra": True})
+        s = wait(station)
+        self.assertIsNone(s["error"])
+        self.assertEqual((calls[1]["sensor_speed"], calls[1]["average"]), (1, False))
+        time.sleep(1.1)
+        station.scan_frames({"name": "preview", "exposures": [3, 0, 0], "mirror": False, "preview": True, "ultra": True})
+        self.assertIsNone(wait(station, 60)["error"])
+        self.assertNotIn("sensor_speed", calls[2])  # the preview reads one row at 300 dpi
+
+    def test_ultra_frames_do_not_land_on_normal_ones_and_add_to_earlier_ultra_ones(self):
+        json, size = __import__("json"), session.LINE_PIXELS * 2 * 6  # ultra: 10368 pixels a line, 7200 lines an inch
+        station = self.station()
+        station.scan_frames({"name": "preview", "exposures": [3, 0, 0], "mirror": False})  # normal
+        normal = Path(wait(station)["last_scan"])
+        time.sleep(1.1)
+        station.scan_frames({"name": "preview", "exposures": [0, 2, 0], "mirror": False, "ultra": True})
+        s = wait(station)
+        self.assertIsNone(s["error"])
+        first = Path(s["last_scan"])
+        self.assertNotEqual(first, normal)
+        self.assertEqual(first.joinpath("pass.raw").stat().st_size, session.pass_lines(7200) * size)
+        self.assertEqual(json.loads((first / "scan.json").read_text())["dpi"], 7200)
+        self.assertIn("new ultra scan", s["message"])
+        with open(first / "pass.raw", "rb") as f:
+            f.seek(200 * size)
+            self.assertEqual(f.read(100 * size), bytes(100 * size))  # frame 1 of the normal scan is not there
+        self.assertEqual([f["number"] for f in json.loads((first / "scan.json").read_text())["frames"]], [2])
+        time.sleep(1.1)
+        station.scan_frames({"name": "preview", "exposures": [0, 0, 2], "mirror": False, "ultra": True})
+        s = wait(station)
+        self.assertIsNone(s["error"])
+        self.assertIn("added to the earlier ultra", s["message"])
+        out = Path(s["last_scan"])
+        about = json.loads((out / "scan.json").read_text())
+        self.assertEqual([(f["number"], f.get("kept", False)) for f in about["frames"]], [(2, True), (3, False)])
+        wide = np.memmap(out / "pass.raw", dtype="<u2", mode="r").reshape(-1, 2 * frames.WIDTH, 3)
+        for at, lines in ((200, 60), (300, 40)):  # lines of the stored pass, each twice at 7200
+            want = np.repeat(self.data[at : at + lines], 2, axis=0)
+            self.assertTrue((wide[2 * at : 2 * (at + lines), 0::2] == want).all())
+            self.assertTrue((wide[2 * at : 2 * (at + lines), 1::2] == want).all())
+        windows = json.loads((out / "cut.json").read_text())["windows"]
+        self.assertEqual([w[2:] for w in windows], [[1800, 8800], [1800, 8800]])  # pixels of 10368
+        plan = station.plan(self.scans / "preview")["frames"]
+        self.assertEqual([w[:2] for w in windows], [[2 * v for v in f["window"][:2]] for f in plan[1:]])  # lines of 7200
+        time.sleep(1.1)  # a normal scan goes back on the last normal one, not on the ultra ones
+        station.scan_frames({"name": "preview", "exposures": [0, 0, 2], "mirror": False})
+        out = Path(wait(station)["last_scan"])
+        self.assertEqual(out.joinpath("pass.raw").stat().st_size, session.pass_lines(3600) * session.LINE_BYTES)
+        self.assertEqual([(f["number"], f.get("kept", False)) for f in json.loads((out / "scan.json").read_text())["frames"]], [(1, True), (3, False)])
+
+    def test_half_frames_are_made_into_1800_dpi_and_add_to_earlier_half_ones(self):
+        json = __import__("json")
+        station = self.station()
+        station.scan_frames({"name": "preview", "exposures": [0, 2, 0], "mirror": False, "half": True})
+        s = wait(station)
+        self.assertIsNone(s["error"])
+        first = Path(s["last_scan"])
+        self.assertIn("new half resolution", s["message"])
+        self.assertEqual(first.joinpath("pass.raw").stat().st_size, session.pass_lines(1800) * session.LINE_BYTES)
+        about = json.loads((first / "scan.json").read_text())
+        self.assertEqual((about["dpi"], about["halved"]), (1800, True))
+        time.sleep(1.1)
+        station.scan_frames({"name": "preview", "exposures": [0, 0, 2], "mirror": False, "half": True})
+        s = wait(station)
+        self.assertIsNone(s["error"])
+        self.assertIn("added to the earlier half", s["message"])
+        out = Path(s["last_scan"])
+        about = json.loads((out / "scan.json").read_text())
+        self.assertEqual([(f["number"], f.get("kept", False)) for f in about["frames"]], [(2, True), (3, False)])
+        windows = json.loads((out / "cut.json").read_text())["windows"]
+        plan = station.plan(self.scans / "preview")["frames"]
+        self.assertEqual([w[:2] for w in windows], [[f["window"][0] // 2, -(-f["window"][1] // 2)] for f in plan[1:]])
+        half = np.memmap(out / "pass.raw", dtype="<u2", mode="r").reshape(-1, frames.WIDTH, 3)
+        at = windows[1][0] + 5  # inside frame 3: the pairs of lines of the pass averaged
+        line = self.data[2 * at : 2 * at + 2].astype(np.float64).mean(0)
+        self.assertTrue((np.abs(half[at] - line) <= 0.5).all())
+        time.sleep(1.1)  # a normal scan does not land on the half ones
+        station.scan_frames({"name": "preview", "exposures": [0, 0, 2], "mirror": False})
+        out = Path(wait(station)["last_scan"])
+        self.assertEqual(out.joinpath("pass.raw").stat().st_size, session.pass_lines(3600) * session.LINE_BYTES)
+        station.scan_frames({"name": "preview", "exposures": [0, 0, 2], "mirror": False, "half": True, "ultra": True})
+        self.assertEqual(wait(station)["error"]["kind"], "refused")
+
+    def test_ultra_frames_take_optiscan_passes(self):
+        """Ultra resolution frame by frame joins the extra passes of OptiScan as 3600 does, at 7200 lines of 10368."""
+        station = self.station()
+        calls = self.asked(station)
+        station.scan_frames({"name": "preview", "frames": [{"exposure": 2.5, "colours": True}, {"exposure": 0}, {"exposure": 0}], "mirror": False, "ultra": True})
+        s = wait(station)
+        self.assertIsNone(s["error"])
+        self.assertEqual((calls[0]["dpi"] if "dpi" in calls[0] else None, calls[0]["average"]), (7200, False))
+        out = Path(s["last_scan"])
+        self.assertEqual(out.joinpath("pass.raw").stat().st_size, session.pass_lines(7200) * session.LINE_PIXELS * 2 * 6)
+        frame = __import__("json").loads((out / "scan.json").read_text())["frames"][0]
+        self.assertGreater(len(frame["passes"]), 1)
+
+    def test_the_progress_of_a_frames_job_at_speed_1_comes_from_the_counts(self):
+        station = self.station()
+        seen = []
+        original = station._stage
+        station._stage = lambda stage, text, **more: (seen.append((stage, text)), original(stage, text, **more))[1]
+        station.scan_frames({"name": "preview", "frames": [{"exposure": 2.5, "colours": True}, {"exposure": 0}, {"exposure": 3.3}], "mirror": False})
+        s = wait(station, 60)
+        self.assertIsNone(s["error"])
+        self.assertEqual((s["pass"]["got"], s["pass"]["total"]), (140, 140))  # lines of all passes, counted in sensor bytes
+        texts = [t for st, t in seen]
+        self.assertIn("Frame 1 of 2: pass 2 of 2 at exposure 6", texts)
+        self.assertIn("Joining the rows of the sensor", texts)
+        self.assertGreater(len(station.strip_rows(0)[1]), 0)  # the strip is made from the pass at the end
 
 
 class Activity(Base):
@@ -770,3 +993,17 @@ class StoppedInside(Base):
         s = wait(station)
         self.assertEqual((s["error"], s["holder"], fake.calls.count("out")), (None, False, 2))
         self.assertNotIn("quit", fake.calls)
+
+
+class JoinedWidth(unittest.TestCase):
+    """A pass.raw joined from frames says its line width in pass.json: frames.pass_width takes 5184 without it, and an
+    ultra-resolution pass of 10368 pixels was read as twice its lines (on the scanner, 2026-12-11)."""
+
+    def test_join_frames_writes_the_width(self):
+        for width in (frames.WIDTH, 2 * frames.WIDTH):
+            with tempfile.TemporaryDirectory() as d:
+                out = Path(d)
+                np.zeros((4, width, 3), "<u2").tofile(out / "part-1.raw")
+                scanner.join_frames(out, [{"first_line": 10, "window": [0, 1, 0, 1]}], width=width)
+                self.assertEqual(frames.pass_width(out / "pass.raw"), width)
+                self.assertEqual((out / "pass.raw").stat().st_size, session.pass_lines(frames.DPI) * width * 6)

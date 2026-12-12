@@ -16,6 +16,7 @@
 // "optiscan:live", "optiscan:snapshot" and "optiscan:pass-start", /api/scan (and /api/cut) for the size of the
 // pass, and the prefs.
 import { pref, setPref } from "./prefs.js";
+import { zoomButtons, percentText, markZoomButtons, loupeSpot, loupeStepper } from "./viewbar.js";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app"), view = $("scan-view"), box = $("strip-box"), stripImg = $("strip-img");
@@ -24,22 +25,18 @@ const make = (tag, id, html = "") => { const el = document.createElement(tag); e
 // ---------- what the view is made of ----------
 const picture = make("canvas", "sv-pass");
 const bar = make("div", "sv-bar",
-  '<span class="seg" id="sv-zoom"><button data-v="width" title="The width of the pass across the view; scroll along the pass (0 or F)">Width</button>' +
-  '<button data-v="whole" title="The whole pass in the view">Whole</button>' +
-  '<button data-v="0.25" title="A quarter of full size">25 %</button>' +
-  '<button data-v="0.5" title="Half of full size">50 %</button>' +
-  '<button data-v="1" title="Full size: one line of the pass to one pixel of the screen (1); in a scan at 3600 dpi one pixel of the sensor, the grain as it was read. Drag the picture, scroll, or drag the rectangle in the pass on the left">100 %</button>' +
-  '<button data-v="2" title="Twice full size: every pixel of the pass as a square of 2 × 2">200 %</button></span>' +
+  zoomButtons("sv-zoom", "pass", "one line of the pass to one pixel of the screen (1); in a scan at 3600 dpi one pixel of the sensor, the grain as it was read. Drag the rectangle in the pass on the left") +
   '<span id="sv-pct" title="The size shown: 100 % is one line of the pass to one pixel of the screen. Pinch, or hold Cmd or Ctrl and scroll, to change it (up to 800 %)"></span>' +
   '<span class="seg"><button id="sv-loupe-on">Loupe</button></span>' +
   '<span class="seg"><button id="sv-follow" title="Follow the rows the scanner reads now. Drag or scroll the picture to look elsewhere">Follow</button></span>' +
-  '<span id="sv-note"></span><span id="sv-gap"></span><span id="sv-name"></span>');
+  '<span id="sv-note" data-fit="elide"></span><span id="sv-gap"></span><span id="sv-name" data-fit="elide"></span>');
 const loupe = make("div", "sv-loupe", "<canvas></canvas><span></span>");
 const empty = make("div", "sv-empty");
 const patch = make("div", "sv-patch");
 patch.title = "The part of the pass the large picture shows. Drag to move it";
 loupe.hidden = true;
 view.append(picture, loupe, bar, empty);
+loupe.dataset.fit = "float";  // checked against the buttons by tools/uifit.mjs
 for (const el of [picture, loupe]) el.dataset.tip = "";  // no hint over the picture itself: it would lie on the grain
 const ctx = picture.getContext("2d"), glass = loupe.querySelector("canvas"), glassCtx = glass.getContext("2d");
 const HEAD = "The pass, large and raw: the negative as the sensor read it (the frames are developed on the Cut table and in Edit). ";
@@ -103,7 +100,7 @@ function findSource() {
   } else if (src) Object.assign(src, next);
   view.classList.toggle("none", !src);
   view.classList.toggle("live", !!src?.live);
-  empty.textContent = src ? "" : info?.name && !info.ready ? "Reading the scan…" : "No pass here yet. Connect the scanner and press Preview or Scan, or open a scan.";
+  empty.textContent = src ? "" : info?.name && !info.ready ? "Reading the scan…" : "No pass here yet. Connect the scanner and press Preview or Scan.";
   $("sv-follow").classList.toggle("on", follow);
   if (src) { document.documentElement.style.setProperty("--sv-pass", `${src.W} / ${src.H}`); describe(); }
   else { $("sv-name").textContent = ""; patch.hidden = true; loupe.hidden = true; }
@@ -188,12 +185,8 @@ function place() {
   }
   at = { x: Math.round(x * k) / k, y: Math.round(y * k) / k, w, h };
   const pct = percent(), least = wholeZoom() * k * 1.001;  // a size the whole pass is already larger than cannot be chosen
-  for (const b of bar.querySelectorAll("#sv-zoom button")) {
-    const v = b.dataset.v, size = +v;
-    b.classList.toggle("on", size ? typeof mode === "number" && Math.abs(pct - 100 * size) < 0.5 : mode === v);
-    b.disabled = !!size && size <= least;
-  }
-  $("sv-pct").textContent = `${pct < 10 ? pct.toFixed(1) : Math.round(pct)} %`;
+  markZoomButtons(bar.querySelectorAll("#sv-zoom button"), mode, pct, least);
+  $("sv-pct").textContent = percentText(pct);
   // the rectangle in the column: the part of the pass in view
   const x0 = Math.max(0, -at.x) / w, x1 = Math.min(w, rect.width - at.x) / w, y0 = Math.max(0, -at.y) / h, y1 = Math.min(h, rect.height - at.y) / h;
   const on = x1 - x0 < 0.999 || y1 - y0 < 0.999;
@@ -390,7 +383,7 @@ function note() {
     const p = snapPass;
     text = p.frames_total ? `${p.frame ? `Frame ${p.frame}: line` : "Line"} ${p.got} of ${p.total}` : p.total ? `Line ${Math.min(p.total, rows * src.kl)} of ${p.total}` : "";
   } else if (src && !src.live && flights.size) text = "Full resolution…";
-  if ($("sv-note").textContent !== text) $("sv-note").textContent = text;
+  if ($("sv-note").textContent !== text) { $("sv-note").textContent = text; $("sv-note").title = text; }
   view.classList.toggle("busy", !!text && !src?.live);
 }
 
@@ -421,10 +414,8 @@ function paintLoupe() {
   const wait = sharper() && loupeTiles().some((j) => !tiles.has(j.key) && !(missing.get(j.key) > performance.now()));
   loupe.lastChild.textContent = `${m * 100} %${wait ? " · loading…" : src.kl > 1 && !loupeTiles().some((j) => tiles.has(j.key)) ? " · soft" : ""}`;
   loupe.classList.toggle("wait", wait);
-  let x = pointer.x + 22, y = pointer.y + 22;  // by the pointer, on the side where there is room
-  if (x + LOUPE > rect.width - 4) x = pointer.x - 22 - LOUPE;
-  if (y + LOUPE > rect.height - 4) y = pointer.y - 22 - LOUPE;
-  loupe.style.transform = `translate(${Math.round(within(x, 4, Math.max(4, rect.width - LOUPE - 6)))}px, ${Math.round(within(y, 4, Math.max(4, rect.height - LOUPE - 6)))}px)`;
+  const [lx, ly] = loupeSpot(pointer.x, pointer.y, rect);
+  loupe.style.transform = `translate(${lx}px, ${ly}px)`;
 }
 function setLoupe(on) {
   loupeOn = on;
@@ -512,12 +503,11 @@ view.addEventListener("dblclick", (e) => {
   if (!src || e.target.closest("#sv-bar") || performance.now() - clickZoomed < 700) return;  // its first click has just gone to full size
   if (percent() >= 99.5) zoomTo("width", e.clientX, e.clientY);
 });
-let magAt = 0;
+const stepLoupe = loupeStepper();
 function magnify(e) {  // the loupe closer and back
-  const d = e.deltaY || e.deltaX, t = performance.now();
-  if (!d || t - magAt < 220) return;
-  magAt = t;
-  mag = MAGS[within(MAGS.indexOf(mag) + (d < 0 ? 1 : -1), 0, MAGS.length - 1)];
+  const m = stepLoupe(e, mag);
+  if (m === null) return;
+  mag = m;
   setPref("scanview-loupe-mag", mag);
   draw(); rest(60);
 }

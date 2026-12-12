@@ -193,7 +193,7 @@ function loadFrame(n) {
   if (entry) { textures.delete(n); textures.set(n, entry); return entry.promise; }
   entry = { tex: null };
   entry.promise = Promise.all([0, 1, 2, 3].map((level) =>
-    fetch(`/api/frame/${n}/density?level=${level}`).then(async (r) => {
+    fetch(`/api/frame/${n}/density?level=${level}`).catch(() => { throw new Error(`Frame ${n}: the server did not answer`); }).then(async (r) => {
       if (!r.ok) throw new Error(`Frame ${n}: the server answered ${r.status}`);
       const w = +r.headers.get("X-Width"), h = +r.headers.get("X-Height");
       const u16 = new Uint16Array(await r.arrayBuffer());
@@ -238,7 +238,15 @@ function changed(flush = false) {
   detailView.request();
 }
 
-async function save() {
+// `dirty` is emptied as soon as a save is sent: `saving` is what is still on its way to the server.
+let saving = Promise.resolve();
+function save() {
+  const sent = send();
+  saving = Promise.allSettled([saving, sent]);
+  return sent;
+}
+
+async function send() {
   const todo = [...dirty];
   dirty.clear();
   try {
@@ -275,15 +283,14 @@ function updateUi() {
     $(k).nextElementSibling.textContent = k === "brightness" ? String(Math.round(s[k])) : DETAIL.includes(k) ? String(Math.round(s[k])) : s[k].toFixed(2);
   }
   document.querySelectorAll("#dprev button").forEach((b) => b.classList.toggle("on", b.dataset.v === state.dprev));
-  document.querySelectorAll("#preview button").forEach((b) => b.classList.toggle("on", b.dataset.v === state.preview));
+  $("preview").classList.toggle("on", state.preview === "proof");
   document.querySelectorAll("#pack .f b").forEach((b, i) => { b.textContent = `${["Cyan", "Magenta", "Yellow"][i]} ${+s.cmy[i].toFixed(2)}`; });
   document.querySelectorAll("#step button").forEach((b) => b.classList.toggle("on", +b.dataset.v === state.step));
   document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.v === state.mode));
-  document.querySelectorAll("#cells button").forEach((b) => b.classList.toggle("on", (b.dataset.v === "1") === state.cells));
+  $("cells").classList.toggle("on", state.cells);
   document.querySelectorAll("#layout button").forEach((b) => b.classList.toggle("on", state.cells && b.dataset.v === state.layout));
   document.querySelectorAll("#range button").forEach((b) => b.classList.toggle("on", b.dataset.v === state.range));
   drawCurves();
-  document.querySelectorAll("#view button").forEach((b) => b.classList.toggle("on", b.dataset.v === state.view));
   document.querySelectorAll(".win, .card").forEach((el) => el.classList.toggle("on", +el.dataset.n === state.frame));
   document.querySelector(`.card[data-n="${state.frame}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   updateNavigator();
@@ -291,7 +298,7 @@ function updateUi() {
 
 function buildControls() {
   document.querySelectorAll("#dprev button").forEach((b) => (b.onclick = () => { state.dprev = b.dataset.v; updateUi(); requestRedraw(); detailView.request(0); }));
-  document.querySelectorAll("#preview button").forEach((b) => (b.onclick = () => { state.preview = b.dataset.v; updateUi(); requestRedraw(); }));
+  $("preview").onclick = () => { state.preview = state.preview === "proof" ? "display" : "proof"; updateUi(); requestRedraw(); };
   for (const k of ["brightness", "contrast", "saturation", ...DETAIL]) {
     $(k).addEventListener("input", () => { cur()[k] = +$(k).value; changed(); });
     $(k).addEventListener("change", () => $(k).blur());
@@ -319,7 +326,6 @@ function buildControls() {
   document.querySelectorAll("#range button").forEach((b) => (b.onclick = () => { state.range = b.dataset.v; updateUi(); requestRedraw(); }));
   $("reset-ranges").onclick = () => { cur().ranges = clean({}).ranges; changed(true); };
   buildCurves({ cur, changed });
-  document.querySelectorAll("#view button").forEach((b) => (b.onclick = () => setView(b.dataset.v)));
   document.querySelectorAll("#layout button").forEach((b) => (b.onclick = () => {
     state.layout = b.dataset.v; state.cells = true; state.hover = -1;
     setPref("layout", state.layout);
@@ -327,7 +333,7 @@ function buildControls() {
   }));
   $("zoom").insertAdjacentHTML("beforeend", ZOOMS.map((z) => `<button data-z="${z}" data-act="zoom-${z * 100}" title="${z === 1 ? "One pixel of the frame on one pixel of the screen" : `${z * 100} % of the full size`}">${z * 100} %</button>`).join(""));
   document.querySelectorAll("#zoom button").forEach((b) => (b.onclick = () => (b.dataset.z === "fit" ? setView("whole") : setScale(+b.dataset.z))));
-  document.querySelectorAll("#cells button").forEach((b) => (b.onclick = () => { state.cells = b.dataset.v === "1"; state.hover = -1; updateUi(); requestRedraw(); }));
+  $("cells").onclick = () => { state.cells = !state.cells; state.hover = -1; updateUi(); requestRedraw(); };
   $("rot-left").onclick = () => { cur().rotation = (cur().rotation + 270) % 360; changed(true); };
   $("rot-right").onclick = () => { cur().rotation = (cur().rotation + 90) % 360; changed(true); };
   $("reset").onclick = () => { state.settings[state.frame] = clean({ patch: cur().patch }); changed(true); };
@@ -371,7 +377,7 @@ function buildKeys() {
   action("plain", "Plain look, no cells", "Space", () => setPlain(!state.plain));
   action("fit", "Whole frame", "Digit0", () => setView("whole"));
   ZOOMS.forEach((z) => action(`zoom-${z * 100}`, `Zoom ${z * 100} %`, z === 1 ? "KeyZ" : "", () => setScale(z)));
-  action("cells", "Cells on or off", "KeyC", other("cells", () => (state.cells ? 1 : 0)));
+  action("cells", "Cells on or off", "KeyC", click("#cells"));
   action("layout", "Tiles or ring", "KeyT", other("layout", () => state.layout));
   action("bw", "Black and white film on or off", "", () => setBw(!bw));
   action("mode", "Colour or tone steps", "KeyM", other("mode", () => state.mode));
@@ -596,6 +602,7 @@ start()
 // ---------- export: the formats, folders and the work are export.js's; the corrections are saved first ----------
 window.optiscanSave = async () => {
   clearTimeout(saveTimer);
+  await saving;  // a save already sent: the server may not have it yet
   if (dirty.size) await save();  // the server develops with the saved settings
 };
 
