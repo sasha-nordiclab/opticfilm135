@@ -84,11 +84,13 @@ class Flags(unittest.TestCase):
         names = ("_vendor_app_running", "UsbIo", "run_scan", "run_scan_and_eject", "run_session")
         saved = {name: getattr(cli, name) for name in names}
         cli._vendor_app_running, cli.UsbIo = (lambda: False), Io
-        cli.run_scan = lambda io, out, *a: calls.append(("scan", *a)) or 0
-        cli.run_scan_and_eject = lambda io, out, *a: calls.append(("scan and eject", *a)) or 0
-        cli.run_session = lambda io, out, wait, **k: calls.append(("session", k["step_select"], k["levels"], k["exposure"], k["dpi"])) or 0
+        cli.run_scan = lambda io, out, *a, **k: calls.append(("scan", *a, k)) or 0
+        cli.run_scan_and_eject = lambda io, out, *a, **k: calls.append(("scan and eject", *a, k)) or 0
+        cli.run_session = lambda io, out, wait, **k: calls.append(("session", k["step_select"], k["levels"], k["exposure"], k["dpi"],
+                                                                   {key: k[key] for key in ("sensor_speed", "average") if k.get("sensor_speed") == 1})) or 0
+        self.said = io.StringIO()
         try:
-            with contextlib.redirect_stderr(io.StringIO()):
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(self.said):
                 cli.main(list(argv))
         finally:
             for name, f in saved.items():
@@ -96,22 +98,40 @@ class Flags(unittest.TestCase):
         return calls
 
     def test_defaults(self):
-        self.assertEqual(self.asked("scan"), [("scan and eject", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600)])
-        self.assertEqual(self.asked("session"), [("session", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600)])
+        self.assertEqual(self.asked("scan"), [("scan and eject", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600, {"sensor_speed": 1, "average": True})])
+        self.assertEqual(self.asked("session"), [("session", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600, {"sensor_speed": 1, "average": True})])
+        self.assertEqual(self.said.getvalue(), "")  # no fallback, no line
+
+    def test_ultra_resolution_keeps_both_rows(self):
+        self.assertEqual(self.asked("scan", "--ultra-resolution"),
+                         [("scan and eject", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600, {"sensor_speed": 1, "average": False})])
+        self.assertEqual(self.asked("session", "--ultra-resolution")[0][-1], {"sensor_speed": 1, "average": False})
+
+    def test_speed_2_where_speed_1_cannot_run_with_one_line_saying_why(self):
+        for argv, why in ((("--dpi", "300"), "--dpi below 3600"), (("--vendor-levels",), "--vendor-levels"),
+                          (("--open-light",), "--open-light"), (("--after-pass",), "--after-pass without --plan")):
+            calls = self.asked("scan", *argv)
+            self.assertNotIn("sensor_speed", calls[0][-1], argv)
+            lines = self.said.getvalue().splitlines()
+            self.assertEqual(len(lines), 1, argv)
+            self.assertIn(why, lines[0])
+        self.assertEqual(self.asked("session", "--vendor-levels")[0][-1], {})
+        self.assertEqual(self.asked("scan", "--sensor-speed", "2")[0][-1], {})
+        self.assertEqual(self.said.getvalue(), "")  # asked for speed 2: nothing to explain
 
     def test_the_vendors_pass(self):
-        self.assertEqual(self.asked("scan", "--half-steps", "--vendor-levels", "--keep"), [("scan", scan.HALF, None, 1, 3600)])
-        self.assertEqual(self.asked("scan", "--exposure", "1"), [("scan and eject", scan.DEFAULT_STEPS, scan.FLAT, 1, 3600)])
+        self.assertEqual(self.asked("scan", "--half-steps", "--vendor-levels", "--keep"), [("scan", scan.HALF, None, 1, 3600, {})])
+        self.assertEqual(self.asked("scan", "--exposure", "1"), [("scan and eject", scan.DEFAULT_STEPS, scan.FLAT, 1, 3600, {"sensor_speed": 1, "average": True})])
 
     def test_a_lower_resolution_is_made_in_half_steps(self):
         self.assertEqual(self.asked("scan", "--dpi", "300", "--exposure", "1"),
-                         [("scan and eject", scan.HALF, scan.FLAT, 1, 300)])
-        self.assertEqual(self.asked("session", "--dpi", "600"), [("session", scan.HALF, scan.FLAT, 2, 600)])
+                         [("scan and eject", scan.HALF, scan.FLAT, 1, 300, {})])
+        self.assertEqual(self.asked("session", "--dpi", "600"), [("session", scan.HALF, scan.FLAT, 2, 600, {})])
         with self.assertRaises(SystemExit):
             self.asked("scan", "--dpi", "500")
 
     def test_open_light_keeps_the_vendors_exposure(self):
-        self.assertEqual(self.asked("scan", "--open-light"), [("scan and eject", scan.DEFAULT_STEPS, scan.OPEN_LIGHT, 1, 3600)])
+        self.assertEqual(self.asked("scan", "--open-light"), [("scan and eject", scan.DEFAULT_STEPS, scan.OPEN_LIGHT, 1, 3600, {})])
 
     def test_longer_exposure_needs_the_default_levels(self):
         with self.assertRaises(SystemExit):
@@ -143,12 +163,14 @@ class SecondScan(unittest.TestCase):
 
     def test_scan_after_a_pass(self):
         self.assertEqual(self.asked("scan", "--after-pass", "--exposure", "3"),
-                         [("scan", scan.DEFAULT_STEPS, scan.FLAT, 3, 3600, {"after_pass": True}), ("quit",)])
-        self.assertEqual(self.asked("scan", "--keep"), [("scan", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600, {})])
+                         [("scan", scan.DEFAULT_STEPS, scan.FLAT, 3, 3600, {"after_pass": True}), ("quit",)])  # speed 1 not run after a pass: speed 2
+        self.assertEqual(self.asked("scan", "--keep"), [("scan", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600, {"sensor_speed": 1, "average": True})])
 
     def test_scan_at_sensor_speed_1_is_asked_for_by_name_and_only_where_it_goes(self):
         self.assertEqual(self.asked("scan", "--sensor-speed", "1", "--exposure", "2"),
-                         [("scan", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600, {"sensor_speed": 1}), ("quit",)])
+                         [("scan", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600, {"sensor_speed": 1, "average": True}), ("quit",)])
+        self.assertEqual(self.asked("scan", "--sensor-speed", "1", "--ultra-resolution"),
+                         [("scan", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600, {"sensor_speed": 1, "average": False}), ("quit",)])
         self.assertEqual(self.asked("scan", "--sensor-speed", "2"), [("scan", scan.DEFAULT_STEPS, scan.FLAT, 2, 3600, {}), ("quit",)])
 
     def test_prescan_is_a_quick_pass_that_keeps_the_holder_and_measures(self):
@@ -186,11 +208,19 @@ class PerChannel(unittest.TestCase):
 
     def test_sensor_speed_1_goes_with_3600_and_7200_and_the_plain_scan_only(self):
         for argv in (["--dpi", "300"], ["--dpi", "1800"], ["--vendor-levels"], ["--open-light"], ["--after-pass"],
-                     ["--plan", "x", "--ultra"], ["--plan", "x", "--per-channel"], ["--plan", "x", "--vendor-levels"],
-                     ["--plan", "x", "--open-light"]):
+                     ["--plan", "x", "--vendor-levels"], ["--plan", "x", "--open-light"],
+                     ["--ultra-resolution", "--plan", "x", "--ultra"], ["--ultra-resolution", "--plan", "x", "--per-channel"],
+                     ["--ultra-resolution", "--dpi", "300"], ["--ultra-resolution", "--vendor-levels"],
+                     ["--ultra-resolution", "--open-light"], ["--ultra-resolution", "--after-pass"]):
             self.assertEqual(self.parse("scan", "--sensor-speed", "1", *argv)[0], "error", argv)
-        for argv in (["--dpi", "3600"], ["--dpi", "7200"], ["--strip"], ["--mirror"], ["--plan", "x"], ["--plan", "x", "--after-pass"]):
+        for argv in (["--dpi", "3600"], ["--dpi", "7200"], ["--strip"], ["--mirror"], ["--plan", "x"], ["--plan", "x", "--after-pass"],
+                     ["--plan", "x", "--ultra"], ["--plan", "x", "--per-channel"], ["--ultra-resolution", "--plan", "x"]):
             self.assertEqual(self.parse("scan", "--sensor-speed", "1", *argv)[0], 3, argv)  # past the parser: QuickScan check
+
+    def test_ultra_resolution_does_not_go_with_speed_2(self):
+        self.assertEqual(self.parse("scan", "--ultra-resolution", "--sensor-speed", "2")[0], "error")
+        self.assertEqual(self.parse("session", "--ultra-resolution", "--dpi", "600")[0], "error")
+        self.assertEqual(self.parse("session", "--ultra-resolution", "--vendor-levels")[0], "error")
 
     def plan(self, d, sweep=True):
         frames = [{"pass": {"first_line": 3338, "lines": 300, "pixels": [10, 200], **({"sweep": [3, 4], "channel_exposures": [3, 4, 12]} if sweep else {})}},
@@ -254,17 +284,21 @@ class PlanAtSensorSpeed1(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             frames = [{"pass": {"first_line": 3338, "lines": 300, "exposure": e, "pixels": [10, 200]}} for e in (3, 4)]
             (Path(d) / "prescan.json").write_text(json.dumps({"frames": frames}))
-            self.assertEqual(self.asked(d, "--sensor-speed", "1"), [("frames and eject", [3, 4], False, {"mirror": False, "sensor_speed": 1})])
-            self.assertEqual(self.asked(d, "--sensor-speed", "1", "--keep", "--after-pass"),
-                             [("frames", [3, 4], True, {"mirror": False, "sensor_speed": 1})])
+            self.assertEqual(self.asked(d, "--sensor-speed", "1"), [("frames and eject", [3, 4], False, {"mirror": False, "sensor_speed": 1, "average": True})])
+            self.assertEqual(self.asked(d, "--keep", "--after-pass"),
+                             [("frames", [3, 4], True, {"mirror": False, "sensor_speed": 1, "average": True})])  # the default
+            self.assertEqual(self.asked(d, "--ultra-resolution", "--keep"),
+                             [("frames", [3, 4], False, {"mirror": False, "sensor_speed": 1, "average": False})])
             self.assertEqual(self.asked(d, "--sensor-speed", "1", "--exposures", "2,6")[0][1], [2, 6])
-            # without the option the call is as it was
-            self.assertEqual(self.asked(d), [("frames and eject", [3, 4], False, {"mirror": False})])
-            self.assertEqual(self.asked(d, "--keep"), [("frames", [3, 4], False, {"mirror": False})])
+            # speed 2 only when asked for: the vendor's one row
+            self.assertEqual(self.asked(d, "--sensor-speed", "2"), [("frames and eject", [3, 4], False, {"mirror": False})])
+            self.assertEqual(self.asked(d, "--sensor-speed", "2", "--keep"), [("frames", [3, 4], False, {"mirror": False})])
 
-    def test_after_pass_without_a_plan_is_refused(self):
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+    def test_after_pass_without_a_plan_is_refused_at_speed_1_and_says_so(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
             cli.main(["scan", "--sensor-speed", "1", "--after-pass"])
+        self.assertIn("not been run", err.getvalue())
 
 
 class BadInput(unittest.TestCase):

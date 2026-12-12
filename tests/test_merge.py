@@ -291,3 +291,18 @@ class NPassesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(np is None, "numpy")
+class ReadPassesTest(unittest.TestCase):
+    def test_sensor_files_beside_the_passes_are_not_passes(self):
+        # an ultra-resolution scan frame by frame keeps frame-N-sensor.raw next to frame-N.raw
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for name in ("frame-1.raw", "frame-1-sensor.raw", "frame-2.raw", "frame-2-sensor.raw"):
+                (d / name).write_bytes(b"\0" * 12)
+            (d / "passes.json").write_text(json.dumps({"passes": [{"exposure": 2.8, "frame": 1}, {"exposure": 1, "frame": 2}]}))
+            recs = merge.read_passes(d)
+        self.assertEqual([r["path"].name for r in recs], ["frame-1.raw", "frame-2.raw"])
+        self.assertEqual([r["exposure"] for r in recs], [2.8, 1])

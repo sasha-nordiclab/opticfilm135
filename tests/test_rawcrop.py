@@ -109,7 +109,7 @@ class RawLinesOfAFramesJob(test_scanner.FrameByFrame):
             self.assertTrue((rows == self.stored(0, len(rows))).all())
             self.assertTrue((rows[have:] == 0).all())
             partial += 0 < have < 340
-        self.assertGreater(partial, 0)
+        self.assertEqual(partial, 0)  # sensor speed 1 gives no picture while it runs: the lines are served once the rows are joined
         s = wait(station)
         rows, have = station.raw_lines(0, 400)  # joined into pass.raw: the same lines
         self.assertEqual(have, session.pass_lines(3600))

@@ -177,6 +177,51 @@ class Develop(unittest.TestCase):
             self.assertEqual(int(got[1, 1].max()), 0)
 
 
+class Averaged(unittest.TestCase):
+    def test_pairs_are_averaged_as_floats_before_the_clip(self):
+        s = np.zeros((6, PIXELS, 3), dtype="<u2")
+        for y in range(6):
+            s[y, 1::2] = 1000 + 10 * y   # odd: own line
+            s[y, 0::2] = 2000 + 10 * y   # even: from line y - 2
+        zero, one = np.zeros((PIXELS, 3), np.float32), np.ones((PIXELS, 3), np.float32)
+        out = wide.corrected(s, 0, 6, zero, one, 2, average=True)
+        self.assertEqual(out.shape, (6, PIXELS // 2, 3))
+        self.assertTrue(np.all(out[4] == (2020 + 1040) // 2))
+        self.assertTrue(np.all(out[0] == (2000 + 1000) // 2))  # no line 2 earlier: line 0
+        # a pair of -3 and 10 after the dark level: the float mean 3.5 rounds to 4 (clipped first it would be 5)
+        t = np.zeros((1, PIXELS, 3), dtype="<u2")
+        t[0, 0::2], t[0, 1::2] = 97, 110
+        got = wide.corrected(t, 0, 1, np.full((PIXELS, 3), 100, np.float32), one, 0, average=True)
+        self.assertTrue(np.all(got == 4))
+
+    def test_develop_pass_json_and_values(self):
+        d, out = Develop.scene(self)
+        with d:
+            said = []
+            path = wide.develop(out, said.append, average=True)
+            self.assertEqual(path.stat().st_size, 11 * PIXELS // 2 * 6)
+            meta = json.loads((out / "pass.json").read_text())
+            self.assertEqual(meta, {"line_pixels": PIXELS // 2, "dpi": 3600, "lines": 11, "row_distance": 2, "averaged": True})
+            got = np.fromfile(path, dtype="<u2").reshape(11, PIXELS // 2, 3)
+            # gain 2 (40000 over 20000 of light): even pixel of y - 2 has 100 (y - 2) + 50, odd 100 y
+            self.assertTrue(np.all(got[5, :, 0] == 2 * (350 + 500) // 2))
+            self.assertIn("lines of 8 pixels", said[0])
+
+    def test_exposure_keys_by_number(self):
+        by = {"1": {}, "2": {}, "2.8": {}}
+        for e in (2, 2.0, "2"):
+            self.assertEqual(wide.exposure_key(by, e), "2")
+        self.assertEqual(wide.exposure_key(by, 2.8), "2.8")
+        with self.assertRaises(KeyError):
+            wide.exposure_key(by, 3)
+
+    def test_develop_finds_a_float_exposure(self):
+        d, out = DevelopByExposure.directory(self)
+        with d:
+            wide.develop(out, lambda s: None, sensor="frame-2-sensor.raw", out="frame-2.raw", exposure=2.0, average=True)
+            self.assertEqual(json.loads((out / "frame-2.json").read_text())["line_pixels"], PIXELS // 2)
+
+
 class DevelopByExposure(unittest.TestCase):
     """Two passes of a scan frame by frame: their own dark file and targets."""
 

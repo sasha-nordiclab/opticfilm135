@@ -16,6 +16,14 @@ thought though in one go:
 
 pass.raw has as many lines as sensor.raw, each of 10368 pixels, and pass.json
 beside it says so (optiscan/frames.py reads it).
+
+`average` (the normal scan; without it the "ultra resolution" scan): after
+that, every aligned pair of pixels (2i, 2i+1) becomes one, the rounded mean of
+the two corrected values taken as floats, before they are clipped to 0..65535
+(clipping first would bias the mean up wherever a noisy dark pixel goes below
+zero). Lines of 5184 pixels, pass.json says "averaged": true and the
+row_distance used. The key of `exposure` in sensor.json "by_exposure" is found
+by number: 2, 2.0 and "2" are the same key.
 """
 
 from __future__ import annotations
@@ -61,24 +69,40 @@ def row_distance(dpi: int) -> int:
     return ROW_LINES * dpi // 3600
 
 
-def corrected(sensor: np.ndarray, y0: int, y1: int, dark: np.ndarray, gain: np.ndarray, distance: int) -> np.ndarray:
-    """Lines y0..y1 of pass.raw from the lines of the sensor."""
+def corrected(sensor: np.ndarray, y0: int, y1: int, dark: np.ndarray, gain: np.ndarray, distance: int,
+              average: bool = False) -> np.ndarray:
+    """Lines y0..y1 of pass.raw from the lines of the sensor; `average`: the
+    pixel pairs (2i, 2i+1) averaged into one, as floats before the clip."""
     block = sensor[y0:y1].astype(np.float32)
     early = np.clip(np.arange(y0, y1) - distance, 0, None)
     block[:, 0::2] = sensor[early, 0::2]
-    return np.clip(np.rint((block - dark) * gain), 0, 65535).astype("<u2")
+    block = (block - dark) * gain
+    if average:
+        block = (block[:, 0::2] + block[:, 1::2]) / 2
+    return np.clip(np.rint(block), 0, 65535).astype("<u2")
+
+
+def exposure_key(by_exposure: dict, exposure) -> str:
+    """The key of `by_exposure` for `exposure` (keys are str(n) of what
+    optiscan/widescan.py info() was given: "2", "2.8", perhaps "2.0")."""
+    want = float(exposure)
+    for key in by_exposure:
+        if float(key) == want:
+            return key
+    raise KeyError(f"no dark lines for exposure {exposure:g}; there are {', '.join(by_exposure)}")
 
 
 def develop(directory: Path, report=print, sensor: str = "sensor.raw", out: str = "pass.raw",
-            exposure: int | None = None) -> Path:
+            exposure: float | None = None, average: bool = False) -> Path:
     """Write pass.raw and pass.json into `directory` from its sensor.raw,
     sensor.json and the still lines; returns the path of pass.raw. For a pass
     of a scan frame by frame: its file `sensor`, the file to write, `out`
-    (with its .json beside it) and its `exposure`."""
+    (with its .json beside it) and its `exposure`. `average`: lines of half the
+    pixels, the two rows averaged (see above)."""
     directory = Path(directory)
     info = json.loads((directory / "sensor.json").read_text())
     if exposure is not None:
-        info.update(info["by_exposure"][str(exposure)])
+        info.update(info["by_exposure"][exposure_key(info["by_exposure"], exposure)])
     pixels = info["line_pixels"]
 
     def still(key: str) -> np.ndarray:
@@ -91,8 +115,43 @@ def develop(directory: Path, report=print, sensor: str = "sensor.raw", out: str 
     path = directory / out
     with open(path, "wb") as f:
         for y0 in range(0, len(sensor), CHUNK):
-            f.write(corrected(sensor, y0, min(y0 + CHUNK, len(sensor)), dark, gain, distance).tobytes())
+            f.write(corrected(sensor, y0, min(y0 + CHUNK, len(sensor)), dark, gain, distance, average).tobytes())
     path.with_suffix(".json").write_text(json.dumps(
-        {"line_pixels": pixels, "dpi": info["dpi"], "lines": len(sensor), "row_distance": distance}, indent=1))
-    report(f"{path}: {len(sensor)} lines of {pixels} pixels, the rows {distance} lines apart brought together")
+        {"line_pixels": pixels // 2 if average else pixels, "dpi": info["dpi"], "lines": len(sensor),
+         "row_distance": distance, **({"averaged": True} if average else {})}, indent=1))
+    report(f"{path}: {len(sensor)} lines of {pixels // 2 if average else pixels} pixels, the rows {distance} lines apart "
+           + ("brought together and averaged" if average else "brought together"))
     return path
+
+
+def halve(path: Path, width: int, lines: int | None = None) -> int:
+    """The pass `path` (lines of `width` pixels) in place at half the lines: each pair of lines (2i, 2i+1) averaged
+    into one, as floats before the rounding; a last odd line stands alone. Padded with black up to `lines` when given
+    (a whole pass of 36219 lines gives 18110, the lines of a whole pass at 1800 dpi). The .json beside it, if any, is
+    told the new dpi and lines. The "half resolution" scan: the normal scan with twice the averaging along, and the
+    editor's export of a pass at 1800 dpi averages the pixel pairs across too. Returns the lines written."""
+    path = Path(path)
+    src = np.memmap(path, dtype="<u2", mode="r")
+    src = src[: len(src) // (width * 3) * width * 3].reshape(-1, width, 3)
+    tmp = path.with_name(path.name + ".half")
+    n = 0
+    with open(tmp, "wb") as f:
+        for y0 in range(0, len(src), 2 * CHUNK):
+            block = src[y0 : y0 + 2 * CHUNK].astype(np.float32)
+            if len(block) % 2:
+                block = np.concatenate([block, block[-1:]])
+            out = np.clip(np.rint((block[0::2] + block[1::2]) / 2), 0, 65535).astype("<u2")
+            f.write(out.tobytes())
+            n += len(out)
+        if lines is not None and lines > n:
+            f.write(bytes((lines - n) * width * 6))
+            n = lines
+    del src
+    tmp.replace(path)
+    side = path.with_suffix(".json")
+    if side.exists():
+        about = json.loads(side.read_text())
+        about.update({"dpi": about.get("dpi", 3600) // 2, "lines": n, "halved": True})
+        side.write_text(json.dumps(about, indent=1))
+    return n
+

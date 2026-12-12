@@ -441,3 +441,19 @@ class ChainForward(unittest.TestCase):
         framescan.scan_frames(io, lambda n, d: None, passes, sleep=io.sleep, clock=io.clock, dpi=300)
         self.assertEqual(len(io.moves), 1)
         self.assertEqual((io.place, io.status() & 0xF8), (0, 0xF8))
+
+
+class ChainAt7200(unittest.TestCase):
+    """chain_sweeps at 7200: the frames' lines at 7200, each move to a whole line of 3600."""
+
+    def test_moves_go_to_lines_of_3600_and_the_chain_runs_on(self):
+        frames = [{"number": 1, "first_line": 6677, "lines": 11098, "sweep": [3]},
+                  {"number": 2, "first_line": 17428, "lines": 11074, "sweep": [3, 8]}]
+        passes = framescan.chain_sweeps(frames, 7200)
+        first, second, extra = passes[0], passes[1], passes[2]
+        self.assertEqual((first["first_line"], first["at_line"]), (3338, 6676))
+        self.assertTrue(first["stay"] and second["here"])
+        self.assertEqual(second["first_line"], second["at_line"] // 2)
+        self.assertEqual(first["at_line"] + first["lines"], second["at_line"])  # no gap between the frames
+        self.assertEqual((extra["pass_of_frame"], extra["first_line"], extra["at_line"] % 2), (1, extra["at_line"] // 2, 0))
+        framescan.FramePasses(None, None, passes, dpi=7200)  # within the whole pass

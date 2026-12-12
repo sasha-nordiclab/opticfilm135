@@ -74,7 +74,7 @@ STATUS_AT_FRAME = PWRBIT | BUFEMPTY | FEEDFSH | SCANFSH | LAMP  # 0xf4: as after
 LEAST_FIRST_LINE = RAMP_STEPS + 1
 STOP_LIMIT_SECONDS = 3.0  # for the motor to stop after the last data of a pass that stays
 HOME_LINES = 64  # the short pass with AGOHOME that brings the holder home after a cancel in a pass that stays
-PASS_DPIS = (300, 3600)  # of the passes of a scan frame by frame
+PASS_DPIS = (300, 3600, 7200)  # of the passes of a scan frame by frame (7200: both rows of the sensor, widescan.py)
 PREVIEW_DPI = 300
 LEAST_PREVIEW_ROW = -(-(LEAST_FIRST_LINE + 3600 // PREVIEW_DPI * 9) // (3600 // PREVIEW_DPI))  # the move to it is still a move
 PREVIEW_MARGIN = 32  # lines of the preview before and after a frame's window (the one run on the scanner, 2026-12-10, came 13 lines late with 16)
@@ -133,7 +133,10 @@ def chain_sweeps(frames, dpi: int = 3600) -> list:
     "pass_of_frame" and "at_line" (its first line in a whole pass at `dpi`); within a run all passes but the last
     "stay" and all but the first are "here". Not the vendor's; ran on the scanner 2026-12-10 (the preview of six
     frames in one run, frames 2 and 3 at 3600 in one run)."""
-    per_line = 3600 // dpi
+    # where a pass begins, in lines of a whole pass at 3600 dpi (the fast move counts in them); at 7200 the pass
+    # after a move begins at the even line below
+    to_3600 = (lambda line: line * (3600 // dpi)) if dpi <= 3600 else (lambda line: line // (dpi // 3600))
+    from_3600 = (lambda line: line // (3600 // dpi)) if dpi <= 3600 else (lambda line: line * (dpi // 3600))
     spans = []
     for number, f in enumerate(frames, 1):
         if not f["sweep"]:
@@ -146,7 +149,7 @@ def chain_sweeps(frames, dpi: int = 3600) -> list:
     if any(b[0] < a[0] for a, b in zip(spans, spans[1:])):
         raise ValueError("the frames must be in their order along the holder")
     late = (lambda e: PREVIEW_LATE[0] + PREVIEW_LATE[1] * e) if dpi == PREVIEW_DPI else (lambda e: 0.0)
-    first = (lambda row, e: preview_start(row, e)) if dpi == PREVIEW_DPI else (lambda row, e: row)
+    first = (lambda row, e: preview_start(row, e)) if dpi == PREVIEW_DPI else (lambda row, e: to_3600(row))
     nexts = [k + 1 < len(frames) and frames[k].get("number") is not None and frames[k + 1].get("number") == frames[k]["number"] + 1
              for k in range(len(frames))]  # frame k runs on into frame k + 1
     bounds = []
@@ -163,8 +166,11 @@ def chain_sweeps(frames, dpi: int = 3600) -> list:
             lo, hi = bounds[k]
             e = f["sweep"][i]
             on_from = k > 0 and nexts[k - 1] and have[k - 1]  # starts where the pass of frame k - 1 stopped
-            p = {"first_line": lo * per_line if on_from else first(lo, e), "lines": hi - lo, "exposure": e,
+            p = {"first_line": to_3600(lo) if on_from else first(lo, e), "lines": hi - lo, "exposure": e,
                  "frame": k + 1, "pass_of_frame": i, "at_line": lo}
+            if dpi > 3600 and not on_from:  # the move goes to whole lines of 3600: the pass begins there
+                p["at_line"] = from_3600(p["first_line"])
+                p["lines"] = hi - p["at_line"]
             if on_from:
                 # a pass started from a stop comes late by the same ramp as one after a move, the pass before as well
                 p["here"], p["at_line"] = True, lo + round(late(e) - late(frames[k - 1]["sweep"][i]))
@@ -202,10 +208,10 @@ class FramePasses(Scan):
         in a fraction of the time. Not the vendor's; run once on the scanner, 2026-12-10 (one frame, exposures 3.3, 5.5, 12)."""
         if dpi not in PASS_DPIS:
             raise ValueError("a scan frame by frame is made at %s dpi" % " or ".join(map(str, PASS_DPIS)))
-        super().__init__(io, None, sleep, clock, lamp_on, DEFAULT_STEPS if dpi == 3600 else HALF, FLAT, 1, dpi, after_pass)
+        super().__init__(io, None, sleep, clock, lamp_on, DEFAULT_STEPS if dpi >= 3600 else HALF, FLAT, 1, dpi, after_pass)
         self.line_gain = _HALF_SCALE
         self.passes = list(passes)
-        end, per_line = session.pass_lines(3600), 3600 // dpi
+        end, per_line = session.pass_lines(3600), 3600 / dpi  # a line of the pass in lines of 3600 dpi
         for p in self.passes:
             if not p.get("here", False):
                 feed_steps(p["first_line"])

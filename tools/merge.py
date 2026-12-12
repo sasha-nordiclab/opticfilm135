@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -100,10 +101,12 @@ class MergeError(Exception):
 
 # ---- passes and groups -----------------------------------------------------
 
-def read_passes(src: Path) -> list:
+def read_passes(src: Path, width: int = bt.LINE_PIXELS) -> list:
     """[record] per frame-N.raw: dict(number, path, exposure, backward, frame,
-    pass_of_frame, window). The raw data is loaded later, one group at a time."""
-    files = sorted(src.glob("frame-*.raw"), key=lambda f: int(f.stem.split("-")[1]))
+    pass_of_frame, window, width). The raw data is loaded later, one group at a
+    time, as lines of `width` pixels."""
+    # frame-N.raw only: a scan at sensor speed 1 in ultra resolution keeps frame-N-sensor.raw beside them
+    files = sorted((f for f in src.glob("frame-*.raw") if re.fullmatch(r"frame-\d+", f.stem)), key=lambda f: int(f.stem.split("-")[1]))
     plan = src / "passes.json"
     meta = json.loads(plan.read_text())["passes"] if plan.exists() else []
     out = []
@@ -112,7 +115,7 @@ def read_passes(src: Path) -> list:
         out.append({"number": int(f.stem.split("-")[1]), "path": f, "exposure": m.get("exposure"),
                     "backward": bool(m.get("reverse", k % 2 == 1 and not meta)),
                     "frame": m.get("frame"), "pass_of_frame": m.get("pass_of_frame"),
-                    "window": m.get("window_pixels")})
+                    "window": m.get("window_pixels"), "width": width})
     return out
 
 
@@ -145,7 +148,7 @@ def reference_first(recs: list) -> tuple:
 
 def raw_of(rec: dict) -> np.ndarray:
     """The pass along the holder, lines running like a forward pass."""
-    a = rec["raw"] if "raw" in rec else bt.load(rec["path"])
+    a = rec["raw"] if "raw" in rec else bt.load(rec["path"], rec.get("width", bt.LINE_PIXELS))
     return a[::-1] if rec["backward"] else a
 
 

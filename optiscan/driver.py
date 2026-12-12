@@ -146,6 +146,7 @@ class Driver:
         self._scan_class = scan_seq.Scan  # tests put a model-friendly subclass here
         self._wide_class = widescan.WideScan
         self._frames_class = framescan.ChannelPasses  # FramePasses that also takes the long exposures of a colour of its own
+        self._wide_frames_class = widescan.WideFramePasses  # the same at sensor speed 1
 
     @classmethod
     def over(cls, io, **kwargs) -> "Driver":
@@ -450,13 +451,20 @@ class Driver:
         finally:
             self._lock.release()
 
-    def scan_frames(self, out: Path, passes: list, after_pass: bool = False, on_data=None, dpi: int = 3600) -> dict:
+    def scan_frames(self, out: Path, passes: list, after_pass: bool = False, on_data=None, dpi: int = 3600,
+                    sensor_speed: int = 2, average: bool = True) -> dict:
         """The scan frame by frame of optiscan/framescan.py (`dpi` 300: every pass a quick one, the "lines" of
         `passes` at 300 dpi): one calibration, then every pass of `passes` (dicts
         with "first_line", "lines", "exposure") into frame-N.raw in `out`, with the calibration .bin files and
         passes.json as `python -m optiscan scan --plan` writes them. `on_data(number, data)` gets the image data of
-        pass `number` (from 0) as it arrives. Lines of 5184 pixels only. The result is the run's, with "frames"
-        (the files), "lines" and "of_lines" (of all passes together) and "after".
+        pass `number` (from 0) as it arrives. The result is the run's, with "frames" (the files), "lines" and
+        "of_lines" (of all passes together) and "after".
+
+        `sensor_speed` 1 (3600 or 7200 dpi): both rows of the sensor (optiscan/widescan.py WideFramePasses). What the
+        sensor gives goes to frame-N-sensor.raw, with sensor.json; after the run optiscan/picture/wide.py makes
+        frame-N.raw of each, the two rows averaged into lines of 5184 pixels (`average`, the normal scan) or kept
+        as lines of 10368 (ultra resolution), and the sensor files are removed when averaged. `on_data` is not
+        called at speed 1: the data as it comes is not yet a picture. "lines" and "of_lines" count sensor lines.
 
         Cancelling ends the pass under way as a whole pass is ended (the chip brings the holder home); from the
         middle of the holder that has never been run on the scanner."""
@@ -468,15 +476,24 @@ class Driver:
             reason = (calibrate.after_pass_problem if after_pass else calibrate.after_load_problem)(state, reg03, status)
             if reason:
                 raise Refused(reason)
+            wide = sensor_speed == 1
+            if sensor_speed not in (1, 2):
+                raise Refused("the sensor speed is 1 (both rows) or 2 (the vendor's one row)")
+            if wide and dpi not in widescan.DPIS:
+                raise Refused("a scan frame by frame at sensor speed 1 is made at 3600 or 7200 dpi")
             try:
-                run = self._frames_class(io, None, passes, sleep=self._sleep, clock=self._clock, lamp_on=reg03 == 0x30, after_pass=after_pass, **({"dpi": dpi} if dpi != 3600 else {}))
+                if wide:
+                    run = self._wide_frames_class(io, None, passes, sleep=self._sleep, clock=self._clock, lamp_on=reg03 == 0x30, after_pass=after_pass, dpi=dpi)
+                else:
+                    run = self._frames_class(io, None, passes, sleep=self._sleep, clock=self._clock, lamp_on=reg03 == 0x30, after_pass=after_pass, **({"dpi": dpi} if dpi != 3600 else {}))
             except ValueError as e:
                 raise Refused(str(e)) from e
             io.join()
             out.mkdir(parents=True, exist_ok=True)
-            line_bytes = session.LINE_BYTES
+            line_bytes = widescan.LINE_BYTES if wide else session.LINE_BYTES
             paths = [out / f"frame-{n}.raw" for n in range(1, len(passes) + 1)]
-            files = [open(path, "wb") for path in paths]
+            captured = [out / f"frame-{n}-sensor.raw" for n in range(1, len(passes) + 1)] if wide else paths
+            files = [open(path, "wb") for path in captured]
             total = sum(p["lines"] for p in passes) * line_bytes
             got, r, stopped = 0, None, None
 
@@ -485,7 +502,7 @@ class Driver:
                 files[number].write(data)
                 files[number].flush()  # what on_data tells of is in the file: the application reads the passes while they come
                 got += len(data)
-                if on_data:
+                if on_data and not wide:
                     on_data(number, data)
                 self._emit("scan", "data", got=got, total=total)
                 if self._cancel.is_set():
@@ -508,14 +525,28 @@ class Driver:
             lines, of_lines = got // line_bytes, total // line_bytes
             if stopped is not None:
                 self._emit("scan", "stopped")
-                raise Stopped(str(stopped), run.status, after, isinstance(stopped, Cancelled), paths[0], lines, of_lines,
+                raise Stopped(str(stopped), run.status, after, isinstance(stopped, Cancelled), captured[0], lines, of_lines,
                               home=isinstance(stopped, Cancelled) and getattr(run, "home", False)) from stopped
+            more = {"sensor_speed": 1, "averaged": average} if wide else {}
             (out / "passes.json").write_text(json.dumps({"dpi": dpi, "passes": passes, "done": r["passes"], "gains": list(r["gains"]),
-                                                         "table_level": list(scan_seq.FLAT[1])}, indent=1) + "\n")
+                                                         "table_level": list(scan_seq.FLAT[1]), **more}, indent=1) + "\n")
+            if wide:
+                self._develop_frames(out, run, passes, captured, paths, average)
             self._emit("scan", "done")
             return {**r, "frames": paths, "line_bytes": line_bytes, "lines": lines, "of_lines": of_lines, "after": after}
         finally:
             self._lock.release()
+
+    def _develop_frames(self, out: Path, run, passes: list, captured: list, paths: list, average: bool) -> None:
+        """frame-N.raw of every frame-N-sensor.raw of a scan frame by frame at sensor speed 1 (optiscan/picture/wide.py),
+        the sensor files removed once averaged. Nothing is sent to the scanner."""
+        from .picture import wide  # numpy is needed only here
+        (out / "sensor.json").write_text(json.dumps(widescan.info(run), indent=1) + "\n")
+        self._emit("scan", "develop")
+        for p, source, path in zip(passes, captured, paths):
+            wide.develop(out, report=lambda text: None, sensor=source.name, out=path.name, exposure=p["exposure"], average=average)
+            if average:
+                source.unlink()
 
     def eject(self) -> dict:
         """The eject of optiscan/quit.py: the quit move without the standby."""

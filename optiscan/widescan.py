@@ -12,14 +12,18 @@ frame once (2026-12-08, six frames). Its parts had run before, one by one:
   (Scan._still_lines: optiscan/sweep.py and the dark lines of a longer exposure,
   2026-12-07, all at speed 2).
 
-What no run has had yet: a cancelled pass at speed 1 (Wide._cancelled_home).
+What no run has had yet: a cancelled pass at speed 1 (Wide._cancelled_home,
+Wide._cancelled_away).
 
 `WideFramePasses` is the scan frame by frame (optiscan/framescan.py) made the
 same way: one calibration, the dark lines once for every exposure of the plan,
 the open light once, then per frame the fast move, the pass and the chip's
-return, and the registers of speed 2 at the end. Forward passes with the
-chip's return only: a pass backwards would see the two rows in the other
-order. Ran on the scanner once (2026-12-08).
+return, and the registers of speed 2 at the end. Ran on the scanner with a
+return after every frame (2026-12-08). It takes the exposures of
+framescan.ChannelPasses and the forward chains of framescan.chain_sweeps
+(neighbouring frames in one run, "stay" and "here", no return between them:
+written 2026-12-11, not run on the scanner at speed 1). Forward passes only:
+a pass backwards would see the two rows in the other order.
 
 The chip's shading table has 5184 entries, and where it would keep one of
 twice the length is not known. So nothing is uploaded and every scan is read
@@ -43,7 +47,7 @@ import time
 
 from . import afe, session
 from .calibrate import PAUSE_SETTLE, STATUS_IDLE
-from .framescan import FramePasses
+from .framescan import ChannelPasses, FramePasses
 from .scan import DEFAULT_STEPS, FLAT, LINEDARK, LPERIOD, PAUSE_LAMP_DARK, Scan, divided, exposure_ticks
 from .sequence import REG_STATUS, Aborted, Cancelled
 from .speedtest import REG32_SPEED1, REG32_SPEED2, SPEED2_BACK, WIDE
@@ -97,6 +101,17 @@ class Wide:
             self.home = False
             raise Cancelled(f"cancelled; {e}") from e
 
+    def _cancelled_away(self) -> None:
+        """As framescan.FramePasses's (a cancel in a pass that stays: a short pass lets the chip bring the holder
+        home), then the registers of sensor speed 2 once the holder is home. Not run on the scanner."""
+        super()._cancelled_away()
+        if getattr(self, "home", False):
+            try:
+                self._to_speed2()
+            except Aborted as e:
+                self.home = False
+                raise Cancelled(f"cancelled; {e}") from e
+
     def _to_speed2(self) -> None:
         self.where = "registers of sensor speed 2"
         self.text(*SPEED2_BACK)
@@ -131,13 +146,18 @@ class WideScan(Wide, Scan):
 
 
 class WideFramePasses(Wide, FramePasses):
+    exposures = ChannelPasses.exposures  # the extra passes of a frame (OptiScan) go up to 12
+
     def __init__(self, io, sink, passes, sleep=time.sleep, clock=time.monotonic, lamp_on: bool = False,
-                 after_pass: bool = False):
-        """As framescan.FramePasses; `sink(number, data)` gets lines of 62208
-        bytes."""
-        if any(p.get(key) for p in passes for key in ("reverse", "stay", "here")):
-            raise ValueError("at sensor speed 1 a frame's pass runs forward and the chip brings the holder back")
-        super().__init__(io, sink, passes, sleep, clock, lamp_on, after_pass)
+                 after_pass: bool = False, dpi: int = 3600):
+        """As framescan.FramePasses at 3600 or 7200 dpi; `sink(number, data)` gets lines of 62208 bytes. Forward
+        passes only, with the chip's return or chained ("stay", then "here"). 7200 frame by frame: not run on the
+        scanner."""
+        if any(p.get("reverse") for p in passes):
+            raise ValueError("at sensor speed 1 a frame's pass runs forward: backwards the two rows of the sensor come in the other order")
+        if dpi not in DPIS:
+            raise ValueError(f"a pass at sensor speed 1 is made at {DPIS} lines per inch")
+        super().__init__(io, sink, passes, sleep, clock, lamp_on, after_pass, dpi)
         self.sensor_speed = 1
 
     def _prepare(self, result: dict) -> dict:

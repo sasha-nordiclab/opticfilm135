@@ -60,9 +60,10 @@ GOOD = 0.25                # correlation that counts as a match
 CLEAR = 0.2                # by which the better of flipped/unflipped must lead
 
 
-def load(path: Path) -> np.ndarray:
+def load(path: Path, width: int = LINE_PIXELS) -> np.ndarray:
+    """The pass `path`, lines of `width` pixels (10368 for both rows of the sensor kept)."""
     data = np.memmap(path, dtype="<u2", mode="r")
-    return data[: len(data) // (LINE_PIXELS * 3) * LINE_PIXELS * 3].reshape(-1, LINE_PIXELS, 3)
+    return data[: len(data) // (width * 3) * width * 3].reshape(-1, width, 3)
 
 
 def feature(a: np.ndarray, c: int, margin: int) -> np.ndarray:

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from optiscan import __main__ as cli
 from optiscan import scan, session, shading, tiff, widescan
+from optiscan.sequence import Cancelled
 from optiscan.speedtest import SPEED2_BACK
 from test_speedtest import SPEED1, SPEED2, Speed1Model
 
@@ -261,17 +262,50 @@ class FramePasses(unittest.TestCase):
 
 
 class FramePassesRefused(unittest.TestCase):
-    def test_a_pass_that_does_not_run_forward_with_the_chip_back(self):
-        for key in ("reverse", "stay", "here"):
-            with self.subTest(key), self.assertRaises(ValueError):
-                widescan.WideFramePasses(None, None, [dict(PASSES[0], **{key: True})])
+    def test_a_pass_backwards_is_refused(self):
+        with self.assertRaises(ValueError):
+            widescan.WideFramePasses(None, None, [dict(PASSES[0], reverse=True)])
+        with self.assertRaises(ValueError):
+            widescan.WideFramePasses(None, None, [dict(PASSES[0], reverse=True, here=True)])
+
+    def test_forward_chains_and_the_long_exposures_are_accepted(self):
+        stay = dict(PASSES[0], stay=True)
+        here = dict(PASSES[1], first_line=PASSES[0]["first_line"] + 20, here=True)
+        widescan.WideFramePasses(None, None, [stay, here])
+        widescan.WideFramePasses(None, None, [dict(PASSES[0], exposure=12)])
+
+
+class Chain(unittest.TestCase):
+    def test_a_chain_of_frames_runs_forward_without_a_return(self):
+        passes = [dict(PASSES[0], stay=True), dict(PASSES[1], first_line=PASSES[0]["first_line"] + 20, here=True, exposure=12)]
+        model, run, result, got = run_frames(passes)
+        self.assertEqual(got, {0: 40 * 62208, 1: 40 * 62208})
+        self.assertEqual(len(model.moves), 1)  # one fast move, the second pass begins where the first stopped
+        self.assertEqual(model.regs[0x32], 0x9D)
+        self.assertEqual(model.place, 0)
+        self.assertEqual(sorted(widescan.info(run)["by_exposure"], key=int), ["1", "2", "12"])
+
+    def test_a_cancel_in_a_pass_that_stays_ends_with_the_registers_of_speed_2(self):
+        passes = [dict(PASSES[0], stay=True), dict(PASSES[1], first_line=PASSES[0]["first_line"] + 20, here=True)]
+        model = WideModel()
+
+        def sink(number, data):
+            raise Cancelled("cancel")
+
+        run = widescan.WideFramePasses(model, sink, passes, sleep=model.sleep, clock=model.clock)
+        with self.assertRaises(Cancelled):
+            run.run()
+        self.assertTrue(run.home)
+        self.assertEqual(writes(model, 0x32)[-1], 0x9D)  # 0x1d | 0x80
+        for reg, value in SPEED2.items():
+            self.assertEqual(model.regs[int(reg, 16)], value, reg)
 
 
 class RunScanFrames(unittest.TestCase):
     """cli.run_scan_frames at sensor speed 1 on the model: the files, and the
     pass developed and cut as a picture."""
 
-    def run_it(self, passes):
+    def run_it(self, passes, **more):
         model = WideModel()
         model.regs.update({0x32: 0x9D, 0x33: 0x0E, 0x02: 0x1C, 0x01: 0x22})
 
@@ -291,7 +325,7 @@ class RunScanFrames(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "x"
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                code = cli.run_scan_frames(Io(), out, passes, make=make, sensor_speed=1)
+                code = cli.run_scan_frames(Io(), out, passes, make=make, sensor_speed=1, **more)
             files = {p.name: p.stat().st_size for p in out.iterdir()}
             meta = {n: json.loads((out / n).read_text()) for n in files if n.endswith(".json")}
             tiff_head = (out / "frame-1.tif").read_bytes()[:64] if "frame-1.tif" in files else b""
@@ -313,6 +347,17 @@ class RunScanFrames(unittest.TestCase):
         self.assertEqual(meta["frame-1.json"]["line_pixels"], 10368)
         self.assertEqual(meta["frame-1.json"]["lines"], 40)
 
+    def test_averaged_frames_are_5184_pixels_and_the_sensor_files_go(self):
+        passes = [dict(p, pixels=[942, 4432]) for p in PASSES]
+        code, files, meta, _ = self.run_it(passes, average=True)
+        self.assertEqual(code, 0)
+        for n in (1, 2):
+            self.assertNotIn("frame-%d-sensor.raw" % n, files)
+            self.assertEqual(files["frame-%d.raw" % n], 40 * 5184 * 6)
+            self.assertEqual(meta["frame-%d.json" % n]["line_pixels"], 5184)
+            self.assertTrue(meta["frame-%d.json" % n]["averaged"])
+        self.assertTrue(meta["passes.json"]["averaged"])
+
     def test_the_picture_is_as_large_as_a_normal_one(self):
         passes = [dict(p, pixels=[942, 4432]) for p in PASSES]
         code, files, meta, head = self.run_it(passes)
@@ -323,3 +368,28 @@ class RunScanFrames(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FramePassesAt7200(unittest.TestCase):
+    """A scan frame by frame at 7200 lines per inch, both rows of the sensor: eighth steps, as the whole pass at 7200."""
+
+    def test_a_chain_at_7200_runs_on_the_model(self):
+        passes = [{"first_line": 3338, "lines": 80, "exposure": 2, "stay": True},
+                  {"first_line": 3378, "lines": 80, "exposure": 2, "here": True}]
+        model, got = WideModel(), {}
+        run = widescan.WideFramePasses(model, lambda n, d: got.__setitem__(n, got.get(n, 0) + len(d)), passes,
+                                       sleep=model.sleep, clock=model.clock, dpi=7200)
+        self.assertEqual((run.dpi, run.step_select, run.sensor_speed), (7200, scan.EIGHTH, 1))
+        run.run()
+        self.assertEqual(got, {0: 80 * session.LINE_BYTES * 2, 1: 80 * session.LINE_BYTES * 2})
+        self.assertEqual(widescan.info(run)["dpi"], 7200)
+
+    def test_other_dpis_are_refused(self):
+        with self.assertRaises(ValueError):
+            widescan.WideFramePasses(None, None, PASSES, dpi=1800)
+
+    def test_a_pass_past_the_end_is_refused_in_lines_of_7200(self):
+        end = session.pass_lines(3600)
+        widescan.WideFramePasses(None, None, [{"first_line": end - 100, "lines": 200, "exposure": 2}], dpi=7200)
+        with self.assertRaises(ValueError):
+            widescan.WideFramePasses(None, None, [{"first_line": end - 100, "lines": 202, "exposure": 2}], dpi=7200)

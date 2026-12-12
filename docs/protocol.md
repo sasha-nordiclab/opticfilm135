@@ -2736,6 +2736,104 @@ pass above. **[hw]**
   0.93 after `optiscan/picture/wide.py`, the level of even over odd pixels
   1.000, 0.999, 1.004. The pictures were not looked at.
 
+#### Both rows by default: the normal scan and ultra resolution (2026-12-11)
+
+From 2026-12-11 the normal scan reads both rows of the sensor (sensor speed 1)
+and averages each pair of neighbouring pixels (2i, 2i+1) into one, after the
+flat field and the two-line shift of `optiscan/picture/wide.py` (`develop(...,
+average=True)`): `pass.raw` of 5184 pixels a line as before, `pass.json` with
+`"averaged": true`, `sensor.raw` (or `frame-N-sensor.raw`) removed. "Ultra
+resolution" keeps the 10368 pixels. One row (speed 2) is left only where speed
+1 cannot run: the 300 dpi preview and `prescan` (the rows are not a whole
+number of lines apart there), passes below 3600 dpi, `--vendor-levels` and
+`--open-light`. `WideFramePasses` takes the forward chains of
+`framescan.chain_sweeps` ("stay", "here") and the exposures of OptiScan.
+Decided by the owner; written and run the same day. **[hw]**
+
+On the scanner, 2026-12-11 evening, through the editor, the same strip:
+
+- Frames 1 and 2, normal, exposure 1, one forward chain: 72 s in all with the
+  calibration; frame 1 move 1.2 s, pass 30.5 s, stopped without the return
+  (0x101 = d0); frame 2 from there, 30.5 s, the holder back 4.9 s after the last
+  data. The frames averaged to 5184 pixels and laid into one pass.raw; no sensor
+  files left. The first chain at speed 1 and the first exposure 1 at speed 1.
+- Noise of frame 1 (`optiscan/picture/noise.py`, blocks of 32), the averaged
+  pass against the same frame at speed 2 and exposure 1 scanned an hour before:
+  whole frame red 0.92, green 0.81, blue 0.84; dense film 0.90, 0.88, 0.91;
+  signal to noise 39 to 42, 33 to 41, 26 to 31. Levels within 0.5 %.
+- Frame 3, ultra resolution, exposure 2.8 (the preview's advice; dark lines at
+  2.8 taken once): move 4.8 s, pass 86.8 s, return 6.8 s; pass.raw of 10368
+  pixels, the window across doubled. The first try was not joined:
+  `tools/merge.py` took `frame-1-sensor.raw` (kept in ultra) for a second pass;
+  fixed. The second try joined, but no pass.json was written beside the joined
+  pass.raw, so the editor read it as 72438 lines of 5184; `app/scanner.py`
+  `join_frames` and `join_preview` now write it.
+- Frame 4, normal, the page's Eject 3.5 s after the job began: the pass was
+  under way (8 lines of 62208 bytes in `frame-1-sensor.raw`); cancelled, the chip
+  brought the holder home, the registers of speed 2 written back
+  (`Wide._cancelled_home`), the quit move; "Cancelled. Holder out." The first
+  cancelled pass at speed 1.
+
+Ctrl-C of the command line, the same evening: `prescan` (speed 2, 300 dpi)
+interrupted at 30 % of its pass (8.9 s). One line ("interrupted: the scanner may
+still be moving; ..."), exit code 130, nothing written after it. The scanner
+read 0x01 = 23, 0x32 = 99, 0x101 = 85 (motor bit and lamp set, the holder away
+from home), the owner heard the motor stopped: the chip stops the pass when
+nobody reads its buffer. Off, on, `eject` four times (each the inch-out move,
+0x101 read d0 at the start each time) brought the holder out; the fourth read
+gpio = 01 before it and 08 became 44 on the interrupt endpoint (the scanner's
+button?).
+
+Half resolution (the editor's Sensor choice, written 2026-12-11, not run on
+the scanner): the normal pass at 3600 dpi, then each pair of lines averaged
+(`wide.halve`, floats before the rounding) into a pass of 1800 dpi (18110
+lines, the last one black); the export of a pass at 1800 dpi averages the pixel
+pairs across too, so a pixel of the picture has the light of eight sensor
+pixels. Frames are joined at 3600 dpi as normal and halved before they are laid
+into the pass; they add up on the last half resolution scan of the film only.
+
+On the scanner the same evening: frames 1 and 2 in half resolution, exposure 1,
+one chain (move 1.2 s, passes 30.5 s each, return 4.9 s; 72 s with the
+calibration and the join), pass.raw of 18110 lines. Against the normal chain
+of an hour before made 2x2 in software, frame 1 has the same noise (blocks of
+32: red 1.01, green 0.98, blue 1.00): half resolution is the normal scan made
+smaller, no more light reaches a given area of film. Measured at each scan's
+own pixels the blocks of half resolution read more (red 1.24, green 1.13, blue
+0.99), a block of 32 covering four times the film and so more of its texture.
+
+After this the editor's Resolution and Sensor became one choice (the owner,
+2026-12-11): Ultra 7200 dpi (speed 1, both rows kept, 7200 along), 3600 dpi
+(both rows averaged), 1800 dpi (half resolution), for the strip and the frames
+alike. The fast passes of one row at 1200 and 1800 dpi
+left the page (`scan --dpi` keeps them). An ultra pass at 3600 along gave
+nothing in a picture: frames.picture_steps averages the pixel pairs across to
+square pixels of 3600 dpi, the same as the normal scan.
+
+Frame by frame at 7200 (written and run 2026-12-11): `framescan.chain_sweeps`
+takes the frames' lines at 7200 and sends each fast move to a whole line of
+3600 (a pass after a move begins at an even line); `FramePasses` and
+`WideFramePasses` take dpi 7200 with eighth steps, as the whole pass; the join
+of OptiScan (`tools/merge.py`) reads lines of 10368. On the scanner, through
+the editor: frames 1 and 2 at exposure 1 in one chain, frame 2 with OptiScan
+(4.9 and 10.9). Passes 61.1 s, 61.0 s (the chain: stop with 0x101 = d0, the
+next from there, return 4.9 s), 299.2 s and 665.5 s (each after a move of
+3.0 s, return 5.2 and 5.7 s); about 20 minutes in all. The first eighth-step
+passes at 7200 on the scanner. The three passes of frame 2 joined: noise of
+the dense film 0.43, 0.42, 0.37 of the first pass alone (red, green, blue).
+pass.raw of 72437 lines of 10368 pixels; the frames open on the cut table at
+10224 x 6986. The four frame-N-sensor.raw (678 MB each) are kept, as for every
+ultra pass. On the first open of a fresh pass of 4.5 GB in the simulation the
+page lost requests while the server built its caches, and its tabs did not
+answer until the page was loaded again; on the scanner it opened.
+
+The whole strip at 7200, sensor speed 1, eighth steps, exposure 1, from the
+editor the same evening (`local/scans/20261211-215410`): the pass about 6.5
+minutes (data from 21:54:28 to 22:01:01), the holder home, the rows joined in
+30 s; pass.raw and sensor.raw of 72437 lines of 10368 pixels (4.5 GB each),
+row distance 4 lines. All six frames found (windows of 10190 to 10211 lines)
+and opened on the cut table (frame 1: 10198 x 6985). The first whole pass at
+7200 in eighth steps and the first at sensor speed 1 at 7200.
+
 #### A quieter motor on the scanner (2026-12-08)
 
 The owner finds the hum of the pass the main nuisance of the scanner. Two

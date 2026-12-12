@@ -536,3 +536,70 @@ class FrameByFrameThroughTheDriver(unittest.TestCase):
         with self.assertRaises(driver.Refused):
             d.scan_frames(self.out / "no", [{"first_line": 3338, "lines": 99999, "exposure": 3}])
         self.assertEqual(model.sent, [])
+
+
+class WideFramesModel(FramesModel):
+    """The frame model with the lines of the front-end calibration at sensor speed 1."""
+
+    def __init__(self):
+        super().__init__()
+        self.image_data = front_end_data()
+        self.regs.update({0x32: 0x9D, 0x02: 0x1C, 0x01: 0x22})
+
+
+class WideFramesThroughTheDriver(unittest.TestCase):
+    def run_it(self, directory, **more):
+        model, chunks = WideFramesModel(), []
+        d = driver.Driver.over(model, sleep=model.sleep, clock=model.clock)
+        result = d.scan_frames(Path(directory), FRAME_PASSES, on_data=lambda number, data: chunks.append(number), sensor_speed=1, **more)
+        return model, result, chunks
+
+    def test_averaged_frames_of_5184_pixels_and_no_sensor_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            model, result, chunks = self.run_it(out)
+            for n, p in enumerate(FRAME_PASSES, 1):
+                self.assertEqual((out / f"frame-{n}.raw").stat().st_size, p["lines"] * 5184 * 6)
+                self.assertEqual(json.loads((out / f"frame-{n}.json").read_text())["line_pixels"], 5184)
+                self.assertTrue(json.loads((out / f"frame-{n}.json").read_text())["averaged"])
+                self.assertFalse((out / f"frame-{n}-sensor.raw").exists())
+            meta = json.loads((out / "passes.json").read_text())
+            self.assertEqual((meta["sensor_speed"], meta["averaged"]), (1, True))
+            self.assertEqual(json.loads((out / "sensor.json").read_text())["line_pixels"], 10368)
+            self.assertEqual((result["lines"], result["line_bytes"]), (70, widescan.LINE_BYTES))
+            self.assertEqual(chunks, [])  # no on_data at speed 1
+
+    def test_not_averaged_keeps_10368_and_the_sensor_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            self.run_it(out, average=False)
+            for n, p in enumerate(FRAME_PASSES, 1):
+                self.assertEqual((out / f"frame-{n}.raw").stat().st_size, p["lines"] * 10368 * 6)
+                self.assertEqual((out / f"frame-{n}-sensor.raw").stat().st_size, p["lines"] * 10368 * 6)
+                self.assertNotIn("averaged", json.loads((out / f"frame-{n}.json").read_text()))
+            self.assertFalse(json.loads((out / "passes.json").read_text())["averaged"])
+
+    def test_a_chain_runs_at_speed_1(self):
+        passes = [{**FRAME_PASSES[0], "stay": True}, {**FRAME_PASSES[1], "first_line": 3378, "here": True}]
+        model = WideFramesModel()
+        d = driver.Driver.over(model, sleep=model.sleep, clock=model.clock)
+        with tempfile.TemporaryDirectory() as directory:
+            d.scan_frames(Path(directory), passes, sensor_speed=1)
+            self.assertTrue((Path(directory) / "frame-2.raw").exists())
+        self.assertEqual(model.regs[0x32], 0x9D)
+
+    def test_speed_1_at_300_dpi_is_refused_before_anything_is_sent(self):
+        model = WideFramesModel()
+        d = driver.Driver.over(model, sleep=model.sleep, clock=model.clock)
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(driver.Refused):
+            d.scan_frames(Path(directory), FRAME_PASSES, dpi=300, sensor_speed=1)
+        self.assertEqual(model.sent, [])
+
+    def test_it_builds_the_wide_class(self):
+        model = WideFramesModel()
+        d = driver.Driver.over(model, sleep=model.sleep, clock=model.clock)
+        made = []
+        d._wide_frames_class = lambda *a, **k: made.append(1) or widescan.WideFramePasses(*a, **k)
+        with tempfile.TemporaryDirectory() as directory:
+            d.scan_frames(Path(directory), FRAME_PASSES, sensor_speed=1)
+        self.assertEqual(made, [1])

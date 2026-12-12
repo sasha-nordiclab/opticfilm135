@@ -23,7 +23,30 @@ transport. Use it at your own risk. The project is not affiliated with Plustek.
 
 - one scan mode: a pass over the whole holder at 3600 dpi, 48-bit colour,
   about 7 minutes (3.5 with `--exposure 1`) plus 15 s for the holder to come
-  back
+  back. The sensor has two rows of 3600 pixels per inch, half a pixel apart
+  across and two lines apart along. The normal scan reads both (sensor speed
+  1, 10368 pixels a line, which Plustek's program never does) and averages
+  each pair into one pixel, so a line has 5184 pixels with less noise;
+  `optiscan/picture/wide.py` does the flat field and the alignment in
+  software, and `sensor.raw` is deleted afterwards. `scan --ultra-resolution`
+  keeps both rows (lines of 10368 pixels). Plustek's one row (sensor speed 2,
+  `--sensor-speed 2`) is used by itself only where speed 1 cannot run:
+  `prescan` and the 300 dpi preview, `--dpi` below 3600, `--vendor-levels`,
+  `--open-light` (they need the chip's shading table and levels) and a whole
+  pass with `--after-pass`; a line says so when that happens. Run on the
+  scanner at speed 1: a whole pass and a scan frame by frame with a return
+  after every frame (2026-12-08, six frames); in the editor (2026-12-11) a
+  chain of averaged frames in one run at exposure 1, a frame in ultra
+  resolution and a cancel mid-pass. Not run:
+  `--per-channel` and `--ultra` at speed 1 (they now run there too, averaged).
+  The editor has one Resolution choice: Ultra 7200 dpi (both rows kept,
+  7200 along, the whole strip and frame by frame with OptiScan as at 3600:
+  both run on the scanner 2026-12-11), 3600 dpi (the
+  normal scan) and 1800 dpi, the normal scan with its pairs of lines averaged
+  too (`wide.halve`), a smaller file of the same pass time and no more light
+  than 3600 made smaller (on the scanner 2026-12-11). An ultra pass at 3600
+  along is exported at 3600 like the normal one, which is why ultra goes with
+  7200
 - `scan --dpi 300|600|900|1200|1800`: a faster pass with fewer lines (17 s at
   300 dpi and `--exposure 1`), for a quick look at a strip. Written from the
   arithmetic of Plustek's driver; 300 dpi has run, 600 to 1800 have not
