@@ -2,10 +2,11 @@
 channel: a mask for every frame, and a sheet of what was found to check by
 eye. Nothing is repaired.
 
-    python3 tools/dust.py local/scans/<time>/pass.raw [--out DIR] [--black R,G,B]
+    .venv/bin/python tools/dust.py local/scans/<time>/pass.raw [--out DIR] [--black R,G,B]
 
-Needs numpy, scipy and Pillow (the system python3 has them). Nothing here
-talks to the scanner. For passes at 3600 dpi.
+Needs numpy, scipy and Pillow. Nothing here talks to the scanner. For passes
+of 5184-pixel lines at 3600 dpi (not the wide ones of sensor speed 1); the
+editor's own finder is app/dustfind.py.
 
 Dust keeps light back, so on a negative it is dark. Measured on the pass of
 2026-12-07 13:25: dust is not black, a speck of 100 pixels and more still
@@ -164,10 +165,10 @@ def main(argv=None) -> int:
     shown = {"sure": [], "likely": []}
 
     with open(args.raw, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-        view = memoryview(m)
         if frames.pass_width(args.raw) != frames.WIDTH:
             print("a pass of 5184-pixel lines is needed, not a wide one", file=sys.stderr)
             return 2
+        view = memoryview(m)
         samples = frames.words(view)
         try:
             if frames.dpi_of(samples) != frames.DPI:

@@ -355,5 +355,57 @@ class Wide(unittest.TestCase):
         self.assertGreater(err_srgb, 2 * err_pro)
 
 
+@unittest.skipIf(np is None, "numpy is not installed")
+class BurnTakenBack(unittest.TestCase):
+    """colour.from_srgb: the burn to sRGB backwards, for the dust repair of a ProPhoto file."""
+
+    @staticmethod
+    def held(limit, knee):
+        """What compress gives for `limit`: the furthest expand goes back from."""
+        x = (limit - knee) / (1 - knee)
+        return knee + (1 - knee) * x / (1 + x)
+
+    def words(self):
+        """16-bit sRGB words, and which of them the burn gives for values inside the limits of expand."""
+        x = np.random.default_rng(1).integers(1, 65535, (200000, 3)) / 65535
+        lin = np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+        m = lin.max(axis=1)
+        inside = (1 - lin.min(axis=1) / m <= self.held(colour.EXPAND_CHROMA, colour.THRESHOLD)) & (m <= self.held(colour.EXPAND_LIGHT, colour.KNEE))
+        return x, inside
+
+    def test_the_burn_of_what_comes_back_is_the_word_again(self):
+        x, inside = self.words()
+        self.assertGreater(float(inside.mean()), 0.8)
+        back = colour.to_srgb(colour.from_srgb(x[inside]))
+        self.assertLess(float(np.abs(back - x[inside]).max()) * 65535, 0.1)
+
+    def test_where_the_burn_changes_nothing_neither_does_the_way_back(self):
+        rng = np.random.default_rng(2)
+        top = rng.uniform(0.002, 0.95, 5000)
+        lin = top[:, None] * (1 - rng.uniform(0, 0.9, (5000, 3)) * np.array([1, 1, 0]))  # the third channel is the largest
+        v = colour.encode(lin.astype(np.float32))
+        self.assertLess(float(np.abs(colour.from_srgb(colour.to_srgb(v)) - v).max()), 1e-4)
+
+    def test_a_channel_cut_off_at_zero_is_no_colour_from_nowhere(self):
+        """A repaired pixel with grain on it may hold a 0 the burn never gives under a bright channel: taken back
+        without a limit it lies so far outside every gamut that ProPhoto has it black."""
+        pro = lambda *w: develop.reburned(np.array(w, dtype="<u2"), "prophoto").astype(int)
+        zero, some = pro(40000, 40000, 0), pro(40000, 40000, 3000)
+        self.assertGreater(int(zero[:2].min()), 25000)  # a yellow still
+        self.assertLess(int(np.abs(zero - some).max()), 1500)
+        self.assertTrue(np.array_equal(zero, pro(40000, 40000, 300)))  # held at the limit all the way down
+        self.assertGreater(int(pro(40000, 0, 0)[0]), 5000)  # a red, not black
+        self.assertTrue(np.array_equal(pro(0, 0, 0), [0, 0, 0]))
+
+    def test_a_channel_cut_off_at_the_top_leaves_the_others_where_they_were(self):
+        pro = lambda *w: develop.reburned(np.array(w, dtype="<u2"), "prophoto").astype(int)
+        top, under = pro(65535, 30000, 30000), pro(65500, 30000, 30000)
+        self.assertLess(int(np.abs(top - under)[1:].max()), 100)
+        self.assertGreater(int(top[0]), 65000)
+        white = pro(65535, 65535, 65535)
+        self.assertTrue(white[0] == white[1] == white[2] and white[0] > 65300)
+        self.assertTrue(np.isfinite(colour.from_srgb(np.array([[1.0, 1.0, 1.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.5]]))).all())
+
+
 if __name__ == "__main__":
     unittest.main()

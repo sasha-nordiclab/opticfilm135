@@ -162,6 +162,41 @@ def compress(lin: np.ndarray, matrix=None) -> np.ndarray:
     return np.clip(rgb, 0.0, 1.0).astype(np.float32)
 
 
+EXPAND_CHROMA = 2.0  # expand(): the furthest from the grey axis a channel is taken back to (in frames of film 0.07 % of the pixels lie further, none beyond 2.9) ...
+EXPAND_LIGHT = 2.0   # ... and the brightest the largest channel is taken back to (frames reach 1.2)
+
+
+def expand(rgb: np.ndarray) -> np.ndarray:
+    """compress() without a matrix, backwards: linear light in (0, 1) -> the linear light it was pressed from, float64;
+    the three steps undone, the last first. Where compress runs flat its way back is steep without end: a channel at 0
+    under a bright one, or the largest at 1, would come back as a colour no frame has. There the answer is held at
+    EXPAND_CHROMA and EXPAND_LIGHT, so that a value the burn never gave (a repaired pixel with grain put on it, cut
+    off at 0 or 1) reads as the nearest one it does give."""
+    rgb = np.asarray(rgb, dtype=np.float64)
+    m = rgb.max(axis=-1, keepdims=True)  # 3. highlights
+    y = (EXPAND_LIGHT - KNEE) / (1.0 - KNEE)
+    held = np.minimum(m, KNEE + (1.0 - KNEE) * y / (1.0 + y))
+    was = KNEE + (1.0 - KNEE) * np.maximum(held - KNEE, 0.0) / (1.0 - held)
+    rgb = rgb * np.where(m > KNEE, was / np.maximum(m, _TINY), 1.0)
+    a = np.maximum(rgb.max(axis=-1, keepdims=True), _TINY)  # 2. chroma
+    d = (a - rgb) / a
+    x = (EXPAND_CHROMA - THRESHOLD) / (1.0 - THRESHOLD)
+    held = np.minimum(d, THRESHOLD + (1.0 - THRESHOLD) * x / (1.0 + x))
+    was = THRESHOLD + (1.0 - THRESHOLD) * np.maximum(held - THRESHOLD, 0.0) / (1.0 - held)
+    rgb = np.where(d > THRESHOLD, a * (1.0 - was), rgb)
+    return np.where(a < TOE, rgb - a + TOE + TOE * np.log(a / TOE), rgb)  # 1. shadows
+
+
+def from_srgb(x: np.ndarray) -> np.ndarray:
+    """sRGB-encoded 0..1 as to_srgb gives it -> the extended sRGB-encoded values it came from (float32): the burn to
+    sRGB taken back, for a picture worked on after the burn (the editor's dust repair) that is to be burned into
+    another space. Within the limits of expand()."""
+    x = np.asarray(x, dtype=np.float64)
+    lin = expand(np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4))
+    a = np.abs(lin)
+    return (np.sign(lin) * np.where(a <= 0.0031308, a * 12.92, 1.055 * a ** (1 / 2.4) - 0.055)).astype(np.float32)
+
+
 def to_srgb(v: np.ndarray) -> np.ndarray:
     """Extended sRGB-encoded -> sRGB-encoded 0..1 (the burn to sRGB: JPEGs, TIFF sRGB, previews)."""
     return encode(compress(linear(v)))

@@ -30,6 +30,7 @@
   #what { min-height: 48px; }
   kbd { background: #444; border-radius: 3px; padding: 0 4px; font: 11px ui-monospace, monospace; }
   #badge { position: absolute; left: 10px; top: 10px; padding: 3px 10px; border-radius: 4px; background: rgba(24, 24, 24, .78); color: #fff; font-size: 12px; pointer-events: none; }
+  #find { flex: 1; } #take { flex: 1; }
   #badge:empty { display: none; }
 </style>
 </head>
@@ -43,8 +44,8 @@
     <section>
       <h2>View of the frame</h2>
       <div class="seg wide" id="modes">
-        <button data-mode="whole" title="The whole frame as scanned, to move about freely (Esc)">Whole</button>
-        <button data-mode="mark" title="The frame as scanned, a piece at a time: mark the dust in the piece, then go to the next (T)">Mark</button>
+        <button data-mode="whole" title="The whole frame as it is developed now, to move about freely (Esc)">Whole</button>
+        <button data-mode="mark" title="The frame as it is developed now, a piece at a time: mark the dust in the piece, then go to the next (T)">Mark</button>
         <button data-mode="check" title="The same pieces after Repair, to judge the result (R)">Check</button>
       </div>
       <div id="what" class="text note"></div>
@@ -73,8 +74,16 @@
       </div>
       <div class="row">
         <button id="hide" title="Hold down to hide the marks; in Check, to show the repaired ones (H)">Marks</button>
-        <button id="found" title="Show what the finder found, in yellow (F)">Found</button>
+        <button id="found" title="Show or hide the yellow rings of the places the finder found (F)">Rings</button>
       </div>
+    </section>
+    <section>
+      <h2>Find dust</h2>
+      <div class="row"><button id="find" title="Let the finder look through this frame for dust (about 10 to 20 seconds); what it finds is shown as yellow rings. Only for scans of 3600 dpi.">Find dust</button>
+        <button id="take" title="Take every shown ring as a mark; one Undo takes them all back">Take all</button></div>
+      <div class="row" title="How sure the finder has to be for a place to be shown: further right shows fewer, surer places">
+        <span class="note">Sensitivity</span><input type="range" id="least" min="0.5" max="8" step="0.1" value="3" style="flex: 1" aria-label="Sensitivity"></div>
+      <div id="find-note" class="text note"></div>
     </section>
     <section>
       <h2>Repair</h2>
@@ -98,10 +107,10 @@ import './icons.js';
 const c = document.getElementById('c'), g = c.getContext('2d'), $ = id => document.getElementById(id), app = $('app');
 const API = '/api/dust/', COLOUR = { dust: '255,77,106', scratch: '53,183,255' }, TILE = [1280, 800];
 const WHAT = {
-  whole: 'The whole frame <b>as scanned</b>. Paint with the mouse; wheel zooms, <kbd>Space</kbd> + drag moves.',
-  mark: 'The frame <b>as scanned</b>, piece by piece. Mark the dust, then <kbd>Enter</kbd> for the next piece. A skipped piece counts as fully marked.',
+  whole: 'The whole frame <b>as it is developed now</b>. Paint with the mouse; wheel zooms, <kbd>Space</kbd> + drag moves.',
+  mark: 'The frame <b>as it is developed now</b>, piece by piece. Mark the dust, then <kbd>Enter</kbd> for the next piece. A skipped piece counts as fully marked.',
   check: 'The pieces <b>after repair</b>. <kbd>G</kbd> good, <kbd>B</kbd> bad; hold <kbd>A</kbd> for the piece before.' };
-let info, frame = 0, picture = null, repaired = null, repairedInfo = null, found = null, showFound = false;
+let info, frame = 0, picture = null, repaired = null, repairedInfo = null, found = [], showFound = true, least = 3;
 let marks = [], checked = [], review = [], kind = 'dust', erase = false, r = 6, mode = 'whole', ti = 0, note = '';
 let zoom = 1, ox = 0, oy = 0, mouse = null, stroke = null, pan = null, space = false, hDown = false, aDown = false, alt = false, saving = 0, job = null;
 const get = async path => (await fetch(API + path)).json();
@@ -153,14 +162,17 @@ function draw() {
     g.fillText(frame ? `Opening frame ${frame}… (about 15 seconds the first time)` : note, c.width / 2, c.height / 2); $('state').textContent = ''; $('badge').textContent = ''; return; }
   const after = mode == 'check' && repaired && !aDown;
   g.setTransform(zoom, 0, 0, zoom, ox, oy); g.imageSmoothingEnabled = zoom < 1; g.drawImage(after ? repaired : picture, 0, 0);
-  if (showFound && found) g.drawImage(found, 0, 0);
   const old = mode == 'check' && repairedInfo ? repairedInfo.marks : 0;   // while checking, the repaired marks stay out of the way
   if (mode != 'check' && !hDown) { g.lineWidth = 2 / zoom; g.strokeStyle = 'rgba(76,217,100,.8)'; g.fillStyle = 'rgba(76,217,100,.05)';
     for (const k of checked.concat(stroke && stroke.box ? [stroke.box] : [])) { g.fillRect(k[0], k[1], k[2] - k[0], k[3] - k[1]); g.strokeRect(k[0], k[1], k[2] - k[0], k[3] - k[1]); } }
   g.lineCap = g.lineJoin = 'round';
   marks.concat(stroke && stroke.points ? [stroke] : []).forEach((m, i) => {
     if (mode == 'check' ? (i < old) != hDown : hDown) return;
+    if (m.auto) { g.beginPath(); g.arc(m.points[0][0], m.points[0][1], m.r, 0, 7); g.fillStyle = 'rgba(255,200,40,.3)'; g.fill();
+      g.lineWidth = 2 / zoom; g.setLineDash([4 / zoom, 3 / zoom]); g.strokeStyle = 'rgba(255,214,64,.95)'; g.stroke(); g.setLineDash([]); return; }
     path(m); g.lineWidth = 2 * m.r; g.strokeStyle = `rgba(${COLOUR[m.kind]},.55)`; g.stroke(); });
+  if (showFound && mode != 'check' && !hDown) { g.lineWidth = 2 / zoom; g.strokeStyle = 'rgba(255,230,0,.95)';
+    for (const f of shown()) { g.beginPath(); g.arc(f.x, f.y, f.r, 0, 7); g.stroke(); } }
   if (b) { const W = picture.width, far = 1e5; g.fillStyle = 'rgba(30,30,30,.86)';
     g.fillRect(-far, -far, 2 * far + W, far + b[1]); g.fillRect(-far, b[3], 2 * far + W, far);
     g.fillRect(-far, b[1], far + b[0], b[3] - b[1]); g.fillRect(b[2], b[1], far, b[3] - b[1]);
@@ -172,14 +184,32 @@ function draw() {
     g.strokeStyle = erasing() ? '#fff' : a ? '#4cd964' : `rgb(${COLOUR[kind]})`; g.stroke(); }
   const n = { dust: 0, scratch: 0 }; marks.forEach(m => n[m.kind]++);
   const fresh = repairedInfo ? marks.length - repairedInfo.marks : marks.length;
-  $('badge').textContent = `Frame ${lab(frame)}` + (b ? ` · piece ${at} of ${p.length}` : '') + (mode == 'check' ? (aDown ? ' · BEFORE the repair' : ' · AFTER the repair') + (b && !marked(b) ? ' · nothing was marked here' : '') : ' · as scanned');
+  $('badge').textContent = `Frame ${lab(frame)}` + (b ? ` · piece ${at} of ${p.length}` : '') + (mode == 'check' ? (aDown ? ' · BEFORE the repair' : ' · AFTER the repair') + (b && !marked(b) ? ' · nothing was marked here' : '') : ' · as it is developed now');
   $('state').textContent = (note ? note + '   ' : '') + `${n.dust} dust, ${n.scratch} scratches · ${Math.round(zoom / devicePixelRatio * 100)} %` + (saving ? ' · saving…' : '');
-  $('repair-note').textContent = job && job.running ? `Repairing: ${job.total ? Math.round(100 * job.done / job.total) : 0} %`
+  findNote();
+  $('repair-note').textContent = job && job.running && job.what != 'find' ? `Repairing: ${job.total ? Math.round(100 * job.done / job.total) : 0} %`
     : !marks.length ? 'Nothing is marked in this frame yet.' : !repairedInfo ? `${marks.length} marks, not repaired yet.`
     : fresh > 0 ? `Repaired with ${repairedInfo.marks} marks; ${fresh} newer ones wait for another Repair.` : `Repaired with all ${repairedInfo.marks} marks.`;
   $('good').classList.toggle('on', !!b && verdict(b) == 'good'); $('bad').classList.toggle('on', !!b && verdict(b) == 'bad');
 }
 const erasing = () => erase || alt;
+
+// ---- what the finder found ----
+const covered = f => marks.some(m => near(m, f.x, f.y, 0));
+function shown() { return found.filter(f => f.score >= least && !covered(f)); }
+const proposal = f => ({ kind: 'dust', r: f.r, points: [[f.x, f.y]], auto: true, score: f.score });
+function takeAll() { const s = shown(); if (s.length) change(marks.concat(s.map(proposal))); }
+function findNote() { const s = shown(), all = found.filter(f => f.score >= least).length;
+  $('find-note').textContent = job && job.what == 'find' && job.running ? 'Looking for dust…'
+    : !found.length ? (foundAsked ? 'Nothing found.' : 'Not searched yet. Press Find dust.') : `${found.length} places found; ${all} pass the sensitivity` + (all > s.length ? `, ${all - s.length} of them already marked` : '') + ` (${s.length} shown).`; }
+let foundAsked = false;
+async function loadFound(n) { const r = await fetch(API + 'found/' + n + '.json'); if (frame != n) return; found = r.ok ? (await r.json()).found : []; foundAsked = r.ok; draw(); }
+async function findDust() { const n = frame, a = await (await fetch(API + 'find/' + n, { method: 'POST' })).json(); if (a.error) { note = a.error; draw(); return; }
+  note = ''; $('find').disabled = true; job = { what: 'find', running: true, done: 0, total: 0 };
+  while (job.running) { await new Promise(f => setTimeout(f, 700)); job = await get('repair'); draw(); }
+  $('find').disabled = false;
+  if (job.error) { note = 'The search failed: ' + job.error; draw(); return; }
+  await loadFound(n); foundAsked = true; if (frame == n) draw(); }
 
 // ---- marks ----
 function near(m, x, y, d) { const p = m.points;
@@ -202,12 +232,14 @@ function cards() { const f = $('cards'); f.innerHTML = '';
     b.title = `Frame ${lab(n)} of the film` + (info.marked[n] ? `: ${info.marked[n]} marks` : ': nothing marked') + (info.repaired.includes(n) ? ', repaired' : '');
     b.onclick = () => open(n); f.appendChild(b); } }
 async function load(src) { const img = new Image(); img.src = src; await img.decode(); return img; }
-async function open(n) { frame = n; picture = repaired = found = repairedInfo = null; marks = []; checked = []; review = []; history = []; mode = 'whole'; app.className = 'v-' + mode; ti = 0; note = '';
+async function open(n) { frame = n; picture = repaired = repairedInfo = null; found = []; foundAsked = false; marks = []; checked = []; review = []; history = []; mode = 'whole'; app.className = 'v-' + mode; ti = 0; note = '';
   cards(); show();
   const img = await load(API + 'frame/' + n + '.jpg'); if (frame != n) return;
-  const kept = await get('marks/' + n); marks = kept.marks; checked = kept.checked; review = kept.review; repairedInfo = kept.repaired; picture = img; resize(); fit();
+  const kept = await get('marks/' + n); marks = kept.marks; checked = kept.checked; review = kept.review; repairedInfo = kept.repaired; picture = img;
+  if (kept.misfit) note = kept.misfit + ' Marking here starts over; the old marks are kept aside in marks.json.';  // the frame was cut anew since it was marked
+  resize(); fit();
   if (repairedInfo) load(API + 'repaired/' + n + '.jpg?' + Date.now()).then(i => { if (frame == n) { repaired = i; draw(); } });
-  load(API + 'found/' + n + '.png').then(i => { if (frame == n) { found = i; draw(); } }).catch(() => {}); }
+  loadFound(n); }
 
 // ---- the repair ----
 async function repair() { if (!marks.length) { note = 'Nothing is marked in this frame.'; draw(); return; }
@@ -225,6 +257,9 @@ c.onpointerdown = e => { c.setPointerCapture(e.pointerId); const p = toFrame(e);
   if (e.button == 2 || e.button == 1 || space) { pan = [e.clientX, e.clientY, ox, oy]; return; }
   if (!picture) return;
   if (erasing()) { rub(p); stroke = 'rub'; return; }
+  if (kind != 'area' && showFound && mode != 'check' && (e.shiftKey || kind == 'dust')) {  // a click on a yellow ring takes that place
+    const hit = shown().filter(f => Math.hypot(f.x - p[0], f.y - p[1]) <= Math.max(f.r, 6 / zoom)).sort((a, b) => Math.hypot(a.x - p[0], a.y - p[1]) - Math.hypot(b.x - p[0], b.y - p[1]))[0];
+    if (hit) { change(marks.concat([proposal(hit)])); return; } }
   stroke = kind == 'area' ? { from: p, box: [p[0], p[1], p[0], p[1]] } : { kind, r, points: [p] }; draw(); };
 function onEdge(b, x, y, d) { const inside = x > b[0] - d && x < b[2] + d && y > b[1] - d && y < b[3] + d;
   return inside && !(x > b[0] + d && x < b[2] - d && y > b[1] + d && y < b[3] - d); }
@@ -259,6 +294,8 @@ $('smaller').onclick = () => size(1 / 1.25); $('larger').onclick = () => size(1.
 $('undo').onclick = undo; $('repair').onclick = repair;
 $('back').onclick = () => go(-1); $('next').onclick = () => go(1); $('good').onclick = () => judge('good'); $('bad').onclick = () => judge('bad');
 $('found').onclick = () => { showFound = !showFound; show(); };
+$('find').onclick = findDust; $('take').onclick = takeAll;
+$('least').oninput = e => { least = +e.target.value; draw(); };
 hold('hide', v => hDown = v); hold('before', v => aDown = v);
 async function samples(said) { const s = await get('samples');
   $('samples-note').textContent = said || (s.files ? `Kept on this computer: ${s.dust} dust, ${s.scratch} scratches and ${s.not_dust} places that are not dust, from ${s.files} frame${s.files == 1 ? '' : 's'}.` : 'None kept yet: they are taken at Repair.'); }

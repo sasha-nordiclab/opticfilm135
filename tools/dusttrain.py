@@ -10,7 +10,9 @@ five times on four parts and asked about the fifth (whole files are held out
 when there are five or more; with fewer, samples at random, which flatters the
 numbers: samples of one frame are alike). That says how many places that are
 not dust have to be taken to find a share of the dust. Then one network is
-taught on everything and written to --out.
+taught on everything and written to --out, and as ONNX next to it (the editor
+needs only that, with onnxruntime). `--export-only` writes just the ONNX from
+an existing --out.
 """
 
 from __future__ import annotations
@@ -45,6 +47,30 @@ def inputs(s: dict) -> torch.Tensor:
     return torch.cat([dips, levels], dim=1)
 
 
+def export(state: dict, out: Path) -> None:
+    """Write the network as ONNX (input `patches` (n, 6, 32, 32), output `logits` (n,)), one pass, no rotations."""
+    net = network()
+    net.load_state_dict(state)
+    net.eval()
+
+    class Logits(nn.Module):
+        def __init__(self, inner):
+            super().__init__()
+            self.inner = inner
+
+        def forward(self, patches):
+            return self.inner(patches)[:, 0]
+
+    try:
+        import onnx  # noqa: F401
+    except ImportError:
+        sys.exit("writing the network as ONNX needs the onnx package (uv pip install onnx)")
+    example = torch.zeros(2, 6, samples.PATCH, samples.PATCH)
+    torch.onnx.export(Logits(net), (example,), str(out), input_names=["patches"], output_names=["logits"],
+                      dynamic_axes={"patches": {0: "n"}, "logits": {0: "n"}}, opset_version=17, dynamo=False)
+    print(f"{out}: written")
+
+
 def teach(x: torch.Tensor, y: np.ndarray, rows: np.ndarray, device: str, steps: int, rng) -> nn.Module:
     net = network().to(device)
     opt = torch.optim.AdamW(net.parameters(), 2e-3, weight_decay=1e-3)
@@ -75,10 +101,16 @@ def ask(net: nn.Module, x: torch.Tensor, rows: np.ndarray, device: str) -> np.nd
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("sources", type=Path, nargs="+", help="files of samples (.npz) or folders of them")
+    p.add_argument("sources", type=Path, nargs="*", help="files of samples (.npz) or folders of them")
     p.add_argument("--out", type=Path, default=ROOT / "local" / "models" / "dust-finder.pt")
     p.add_argument("--steps", type=int, default=1500)
+    p.add_argument("--export-only", action="store_true", help="only write the .onnx next to the existing --out (.pt), no teaching")
     args = p.parse_args()
+    if args.export_only:
+        export(torch.load(args.out, map_location="cpu")["state"], args.out.with_suffix(".onnx"))
+        return
+    if not args.sources:
+        p.error("give files of samples")
     files = [f for s in args.sources for f in (sorted(s.glob("*.npz")) if s.is_dir() else [s])]
     s, abouts = samples.gather(files)
     if "group" not in s or not len(s["labels"]):
@@ -110,6 +142,7 @@ def main() -> None:
     torch.save({"state": net.cpu().state_dict(), "version": samples.VERSION, "patch": samples.PATCH, "scale": samples.SCALE,
                 "samples": int(len(y)), "files": len(files)}, args.out)
     print(f"{args.out}: taught on all {len(y)} samples")
+    export(net.state_dict(), args.out.with_suffix(".onnx"))
 
 
 if __name__ == "__main__":

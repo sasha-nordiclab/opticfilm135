@@ -82,10 +82,11 @@ def cut(dip: np.ndarray, level: np.ndarray, at: np.ndarray) -> tuple[np.ndarray,
     return patches, levels
 
 
-def collect(negative: np.ndarray, kinds: np.ndarray, marks: list, checked: list, seed: int = 0) -> dict:
+def collect(negative: np.ndarray, kinds: np.ndarray, marks: list, checked: list, seed: int = 0, auto: np.ndarray | None = None) -> dict:
     """The samples of one frame. `negative`: the frame of the negative turned as the marks are; `kinds`: what is
     under the marks (h, w: 0 nothing, 1 dust, 2 scratch); `marks`: the marks (for a sample at the darkest pixel
-    of each, found or not); `checked`: the boxes in which everything was marked."""
+    of each, found or not); `checked`: the boxes in which everything was marked; `auto`: a mask of what a finder's
+    proposals taken as marks cover: no sample, but no "not dust" sample next to them either."""
     h, w = kinds.shape
     half = PATCH // 2
     dip, level = dips(negative)
@@ -113,7 +114,7 @@ def collect(negative: np.ndarray, kinds: np.ndarray, marks: list, checked: list,
     inside = np.zeros((h, w), dtype=bool)
     for x0, y0, x1, y1 in checked:
         inside[max(0, int(y0)) : int(y1), max(0, int(x0)) : int(x1)] = True
-    near = blur((kinds > 0).astype(np.float32), CLEAR) > 0.5 / (2 * CLEAR + 1) ** 2
+    near = blur(((kinds > 0) | auto if auto is not None else kinds > 0).astype(np.float32), CLEAR) > 0.5 / (2 * CLEAR + 1) ** 2
     free = at[(under == 0) & inside[at[:, 0], at[:, 1]] & ~near[at[:, 0], at[:, 1]]] if len(at) else at
     if len(free) > MOST_NOT_DUST:
         order = np.argsort(-least[free[:, 0], free[:, 1]])
